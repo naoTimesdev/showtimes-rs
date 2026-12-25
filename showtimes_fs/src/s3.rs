@@ -133,7 +133,7 @@ impl S3Fs {
         kind: Option<FsFileKind>,
     ) -> FsResult<FsFileObject> {
         let filename: String = filename.into();
-        let key = make_file_path(&base_key.into(), &filename, parent_id, kind.clone());
+        let key = make_file_path(&base_key.into(), &filename, parent_id, kind.clone())?;
 
         tracing::debug!("Checking file stat for: {}", &key);
         let head_action = HeadObject::new(&self.bucket, Some(&self.credentials), &key);
@@ -201,7 +201,7 @@ impl S3Fs {
     ) -> FsResult<bool> {
         let base_key: String = base_key.into();
         let filename: String = filename.into();
-        let key = make_file_path(&base_key, &filename, parent_id, kind.clone());
+        let key = make_file_path(&base_key, &filename, parent_id, kind.clone())?;
         tracing::debug!("Checking file existence for: {}", &key);
         let result = self.file_stat(base_key, filename, parent_id, kind).await?;
 
@@ -221,7 +221,7 @@ impl S3Fs {
     {
         let filename: String = filename.into();
         let base_key = base_key.into();
-        let key = make_file_path(&base_key, &filename, parent_id, kind.clone());
+        let key = make_file_path(&base_key, &filename, parent_id, kind.clone())?;
         let guessed = mime_guess::from_path(&filename);
         let content_type = guessed.first_or_octet_stream().to_string();
 
@@ -432,7 +432,7 @@ impl S3Fs {
         kind: Option<FsFileKind>,
     ) -> FsResult<()> {
         let filename: String = filename.into();
-        let key = make_file_path(&base_key.into(), &filename, parent_id, kind.clone());
+        let key = make_file_path(&base_key.into(), &filename, parent_id, kind.clone())?;
 
         let action = rusty_s3::actions::GetObject::new(&self.bucket, Some(&self.credentials), &key);
         let signed_url = action.sign(ONE_HOUR);
@@ -469,7 +469,7 @@ impl S3Fs {
         kind: Option<FsFileKind>,
     ) -> FsResult<()> {
         let filename: String = filename.into();
-        let key = make_file_path(&base_key.into(), &filename, parent_id, kind.clone());
+        let key = make_file_path(&base_key.into(), &filename, parent_id, kind.clone())?;
 
         let action =
             rusty_s3::actions::DeleteObject::new(&self.bucket, Some(&self.credentials), &key);
@@ -495,7 +495,7 @@ impl S3Fs {
     ) -> FsResult<()> {
         let mut last_key: Option<String> = None;
         let mut stop = false;
-        let prefix = make_file_path(&base_key.into(), "", parent_id, kind);
+        let prefix = make_file_path(&base_key.into(), "", parent_id, kind)?;
         tracing::debug!("Preparing to delete directory: {}", &prefix);
 
         while !stop {

@@ -48,16 +48,25 @@ pub(crate) fn make_file_path(
     filename: &str,
     parent_id: Option<&str>,
     kind: Option<FsFileKind>,
-) -> String {
+) -> FsResult<String> {
     let kind = kind.unwrap_or_default().to_name();
+    let parent_id = parent_id.map(|id| id.replace('-', ""));
 
-    let mut path = format!("{kind}/");
-    if let Some(parent_id) = parent_id {
-        path.push_str(&format!("{}/", parent_id.replace('-', "")))
+    // These come from the URL of an image, so they must not be able to leave the storage
+    for part in [Some(base_key), Some(filename), parent_id.as_deref()] {
+        if part.is_some_and(|p| p == "." || p == ".." || p.contains(['/', '\\', '\0', ':'])) {
+            fs_bail!(Path, "Invalid file path");
+        }
     }
-    path.push_str(&format!("{base_key}/"));
-    path.push_str(filename);
-    path
+    // The filename is empty for a directory, but without a key that would be the whole storage
+    if base_key.is_empty() || parent_id.as_deref() == Some("") {
+        fs_bail!(Path, "Invalid file path");
+    }
+
+    Ok(match parent_id {
+        Some(parent_id) => format!("{kind}/{parent_id}/{base_key}/{filename}"),
+        None => format!("{kind}/{base_key}/{filename}"),
+    })
 }
 
 impl FsPool {
