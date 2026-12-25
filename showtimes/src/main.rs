@@ -291,7 +291,9 @@ async fn main() -> color_eyre::Result<()> {
                     // CONNECT for other stuff
                     axum::http::Method::CONNECT,
                 ])
-                .allow_headers(tower_http::cors::Any),
+                .allow_headers(tower_http::cors::Any)
+                // Browsers hide this one from the UI otherwise
+                .expose_headers([axum::http::HeaderName::from_static("x-refreshed-token")]),
         )
         .with_state(Arc::clone(&shared_state));
 

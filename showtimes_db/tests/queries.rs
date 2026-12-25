@@ -395,6 +395,13 @@ async fn project_filters_combine(db: DatabaseShared) {
         ..none()
     };
     assert!(find(filter).await.is_empty());
+    let status = |status| projects::ProjectFilter {
+        ids: Some(vec![one.id]),
+        status: Some(status),
+        ..none()
+    };
+    assert_eq!(find(status(ProjectStatus::Active)).await, [one.id]);
+    assert!(find(status(ProjectStatus::Paused)).await.is_empty());
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

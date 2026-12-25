@@ -203,7 +203,7 @@ impl ServerGQL {
             ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
             servers: Some(vec![self.id]),
             member: (user.kind == UserKind::User).then_some(user.id),
-            search: None,
+            ..Default::default()
         };
         let page = sort.unwrap_or_default().into_page(cursor, per_page);
 

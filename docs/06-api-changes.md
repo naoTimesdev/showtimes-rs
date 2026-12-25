@@ -9,7 +9,8 @@ What the bot and the UI will notice. The current schema is served at `/_/schema.
   refused. An unknown user is a user without any access.
 - A WebSocket connection is authenticated by `{"token": "…"}` in the payload of `connection_init`, or by the same headers
   as HTTP. The path is `/graphql/ws`. Guarded subscriptions work now.
-- A refreshed session (`X-Refresh-Token` in, `X-Refreshed-Token` out) can really be used now.
+- A refreshed session (`X-Refresh-Token` in, `X-Refreshed-Token` out) can really be used now, also by a web page. Only a
+  request without errors refreshes it, so send `{ __typename }` once the old token has expired.
 - Internal database errors are no longer part of the error message. Use `extensions.code`.
 - When a required field fails, `data` is `null` as a whole, also if other fields in the same request worked. This is what
   the GraphQL specification says. Check `errors` first.
@@ -45,6 +46,7 @@ The rules are in [09](09-accounts-and-login.md).
 ## Queries
 
 - `projects` has a `search` argument: part of the title or of an alias, ignoring case and full-width or half-width forms.
+- `projects` has a `status` argument.
 - `projects(unpaged:)` is optional.
 - `projects` also returns projects where the user has a role, without being a member of the server.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.

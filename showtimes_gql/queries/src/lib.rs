@@ -18,7 +18,7 @@ use showtimes_gql_common::{
 use showtimes_gql_events::QueryEventsRoot;
 use showtimes_gql_models::{
     common::PaginatedGQL,
-    projects::ProjectGQL,
+    projects::{ProjectGQL, ProjectStatusGQL},
     search::QuerySearchRoot,
     servers::ServerGQL,
     stats::StatsGQL,
@@ -107,6 +107,7 @@ impl QueryRoot {
         #[graphql(desc = "Only projects with this text in the title or an alias")] search: Option<
             String,
         >,
+        #[graphql(desc = "Only projects with this status")] status: Option<ProjectStatusGQL>,
         #[graphql(
             desc = "Remove pagination limit, this only works if you're an Admin",
             default
@@ -122,6 +123,7 @@ impl QueryRoot {
             servers: server_ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
             member: is_user.then_some(user.id),
             search,
+            status: status.map(Into::into),
         };
         let mut page = sort.unwrap_or_default().into_page(cursor, per_page);
         if unpaged && !is_user {

@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     convert::{RowExt, enum_text, to_uuids},
-    m::{Project, Role, RoleAssignee},
+    m::{Project, ProjectStatus, Role, RoleAssignee},
     page::Page,
 };
 
@@ -80,10 +80,11 @@ pub struct ProjectFilter {
     pub member: Option<Ulid>,
     /// Only projects with this text in the title or in an alias
     pub search: Option<String>,
+    pub status: Option<ProjectStatus>,
 }
 
 impl ProjectFilter {
-    fn push_to(&self, query: &mut QueryBuilder<Postgres>) {
+    fn push_to(&self, query: &mut QueryBuilder<Postgres>) -> sqlx::Result<()> {
         query.push("true");
         if let Some(ids) = &self.ids {
             query
@@ -111,6 +112,10 @@ impl ProjectFilter {
                 .push_bind(search)
                 .push(")");
         }
+        if let Some(status) = &self.status {
+            query.push(" AND t.status = ").push_bind(enum_text(status)?);
+        }
+        Ok(())
     }
 }
 
@@ -121,7 +126,7 @@ pub async fn list(
     page: &Page,
 ) -> sqlx::Result<Vec<Project>> {
     let mut query = QueryBuilder::new(SELECT);
-    filter.push_to(&mut query);
+    filter.push_to(&mut query)?;
     page.push_to(&mut query, "projects", "title");
     page.check(query.build_query_as().fetch_all(db).await?)
 }
@@ -129,7 +134,7 @@ pub async fn list(
 /// Count the projects matching a filter
 pub async fn count(db: impl PgExecutor<'_>, filter: &ProjectFilter) -> sqlx::Result<u64> {
     let mut query = QueryBuilder::new("SELECT count(*) FROM projects t WHERE ");
-    filter.push_to(&mut query);
+    filter.push_to(&mut query)?;
     let count: i64 = query.build_query_scalar().fetch_one(db).await?;
     Ok(count as u64)
 }
