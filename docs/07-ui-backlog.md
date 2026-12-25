@@ -12,11 +12,12 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Project detail, staff, episode progress, release | Yes | |
 | Profile, connect Discord, merge accounts | Yes | |
 | Register a new server | Yes, chosen from the Discord servers that you own | |
-| Set or remove a delay | No, only shown | Backlog. Bot: `/delay` |
-| Pause or archive a project | No, only shown | Backlog |
-| Change the staff | No, only shown | Backlog. Bot: admin commands |
-| Add or delete a project | No | Backlog. Bot: `/tambahutang`, admin commands |
-| Add or remove episodes, edit aliases | No | Backlog. Bot commands |
+| Set or remove a delay | Yes | |
+| Pause or archive a project | Yes | |
+| Change the staff and their roles | Yes, except for the name of a role | |
+| Add, edit or delete a project | Yes | |
+| Add, remove or reschedule episodes, update them from Anilist | Yes | |
+| Make a change without an announcement | No | Backlog. Bot: `/tandakan` |
 | Collaboration: invite, accept, cancel, leave | No, only shown | Backlog. Bot: `/kolaborasi` |
 | FansubRSS list, editor, template preview | No | Backlog. Bot: `/fansubrss` |
 | Server settings: name, picture, Discord server, announcement channel, delete | Yes | |

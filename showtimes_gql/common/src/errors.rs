@@ -248,6 +248,8 @@ pub enum GQLErrorCode {
     ProjectRoleNotFound = 3005,
     /// Project episodes is empty
     ProjectEmptyEpisodes = 3006,
+    /// Project has a role with this key already
+    ProjectRoleExists = 3007,
     /// Failed to create project
     ProjectCreateError = 3010,
     /// Failed to update project

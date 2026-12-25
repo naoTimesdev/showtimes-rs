@@ -524,7 +524,7 @@ impl MutationRoot {
         username: String,
         #[graphql(
             name = "serverId",
-            desc = "The server that they will work for, everyone but the bot needs to manage it"
+            desc = "The server that they will work for, everyone but the bot has to be a member of it"
         )]
         server_id: Option<showtimes_gql_common::UlidGQL>,
     ) -> async_graphql::Result<UserGQL> {

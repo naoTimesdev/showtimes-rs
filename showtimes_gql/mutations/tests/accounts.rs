@@ -1165,12 +1165,15 @@ async fn delete_an_account(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
-async fn managers_can_add_people_by_discord_id(db: DatabaseShared) {
+async fn members_can_add_people_by_discord_id(db: DatabaseShared) {
     let api = Api::new(db).await;
     let (alice_id, alice) = api.register("alice").await;
     let (_, bob) = api.register("bob").await;
     let server = api
-        .server(vec![ServerUser::new(alice_id, UserPrivilege::Manager)])
+        .server(vec![ServerUser::new(
+            alice_id,
+            UserPrivilege::ProjectManager,
+        )])
         .await;
     let ensure = |server: String| {
         format!(

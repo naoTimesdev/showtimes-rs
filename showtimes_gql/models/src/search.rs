@@ -278,6 +278,18 @@ pub struct QuerySearchRoot;
 /// The root query for external search to multiple external sources.
 #[Object]
 impl QuerySearchRoot {
+    /// The sources that this server is set up for
+    async fn sources(&self, ctx: &async_graphql::Context<'_>) -> Vec<ExternalSearchSource> {
+        let mut sources = vec![ExternalSearchSource::Anilist];
+        if ctx.data_opt::<TMDbProviderShared>().is_some() {
+            sources.push(ExternalSearchSource::TMDb);
+        }
+        if ctx.data_opt::<VNDBProviderShared>().is_some() {
+            sources.push(ExternalSearchSource::Vndb);
+        }
+        sources
+    }
+
     /// Search for media from Anilist
     async fn anilist(
         &self,

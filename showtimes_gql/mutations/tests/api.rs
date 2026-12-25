@@ -1060,6 +1060,28 @@ async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn a_role_can_only_be_added_once(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    let add = |key: &str| {
+        format!(
+            r#"mutation {{ updateProject(id: "{}", input: {{
+                roles: [{{ action: ADD, role: {{ key: "{key}", name: "New" }} }}],
+                assignees: [{{ id: "{}", role: "{key}" }}]
+            }}) {{ assignees {{ role {{ key }} user {{ id }} }} }} }}"#,
+            project.id, owner.id
+        )
+    };
+    let added = api.run(&owner, &add("NEW")).await.unwrap();
+    let assignees = added["updateProject"]["assignees"].as_array().unwrap();
+    let person = json!({ "role": { "key": "NEW" }, "user": { "id": owner.id.to_string() } });
+    assert!(assignees.contains(&person));
+    assert_eq!(api.run(&owner, &add("NEW")).await, Err(3007));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn people_of_a_server_and_search(db: DatabaseShared) {
     let api = Api::new(db);
     let owner = api.user("Owner").await;
@@ -1084,7 +1106,7 @@ async fn people_of_a_server_and_search(db: DatabaseShared) {
     let names = result.pointer("/servers/nodes/0/people").unwrap();
     let expected = json!([{ "username": "bob" }, { "username": "carol" }, { "username": "Owner" }]);
     assert_eq!(names, &expected);
-    assert_eq!(api.run(&manager, &people).await, Err(1005));
+    assert!(api.run(&manager, &people).await.is_ok());
 
     let search =
         |text: &str| format!(r#"{{ users(search: "{text}") {{ pageInfo {{ total }} }} }}"#);

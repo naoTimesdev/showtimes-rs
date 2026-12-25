@@ -619,30 +619,20 @@ async fn fetch_metadata_via_vndb(
             )
         })?;
 
-    let input_id = &input.id;
-    if input_id.starts_with("v") {
+    // VNDB has the "v" as a part of the ID, but people often leave it out
+    let number = input.id.trim_start_matches('v');
+    if number.parse::<u64>().is_err() {
         return GQLError::new(
-            "VNDB ID must not start with 'v'",
+            "VNDB ID must be a number, with or without a 'v' before it",
             GQLErrorCode::MetadataVNDBInvalidId,
         )
         .extend(|e| {
-            e.set("id", input_id);
+            e.set("id", &input.id);
             e.set("source", "vndb");
         })
         .into();
     }
-    let id_test = input_id.trim_start_matches('v');
-    if id_test.parse::<u64>().is_err() {
-        return GQLError::new(
-            "VNDB ID must have a number only after 'v'",
-            GQLErrorCode::MetadataVNDBInvalidId,
-        )
-        .extend(|e| {
-            e.set("id", input_id);
-            e.set("source", "vndb");
-        })
-        .into();
-    }
+    let input_id = &format!("v{number}");
 
     let vndb_info = vndb_loader.get(input_id).await.map_err(|err| {
         GQLError::new(err.to_string(), GQLErrorCode::MetadataVNDBRequestError).extend(|e| {
@@ -1296,6 +1286,22 @@ fn update_single_project(
                     let find_role = project.roles.iter_mut().find(|r| r.key() == role.role.key);
                     if let Some(role_info) = find_role {
                         role_info.set_name(role.role.name.clone());
+                    }
+                }
+                ProjectRoleUpdateAction::Add
+                    if project.roles.iter().any(|r| r.key() == role.role.key) =>
+                {
+                    // Another project in the same collaboration can have it already
+                    if is_main {
+                        return GQLError::new(
+                            format!("Role `{}` exists already", role.role.key),
+                            GQLErrorCode::ProjectRoleExists,
+                        )
+                        .extend(|e| {
+                            e.set("id", prj_id.to_string());
+                            e.set("key", role.role.key.clone());
+                        })
+                        .into();
                     }
                 }
                 ProjectRoleUpdateAction::Add => {

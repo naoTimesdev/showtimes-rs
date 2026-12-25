@@ -240,12 +240,12 @@ impl ServerGQL {
             .collect()
     }
 
-    /// The members and everyone who has a role in a project of the server, only for its managers
+    /// The members and everyone who has a role in a project of the server, only for its members
     async fn people(
         &self,
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<Vec<UserGQL>> {
-        self.require_privilege(ctx, UserPrivilege::Manager)?;
+        self.require_privilege(ctx, UserPrivilege::ProjectManager)?;
         let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
         let people = showtimes_db::users::find_by_server(db, self.id)
             .await

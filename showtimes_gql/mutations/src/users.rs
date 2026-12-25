@@ -321,7 +321,7 @@ pub async fn mutate_users_create_api_key(
 
 /// Get the account of a Discord user, or create one that waits for them to log in.
 ///
-/// Managers of a server can add people to it, everything else is for the bot.
+/// Members of a server can add people to give them a role, everything else is for the bot.
 pub async fn mutate_users_ensure_discord(
     ctx: &async_graphql::Context<'_>,
     requester: &User,
@@ -332,7 +332,7 @@ pub async fn mutate_users_ensure_discord(
     match server {
         _ if requester.kind == UserKind::Owner => {}
         Some(server) => {
-            server_with_privilege(ctx, requester, server, UserPrivilege::Manager).await?;
+            server_with_privilege(ctx, requester, server, UserPrivilege::ProjectManager).await?;
             let who = requester.id.to_string();
             limit(ctx, "ensure-user", &who, 100, HOUR).await?;
         }
