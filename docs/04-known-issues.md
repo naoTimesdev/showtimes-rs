@@ -64,6 +64,8 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Changing only the status of a project is refused as "no fields" | `mutations/src/projects.rs` | Fixed, phase 1 |
 | A project cannot have its aliases cleared | `mutations/src/projects.rs` | Fixed, phase 1 |
 | The automatic poster color is `0xRRGGBBAA` instead of `0xRRGGBB`, so it is a different color | `showtimes_metadata/src/image.rs` | Fixed, phase 1 |
+| A new role cannot be marked as done in the episodes that were there before it | `showtimes_db/src/models/project.rs` | Fixed, project events |
+| Syncing the metadata removes unreleased episodes when every role is done, and keeps the ones nobody started | `showtimes_db/src/models/project.rs` | Fixed, project events |
 
 ## RSS
 

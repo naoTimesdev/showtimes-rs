@@ -50,6 +50,22 @@ async fn reload(db: &DatabaseShared, id: Ulid) -> Project {
 }
 
 #[test]
+fn an_episode_is_in_progress_once_any_role_is_done() {
+    let mut roles = ProjectType::Series.kind().default_roles();
+    let mut episode = EpisodeProgress::new_with_roles(1, false, &roles);
+    assert!(!episode.is_progressing());
+    episode.statuses[0].set_finished(true);
+    assert!(episode.is_progressing());
+
+    // A new role starts as not done, and the others stay as they are
+    roles.push(Role::new("NEW", "New").unwrap());
+    episode.propagate_roles(&roles);
+    assert_eq!(episode.statuses.len(), roles.len());
+    let done = episode.statuses.iter().filter(|s| s.finished());
+    assert_eq!(done.count(), 1);
+}
+
+#[test]
 fn every_enum_value_survives_storage() {
     macro_rules! check {
         ($($value:expr),+ $(,)?) => {$(

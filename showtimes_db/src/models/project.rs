@@ -535,9 +535,9 @@ impl EpisodeProgress {
         self.finished = finished;
     }
 
-    /// Check if the episode/chapter is progressing.
+    /// Check if any role is done with the episode/chapter.
     pub fn is_progressing(&self) -> bool {
-        self.statuses.iter().any(|s| !s.finished)
+        self.statuses.iter().any(|s| s.finished)
     }
 
     /// Check if the episode/chapter is finished.
@@ -550,6 +550,11 @@ impl EpisodeProgress {
         let roles_keys: Vec<String> = roles.iter().map(|r| r.key.clone()).collect();
         // Update the statuses
         self.statuses.retain(|s| roles_keys.contains(&s.key));
+        for role in roles {
+            if self.statuses.iter().all(|s| s.key != role.key) {
+                self.statuses.push(RoleStatus::from(role));
+            }
+        }
     }
 
     /// Compare statuses with other project statuses.
