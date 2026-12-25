@@ -104,8 +104,8 @@ In `../naoTimesUIV3`, on `refactor/postgresql`. What is still missing is in [07]
   and the poster behind the title of a project. The embed looks the same as before.
 - The dashboard opens on the projects, with the roles of the current episode and the release right there. A release can be
   undone from the notice that follows.
-- Many episodes can be changed at once: progress, releases and delays, finished and unfinished together. It is saved with
-  one request, and the bot sends one message for it.
+- Many episodes, or all positions of a project with one entry, can be changed at once: progress, releases and delays,
+  finished and unfinished together. It is saved with one request, and the bot sends one message for it.
 - A game, visual novel, film, OVA or book with only one entry has a page without episodes: one list of what is to do
   and who does it. With a second entry it becomes a list like the others.
 - An episode can have a title, which is shown instead of its number.
