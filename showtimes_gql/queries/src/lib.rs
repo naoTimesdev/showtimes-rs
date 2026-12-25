@@ -74,6 +74,7 @@ impl QueryRoot {
     #[graphql(
         guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::QueryServers))"
     )]
+    #[allow(clippy::too_many_arguments)]
     async fn servers(
         &self,
         ctx: &Context<'_>,
@@ -83,6 +84,11 @@ impl QueryRoot {
         #[graphql(desc = "Only servers with this integration")] integration: Option<
             showtimes_gql_common::IntegrationFilterGQL,
         >,
+        #[graphql(
+            desc = "A part of the name, or a whole ID of the server or its Discord server",
+            validator(chars_max_length = 128)
+        )]
+        search: Option<String>,
         #[graphql(
             name = "perPage",
             desc = "The number of servers to return, default to 20",
@@ -100,6 +106,9 @@ impl QueryRoot {
             ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
             member: (user.kind == UserKind::User).then_some(user.id),
             integration: integration.map(|i| IntegrationId::new(i.id, i.kind.into())),
+            search: search
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
         };
         let page = sort.unwrap_or_default().into_page(cursor, per_page);
 

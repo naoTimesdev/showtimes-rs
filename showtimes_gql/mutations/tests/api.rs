@@ -396,6 +396,10 @@ async fn an_invite_finds_the_same_series(db: DatabaseShared) {
         let found = found["searchServers"].as_array().unwrap();
         assert_eq!(found.len(), count, "{query}");
     }
+    // The full list has only their own ones, also when searching
+    let search = r#"{ servers(search: "serv") { nodes { id } } }"#;
+    let found = api.run(&owner, search).await.unwrap();
+    assert_eq!(found["servers"]["nodes"].as_array().unwrap().len(), 1);
 
     let invite = |server: showtimes_shared::ulid::Ulid| {
         format!(

@@ -7,7 +7,9 @@ use errors::GQLError;
 use showtimes_db::{
     encryption::{Cipher, Secret},
     m::{APIKeyCapability, ServerUser, User, UserKind, UserPrivilege},
+    page::{Page, SortBy},
     projects::ProjectFilter,
+    servers::ServerFilter,
 };
 use showtimes_gql_common::{
     data_loader::{
@@ -43,7 +45,20 @@ impl ServerPreviewGQL {
         query: String,
     ) -> async_graphql::Result<Vec<Self>> {
         let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
-        let found = showtimes_db::servers::search(db, query.trim(), 10)
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(vec![]);
+        }
+        let filter = ServerFilter {
+            search: Some(query.to_string()),
+            ..Default::default()
+        };
+        let page = Page {
+            sort: SortBy::Name,
+            limit: Some(10),
+            ..Default::default()
+        };
+        let found = showtimes_db::servers::list(db, &filter, &page)
             .await
             .db_error(GQLErrorCode::ServerRequestFails)?;
         let servers = found.into_iter().map(|server| Self {

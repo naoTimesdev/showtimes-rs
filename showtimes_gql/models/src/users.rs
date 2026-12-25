@@ -161,7 +161,7 @@ impl UserGQL {
         let filter = ServerFilter {
             ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
             member: (self.kind == UserKind::User).then_some(self.id),
-            integration: None,
+            ..Default::default()
         };
         let page = sort.unwrap_or_default().into_page(cursor, per_page);
 

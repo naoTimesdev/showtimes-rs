@@ -27,5 +27,6 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Find, rename and delete users, for admins | Yes | |
 | API keys | No | Backlog. The legacy UI has none |
 | Embed code generator | Yes, in the server settings | |
-| Admin overview and statistics | No | Backlog |
+| Project counts of a server | Yes, in the server settings | |
+| All servers, and their premium time, for admins | Yes | |
 | Languages: en, id, jp, jv, ms, ms_Arab, su | en and id, the others only for the embed | Backlog |

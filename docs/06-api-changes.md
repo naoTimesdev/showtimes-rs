@@ -62,6 +62,7 @@ The rules are in [09](09-accounts-and-login.md).
 - `searchServers(query:)` gives the name and picture of up to 10 servers, by a part of the name, or a whole ID of the
   server or its Discord server.
 - `ProjectProgressGQL.title` is another name for an episode. Show the number when it is `null`.
+- `servers(search:)` finds the same way, but only the servers that the user may see: their own, or all for admins.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
   it for managers.
