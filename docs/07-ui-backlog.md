@@ -4,19 +4,22 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 
 | Feature | V3 | Plan |
 |---|---|---|
-| Discord login | Yes | Keep |
-| Email/password login, registration, reset | No | Phase 5 |
-| Public embed | Yes, needs Meilisearch | Phase 5: use the API |
-| Server picker | No | Phase 5 |
-| Project list and search | No | Phase 5 |
-| Project detail, staff, episode progress, release | No | Phase 5 |
-| Profile, connect Discord | No | Phase 5 |
+| Discord login | Yes | |
+| Email/password login, registration, reset, passkeys | Yes | |
+| Public embed | Yes, from the API | |
+| Server picker | Yes | |
+| Project list, search, status filter | Yes | |
+| Project detail, staff, episode progress, release | Yes | |
+| Profile, connect Discord, merge accounts | Yes | |
+| Register a new server | Yes, with an optional Discord server ID | |
+| Set or remove a delay | No, only shown | Backlog. Bot: `/delay` |
+| Pause or archive a project | No, only shown | Backlog |
+| Change the staff | No, only shown | Backlog. Bot: admin commands |
 | Add or delete a project | No | Backlog. Bot: `/tambahutang`, admin commands |
 | Add or remove episodes, edit aliases | No | Backlog. Bot commands |
-| Collaboration: invite, accept, cancel, leave | No | Backlog. Bot: `/kolaborasi` |
+| Collaboration: invite, accept, cancel, leave | No, only shown | Backlog. Bot: `/kolaborasi` |
 | FansubRSS list, editor, template preview | No | Backlog. Bot: `/fansubrss` |
 | Server settings: name, announcement channel, admins, delete | No | Backlog |
 | Embed code generator | No | Backlog |
-| Register a new server | No | Backlog |
 | Admin overview and statistics | No | Backlog |
-| Languages: en, id, jp, jv, ms, ms_Arab, su | Partial | Backlog |
+| Languages: en, id, jp, jv, ms, ms_Arab, su | en and id, the others only for the embed | Backlog |

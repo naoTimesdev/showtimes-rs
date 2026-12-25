@@ -83,3 +83,21 @@ What the server got for it, the bot has its own docs:
 - The feeds and the open collaboration invites of a server can be listed.
 - A preview of a feed works before there is a new post, and shows what templates can use.
 - The QC can explain a delay, and staff can make silent changes, like the bot allows today.
+
+## Phase 5: UI
+
+In `../naoTimesUIV3`, on `refactor/postgresql`. What is still missing is in [07](07-ui-backlog.md).
+
+| Before | Now |
+|---|---|
+| Nuxt 3, Tailwind 3, `radix-vue` | Nuxt 4 with its `app/` folder, Tailwind 4, `reka-ui` |
+| Apollo and types written by hand | One small request function, with types and checks from `schema.graphql` (`gql.tada`) |
+| Meilisearch for the embed | The API, asked by the server of the UI |
+| ESLint and Prettier | oxlint and oxfmt |
+| Bun and Yarn | pnpm, and Node to run it |
+
+- The dashboard opens on the projects, with the roles of the current episode and the release right there. A release can be
+  undone from the notice that follows.
+- Sessions are refreshed when they expire, and a login of Discord only counts in the browser that started it.
+- The server has the error codes `1027` and `1028` for linking a Discord server. The `reason` that was meant for this never
+  arrived, because the name of the code replaced it.

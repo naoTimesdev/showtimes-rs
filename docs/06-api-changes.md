@@ -40,7 +40,8 @@ The rules are in [09](09-accounts-and-login.md).
   but the master key and admins of Showtimes always see `discord`.
 - New error codes: `105` too many attempts, `1020` wrong email or password, `1021` log in with the password and connect
   Discord, `1022` another Discord user is connected, `1023` the Discord user belongs to an account with a password,
-  `1024` the server cannot send emails, `1025` it has no passkeys, `1026` the passkey is unknown or was refused.
+  `1024` the server cannot send emails, `1025` it has no passkeys, `1026` the passkey is unknown or was refused, `1027`
+  Discord has to be connected or signed in with again, `1028` only the owner of the Discord server can do this.
 - `userMerged` and `watchUserMerged` tell which user ID became which.
 
 ## Queries
@@ -70,7 +71,8 @@ The rules are in [09](09-accounts-and-login.md).
   `X-Orchestrator`, `owner` says who it is.
 - `DISCORD_GUILD` can only be added to a server by the owner of that Discord server, and every Discord server has one
   server here (`2002`). Discord is asked who the owner is, so the user must be connected and signed in recently. If not,
-  the error has `reason: "discord_login_needed"`. With the master key anyone can be linked, so the bot has to check it.
+  the error is `1027`, and it is `1028` for someone else's server. With the master key anyone can be linked, so the bot
+  has to check it.
 - The integrations of FansubDB can only be added with the master key, because the bot changes whatever they point to.
 - `addServerPremium(id, seconds)` replaces `createOrUpdateServerPremium`. The time always goes on top of what is left. It
   never ends if that goes past the year 9999.

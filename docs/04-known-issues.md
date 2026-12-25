@@ -13,12 +13,12 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | `X-Orchestrator` is ignored by the server, user and RSS mutations | `showtimes_gql/mutations/src/lib.rs` | Fixed, phase 1 |
 | OAuth codes, login state and API keys are written to logs and GraphQL errors | `mutations/src/users.rs`, `common/src/guard.rs`, `routes/graphql.rs` | Fixed, phase 1 |
 | Discord access and refresh tokens are included in user events | `showtimes_events/src/models/users.rs` | Fixed, phase 1 |
-| The UI exposes the Meilisearch private key to browsers | `../naoTimesUIV3/nuxt.config.ts` | Open |
+| The UI exposes the Meilisearch private key to browsers | `../naoTimesUIV3/nuxt.config.ts` | Fixed, phase 5: Meilisearch is gone |
 | An invalid `redirect_url` makes the Discord authorize route panic | `showtimes/src/routes/oauth2.rs` | Fixed, phase 1 |
 | New API keys are sent to everyone who listens to user events | `mutations/src/users.rs` | Fixed, phase 1 |
 | `previewRssFeed` has no permission check | `mutations/src/rss.rs` | Fixed, phase 1 |
 | Adding a feed makes the server fetch any address, also ones inside its own network | `showtimes_rss/src/lib.rs` | Open |
-| The state of a Discord login is not tied to the browser that started it, so someone can be logged in to the account of another person without noticing | `showtimes/src/routes/oauth2.rs` | Open |
+| The state of a Discord login is not tied to the browser that started it, so someone can be logged in to the account of another person without noticing | `showtimes/src/routes/oauth2.rs` | Fixed, phase 5: the UI only accepts a login that it started itself |
 | A login reply from Discord that cannot be parsed is printed with its tokens | `showtimes_session/src/oauth2/discord.rs` | Fixed, phase 1 |
 | **With local storage, `/images/..%2F..%2F/config.toml` returns any file the server can read, without a login** | `showtimes_fs/src/lib.rs`, `make_file_path` | Fixed, phase 1 |
 | Anyone can link any Discord server to a server of their own, and take over what the bot does there | `mutations/src/servers.rs` | Fixed, phase 4 |
@@ -103,7 +103,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | The locked `aws-lc-fips-sys` 0.13.7 (through `jwt-lc-rs`) does not compile with current Apple clang | `Cargo.lock` | Fixed, phase 1 |
 | Two session tests checked the refresh token instead of the session token, so they always failed | `showtimes_session/src/lib.rs` | Fixed, phase 1 |
 | `config.toml.example` no longer matches the config structs | `config.toml.example` | Fixed, phase 1 |
-| The UI connects subscriptions to `/graphql` instead of `/graphql/ws` | `../naoTimesUIV3/nuxt.config.ts` | Open |
+| The UI connects subscriptions to `/graphql` instead of `/graphql/ws` | `../naoTimesUIV3/nuxt.config.ts` | Fixed, phase 5: it has no subscriptions anymore |
 | A request for TMDb or VNDB metadata panics when that service is not configured | `mutations/src/projects.rs` | Fixed, phase 1 |
 | An unexpected Anilist or TMDb reply with Japanese text can crash the request | `showtimes_metadata/src/errors.rs` | Fixed, phase 1 |
 | The playground at `/graphql` stays on "Loading", because it loads the newest version of some scripts | `showtimes/assets/graphiql.html` | Fixed, phase 3 |

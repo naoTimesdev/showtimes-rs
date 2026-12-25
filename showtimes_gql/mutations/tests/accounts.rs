@@ -957,8 +957,8 @@ async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
         )
     };
     let (_, on_discord) = api.login_discord("100").await.unwrap();
-    assert_eq!(api.run(Some(&on_discord), &create("1")).await, Err(1005));
-    assert_eq!(api.run(Some(&on_discord), &create("999")).await, Err(1005));
+    assert_eq!(api.run(Some(&on_discord), &create("1")).await, Err(1028));
+    assert_eq!(api.run(Some(&on_discord), &create("999")).await, Err(1028));
     let server = api.run(Some(&on_discord), &create("100")).await.unwrap();
     // Every Discord server has one server here
     assert_eq!(api.run(Some(&on_discord), &create("100")).await, Err(2002));
@@ -970,9 +970,9 @@ async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
         ] }}) {{ id }} }}"#,
         server["id"]
     );
-    assert_eq!(api.run(Some(&on_discord), &update).await, Err(1005));
+    assert_eq!(api.run(Some(&on_discord), &update).await, Err(1028));
 
     // Without Discord there is nobody to ask
     let (_, with_email) = api.register("someone").await;
-    assert_eq!(api.run(Some(&with_email), &create("5")).await, Err(1005));
+    assert_eq!(api.run(Some(&with_email), &create("5")).await, Err(1027));
 }

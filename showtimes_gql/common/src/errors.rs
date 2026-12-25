@@ -197,6 +197,10 @@ pub enum GQLErrorCode {
     PasskeyNotAvailable = 1025,
     /// The passkey is unknown or was refused
     PasskeyRefused = 1026,
+    /// Discord has to be connected, or signed in with again, to ask it something
+    UserDiscordLoginNeeded = 1027,
+    /// Only the owner of a Discord server can do this
+    UserNotDiscordOwner = 1028,
 
     // --> Server related
     /// Failed when requesting server

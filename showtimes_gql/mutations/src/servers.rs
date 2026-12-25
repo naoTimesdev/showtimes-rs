@@ -105,21 +105,17 @@ async fn check_guild_owner(
     let owned = owned.ok_or_else(|| {
         GQLError::new(
             "Sign in with Discord again to link a Discord server",
-            GQLErrorCode::UserInsufficientPrivilege,
+            GQLErrorCode::UserDiscordLoginNeeded,
         )
-        .extend(|e| e.set("reason", "discord_login_needed"))
     })?;
 
     for guild in guilds {
         if !owned.iter().any(|g| g.owner && g.id == guild) {
             return GQLError::new(
                 "Only the owner of a Discord server can link it",
-                GQLErrorCode::UserInsufficientPrivilege,
+                GQLErrorCode::UserNotDiscordOwner,
             )
-            .extend(|e| {
-                e.set("id", guild);
-                e.set("reason", "not_discord_owner");
-            })
+            .extend(|e| e.set("id", guild))
             .into();
         }
     }
