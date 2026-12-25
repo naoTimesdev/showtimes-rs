@@ -48,7 +48,7 @@ jiff = { version = "1.1", default-features = false, features = [
     "tzdb-zoneinfo",
 ] }
 ulid = "3"
-uuid = { version = "1.30", default-features = false, features = ["v4", "v7", "fast-rng", "serde"] }
+uuid = { version = "1.30", default-features = false, features = ["std", "v4", "v7", "fast-rng", "serde"] }
 
 # Serde
 serde = { version = "1", features = ["derive"] }
