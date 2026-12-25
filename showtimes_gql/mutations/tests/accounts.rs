@@ -7,7 +7,6 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use async_graphql::{EmptySubscription, Request, Schema, Variables};
 use aws_lc_rs::{
     digest::{SHA256, digest},
-    encoding::AsDer,
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair},
 };
@@ -361,8 +360,12 @@ impl Device {
         auth_data.extend([0; 16]);
         auth_data.extend([0, 16]);
         auth_data.extend(self.id);
-        // The key in COSE format follows here, which the server does not read
-        let public_key = self.key.public_key().as_der().unwrap();
+        // CBOR: an ES256 key, {1: 2, 3: -7, -1: 1, -2: x, -3: y}
+        let (x, y) = self.key.public_key().as_ref()[1..].split_at(32);
+        auth_data.extend(b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20");
+        auth_data.extend(x);
+        auth_data.extend(b"\x22\x58\x20");
+        auth_data.extend(y);
 
         let id = BASE64.encode(self.id);
         json!({
@@ -370,8 +373,6 @@ impl Device {
             "authenticatorAttachment": "platform",
             "response": {
                 "authenticatorData": BASE64.encode(auth_data),
-                "publicKey": BASE64.encode(public_key.as_ref()),
-                "publicKeyAlgorithm": -7,
                 "clientDataJSON": BASE64.encode(self.client_data("webauthn.create", options)),
                 "transports": ["internal"],
             },

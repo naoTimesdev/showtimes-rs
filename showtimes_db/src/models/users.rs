@@ -330,7 +330,7 @@ pub struct Passkey {
     pub name: String,
     /// The ID that the device gave it
     pub credential_id: Vec<u8>,
-    /// The public key, as a DER `SubjectPublicKeyInfo`
+    /// The public key, as the COSE key that the device made
     pub public_key: Vec<u8>,
     /// How often it was used, always 0 for the ones that are synced between devices
     pub counter: u32,

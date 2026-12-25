@@ -48,6 +48,15 @@ the old ID, and a `UserMerged` event records the mapping.
   losing the device never locks anyone out.
 - They only work on the domain of `ui_url`. **Decide on the final domain before people add passkeys**: changing it makes
   all of them useless. Staging has its own domain, so passkeys from there do not work in production.
+- Every kind of passkey is allowed: the device itself, a phone through a QR code, a password manager or a security key.
+  It has to check who the user is (fingerprint, face or PIN) and remember the account.
+- The kinds of keys, in the order the server prefers: ML-DSA-87, 65 and 44 (safe from quantum computers), ES512, ES384,
+  Ed25519, ES256. A device takes the first one it has, which is mostly ES256 today.
+- **No RSA**: devices make RSA keys with 2048 bits, and a site cannot ask for more. NIST ends those after 2030
+  ([IR 8547](https://csrc.nist.gov/pubs/ir/8547)). The price: older versions of Windows Hello have nothing else, so
+  people there need a phone, password manager or security key.
+- By the same document ES256 and Ed25519 end after 2030 too. Remove them from `ALGORITHMS` in
+  `showtimes_session/src/passkey.rs` once enough devices have ML-DSA. People then have to add a new passkey.
 - A merge moves them to the account that stays.
 
 ## Rules

@@ -39,7 +39,7 @@ CREATE TABLE user_passkeys (
     name          text NOT NULL,
     -- Chosen by the device, the only thing known about a login before it is checked
     credential_id bytea NOT NULL UNIQUE,
-    -- DER SubjectPublicKeyInfo
+    -- The COSE key that the device made
     public_key    bytea NOT NULL,
     -- How often it was used, to notice copies
     counter       bigint NOT NULL,

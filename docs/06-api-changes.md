@@ -33,8 +33,7 @@ The rules are in [09](09-accounts-and-login.md).
 | `removePasskey` | Removes one of `User.passkeys` |
 
 - Passkeys in the browser: give `options` to `PublicKeyCredential.parseCreationOptionsFromJSON` (or
-  `parseRequestOptionsFromJSON` for a login), and send `credential.toJSON()` back with `token`. The server needs
-  `response.publicKey` when adding one: if a password manager leaves it out, fill it in from `response.getPublicKey()`.
+  `parseRequestOptionsFromJSON` for a login), and send `credential.toJSON()` back with `token`.
 - Discord returns to the same page after a login and after connecting. The UI has to remember which one it started.
 - `User` has `email`, `emailVerified`, `hasPassword`, `discord` and `passkeys`. They are `null` for other users.
 - New error codes: `105` too many attempts, `1020` wrong email or password, `1021` log in with the password and connect
