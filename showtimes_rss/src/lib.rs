@@ -5,11 +5,11 @@ pub mod manager;
 pub mod markdown;
 pub mod template;
 
-use ahash::{HashMap, HashMapExt};
 use feed_rs::model::{MediaContent, MediaThumbnail};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use markdown::expand_url;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 pub use template::{VecString, format_text};
 
 fn create_client() -> Result<reqwest::Client, reqwest::Error> {

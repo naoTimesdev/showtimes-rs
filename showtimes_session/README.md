@@ -7,18 +7,17 @@ The session handling library for Showtimes API. Powered by [JWT](https://jwt.io/
 This library contains four main functions:
 - `create_*`: Create a new session.
   - `create_session`: Create a new session for JWT authentication.
-  - `create_api_key_session`: Create a new session for API key authentication.
   - `create_discord_session_state`: Create a anti-CSRF state for Discord OAuth2.
 - `verify_session`: Verify a session token with the expected audience.
 
 We support the following algorithm:
 - `HS256`, `HS384`, `HS512`
-- `PS256`, `PS384`, `PS512` (We do not support `RS256`, `RS384`, `RS512`)
-- `ES256`, `ES384`, `ES512`
-- `EdDSA`, `ES256K`
+- `RS256`, `RS384`, `RS512`
+- `PS256`, `PS384`, `PS512`
+- `ES256`, `ES384`
+- `EdDSA`
 
-The JWT engine is powered by [`jwt-lc-rs`](https://github.com/noaione/jwt-lc-rs),
-it uses AWS-LC FIPS compliant crypto library to provide the best security and performance.
+The JWT engine is powered by [`jsonwebtoken`](https://github.com/Keats/jsonwebtoken) on top of the FIPS module of AWS-LC.
 
 The following is the example payload:
 ```jsonc
@@ -64,7 +63,7 @@ Then generate the public key with the following command:
 openssl rsa -pubout -in ./keys/priv.key -out ./keys/pub.pem
 ```
 
-### ECDSA/secp256k1
+### ECDSA
 For ECDSA, you can do the following:
 ```bash
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ./keys/priv.key
@@ -73,11 +72,8 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ./keys/priv.
 You can change the curve to either:
 - `ES256` (`ec_paramgen_curve:P-256`), SHA-256
 - `ES384` (`ec_paramgen_curve:P-384`), SHA-384
-- `ES512` (`ec_paramgen_curve:P-521`), SHA-512
-- `ES256K` (`ec_paramgen_curve:secp256k1`)
 
-**Note**: You need to set the SHA level to be the same as your NIST curve.<br />
-For `ES256K`, you need to set the `mode` to `es256k1`.
+**Note**: You need to set the SHA level to be the same as your NIST curve.
 
 Then generate the public key with the following command:
 ```bash

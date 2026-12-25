@@ -34,15 +34,13 @@ members = [
 version = "0.1.0"
 edition = "2024"
 authors = ["noaione <noaione@n4o.xyz>"]
-license = "MPL-2.0 AND AGPL-3.0-only"
 repository = "https://github.com/naoTimesdev/showtimes-rs"
 homepage = "https://naoti.me"
-rust-version = "1.88"
+rust-version = "1.94"
 
 [workspace.dependencies]
 # Essential stuff
 anyhow = "1"
-ahash = "0.8.12"
 jiff = { version = "0.2.15", default-features = false, features = [
     "std",
     "alloc",
@@ -96,14 +94,13 @@ axum = { version = "0.8.4", default-features = false, features = [
     "ws",
 ] }
 axum-extra = { version = "0.10.1", default-features = false, features = ["tracing", "async-read-body"] }
-async-graphql = { version = "7.0.17", default-features = false, features = [
+async-graphql = { version = "7.2.1", default-features = false, features = [
     "unblock",
     "dataloader",
-    "dataloader_ahash",
     "graphiql",
     "tempfile",
 ] }
-async-graphql-axum = "7.0.17"
+async-graphql-axum = "7.2.1"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 tracing-appender = "0.2.3"
@@ -118,9 +115,9 @@ bson = { version = "2.15.0" }
 redis = { version = "0.32.2", default-features = false, features = ["acl", "keep-alive", "tokio-comp"] }
 clickhouse = { version = "0.13.3", default-features = false, features = ["lz4", "uuid"] }
 meilisearch-sdk = "0.28.0"
-jwt-lc-rs = { git = "https://github.com/noaione/jwt-lc-rs.git", rev = "e677cf878ea969577c92c0888cbe95268176a6c6", features = [
-    "pem"
-] }
+jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
+# Not used directly, this switches the crypto behind jsonwebtoken to the FIPS module
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["fips"] }
 
 # FansubRSS/Network
 url = { version = "2.5.4", features = ["serde"] }
@@ -144,9 +141,11 @@ clap = { version = "4.5.40", features = ["derive"] }
 dotenvy = "0.15.7"
 
 [profile.dev]
-lto = "thin"
-debug = true
-debug-assertions = true
+debug = "line-tables-only"
+
+# Nobody steps through dependencies, skipping their debug info makes builds faster
+[profile.dev.package."*"]
+debug = false
 
 # Release profile for standard release mode for development purpose
 [profile.release]
@@ -246,7 +245,3 @@ codegen-units = 1
 [profile.release.package.showtimes-fansubdb]
 opt-level = "s"
 codegen-units = 1
-
-[patch.crates-io]
-async-graphql = { git = "https://github.com/naoTimesdev/async-graphql.git", rev = "79a833e1ec4ded8512a7ebd5c71cc32c8967e23a" }
-async-graphql-axum = { git = "https://github.com/naoTimesdev/async-graphql.git", rev = "79a833e1ec4ded8512a7ebd5c71cc32c8967e23a" }

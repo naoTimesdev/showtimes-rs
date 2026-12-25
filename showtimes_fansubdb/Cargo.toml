@@ -9,8 +9,3 @@ homepage.workspace = true
 rust-version.workspace = true
 description = "FansubDB Integration for Showtimes API"
 
-[dependencies]
-jiff.workspace = true
-serde.workspace = true
-
-reqwest.workspace = true

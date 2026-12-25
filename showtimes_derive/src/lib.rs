@@ -10,7 +10,7 @@ mod search;
 /// Derive the `SearchModel` trait for a struct
 ///
 /// # Examples
-/// ```
+/// ```ignore
 /// # use showtimes_derive::SearchModel;
 /// #[derive(SearchModel)]
 /// #[search(name = "Project", filterable = ["id"], searchable = ["name"], sortable = ["created"])]

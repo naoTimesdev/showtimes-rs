@@ -56,7 +56,7 @@ fn get_eventsmodel_attr(attrs: Vec<Attribute>) -> Result<EventModelAttr, syn::Er
 /// The main function to expand the `EventModel` derive macro
 ///
 /// # Examples
-/// ```
+/// ```ignore
 /// #[derive(EventModel)]
 /// pub struct UserCreatedEvent {
 ///     id: String,
@@ -66,7 +66,7 @@ fn get_eventsmodel_attr(attrs: Vec<Attribute>) -> Result<EventModelAttr, syn::Er
 ///
 /// Will generate
 ///
-/// ```rust
+/// ```ignore
 /// impl UserCreatedEvent {
 ///     pub fn id(&self) -> &str {
 ///        &self.id

@@ -2,6 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use anyhow::Context;
 use axum::{Router, response::IntoResponse, routing::get};
 use routes::graphql::{GRAPHQL_ROUTE, GRAPHQL_WS_ROUTE};
 use serde_json::json;
@@ -99,106 +100,13 @@ async fn entrypoint() -> anyhow::Result<()> {
 
     // Initialize JWT session
     tracing::info!("🔌🔑 Initializing JWT keys...");
-    let jwt_variant = match config.jwt.variant.unwrap_or_default() {
-        showtimes_shared::config::JWTSHAMode::SHA256 => showtimes_session::signer::SHALevel::SHA256,
-        showtimes_shared::config::JWTSHAMode::SHA384 => showtimes_session::signer::SHALevel::SHA384,
-        showtimes_shared::config::JWTSHAMode::SHA512 => showtimes_session::signer::SHALevel::SHA512,
-    };
-    let jwt_key = match &config.jwt.mode {
-        showtimes_shared::config::JWTMode::HMAC => {
-            let secret = config.jwt.secret.clone().expect("JWT secret is missing");
-            let hmac_alg = showtimes_session::signer::HmacAlgorithm::new(jwt_variant, secret);
-            showtimes_session::signer::Signer::Hmac(hmac_alg)
-        }
-        showtimes_shared::config::JWTMode::RSA
-        | showtimes_shared::config::JWTMode::RSAPSS
-        | showtimes_shared::config::JWTMode::ECDSA
-        | showtimes_shared::config::JWTMode::EDDSA
-        | showtimes_shared::config::JWTMode::ES256K1 => {
-            // read the public key
-            let public_key = tokio::fs::read(
-                config
-                    .jwt
-                    .public_key
-                    .clone()
-                    .expect("JWT public key is missing"),
-            )
-            .await?;
-            let private_key = tokio::fs::read(
-                config
-                    .jwt
-                    .private_key
-                    .clone()
-                    .expect("JWT private key is missing"),
-            )
-            .await?;
+    let jwt_key = load_jwt_signer(&config.jwt).await?;
 
-            match config.jwt.mode {
-                showtimes_shared::config::JWTMode::ECDSA => {
-                    let ecdsa_alg = showtimes_session::signer::EcdsaAlgorithm::new_pem(
-                        jwt_variant,
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::Ecdsa(ecdsa_alg)
-                }
-                showtimes_shared::config::JWTMode::ES256K1 => {
-                    let secp256k1_alg = showtimes_session::signer::Secp256k1Algorithm::new_pem(
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::Secp256k1(secp256k1_alg)
-                }
-                showtimes_shared::config::JWTMode::EDDSA => {
-                    let eddsa_alg = showtimes_session::signer::Ed25519Algorithm::new_pem(
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::Ed25519(eddsa_alg)
-                }
-                showtimes_shared::config::JWTMode::RSA => {
-                    let rsa_alg = showtimes_session::signer::RsaAlgorithm::new_pem(
-                        jwt_variant,
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::Rsa(rsa_alg)
-                }
-                showtimes_shared::config::JWTMode::RSAPSS => {
-                    let rsa_pss_alg = showtimes_session::signer::RsaPssAlgorithm::new_pem(
-                        jwt_variant,
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::RsaPss(rsa_pss_alg)
-                }
-                _ => {
-                    unreachable!("This JWT branch should not be reachable");
-                }
-            }
-        }
-    };
-
-    // Test JWT encode/deocde process
-    tracing::info!("🔌🔑🔒 Testing encoding key...");
-    match showtimes_session::signer::test_encode(&jwt_key) {
-        Ok(key) => {
-            tracing::info!("🔌🔑🔒✅ Encoding key tested and successful");
-            tracing::info!("🔌🔑🔓 Testing token decoding...");
-            match showtimes_session::signer::test_decode(&key, &jwt_key) {
-                Ok(_) => {
-                    tracing::info!("🔌🔑🔓✅ Decoding key tested and successful");
-                }
-                Err(e) => {
-                    tracing::error!("🔌🔑🔓⚠️ Decoding key test failed: {}", e);
-                    anyhow::bail!("Decoding key test failed");
-                }
-            }
-        }
-        Err(e) => {
-            tracing::error!("🔌🔑🔒⚠️ Encoding key test failed: {}", e);
-            anyhow::bail!("Encoding key test failed");
-        }
+    // Test JWT encode/decode process
+    tracing::info!("🔌🔑🔒 Testing JWT keys...");
+    if let Err(e) = jwt_key.self_test() {
+        tracing::error!("🔌🔑🔒⚠️ JWT key test failed: {}", e);
+        anyhow::bail!("JWT key test failed");
     }
 
     let arc_jwt = Arc::new(jwt_key);
@@ -423,6 +331,49 @@ async fn entrypoint() -> anyhow::Result<()> {
     shutdown_all_tasks(&mut scheduler, &active_jobs).await?;
 
     Ok(())
+}
+
+async fn load_jwt_signer(
+    config: &showtimes_shared::config::JwtSession,
+) -> anyhow::Result<showtimes_session::signer::Signer> {
+    use showtimes_session::Algorithm;
+    use showtimes_shared::config::{JWTMode, JWTSHAMode};
+
+    let variant = config.variant.unwrap_or_default();
+    let algorithm = match (&config.mode, variant) {
+        (JWTMode::HMAC, JWTSHAMode::SHA256) => Algorithm::HS256,
+        (JWTMode::HMAC, JWTSHAMode::SHA384) => Algorithm::HS384,
+        (JWTMode::HMAC, JWTSHAMode::SHA512) => Algorithm::HS512,
+        (JWTMode::RSA, JWTSHAMode::SHA256) => Algorithm::RS256,
+        (JWTMode::RSA, JWTSHAMode::SHA384) => Algorithm::RS384,
+        (JWTMode::RSA, JWTSHAMode::SHA512) => Algorithm::RS512,
+        (JWTMode::RSAPSS, JWTSHAMode::SHA256) => Algorithm::PS256,
+        (JWTMode::RSAPSS, JWTSHAMode::SHA384) => Algorithm::PS384,
+        (JWTMode::RSAPSS, JWTSHAMode::SHA512) => Algorithm::PS512,
+        (JWTMode::ECDSA, JWTSHAMode::SHA256) => Algorithm::ES256,
+        // ES512 is not supported, as documented in the config
+        (JWTMode::ECDSA, JWTSHAMode::SHA384 | JWTSHAMode::SHA512) => Algorithm::ES384,
+        (JWTMode::EDDSA, _) => Algorithm::EdDSA,
+    };
+
+    if matches!(config.mode, JWTMode::HMAC) {
+        let secret = config.secret.as_ref().context("JWT secret is missing")?;
+        return Ok(showtimes_session::signer::Signer::from_secret(
+            algorithm,
+            secret.as_bytes(),
+        )?);
+    }
+
+    let private_key = config.private_key.as_ref();
+    let private_key = private_key.context("JWT private key is missing")?;
+    let public_key = config.public_key.as_ref();
+    let public_key = public_key.context("JWT public key is missing")?;
+
+    Ok(showtimes_session::signer::Signer::from_pem(
+        algorithm,
+        &tokio::fs::read(private_key).await?,
+        &tokio::fs::read(public_key).await?,
+    )?)
 }
 
 async fn index() -> impl IntoResponse {

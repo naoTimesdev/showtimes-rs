@@ -1,4 +1,3 @@
-use jwt_lc_rs::SigningAlgorithm;
 use serde::{Deserialize, Serialize};
 use showtimes_derive::EnumName;
 use showtimes_shared::ulid_serializer;
@@ -452,10 +451,12 @@ impl PartialEq<showtimes_shared::APIKey> for APIKeyHashed {
 ///
 /// The HMAC key is derived from the API key (a.k.a the UUID)
 /// then both the `nsh_[uuid]` will get hashed with SHA-384
-fn hash_api_key(api_key: &showtimes_shared::APIKey) -> Result<String, jwt_lc_rs::errors::Error> {
-    let key = api_key.as_uuid().to_bytes_le();
+fn hash_api_key(api_key: &showtimes_shared::APIKey) -> Result<String, jsonwebtoken::errors::Error> {
+    let key = jsonwebtoken::EncodingKey::from_secret(&api_key.as_uuid().to_bytes_le())?;
 
-    let hmac = jwt_lc_rs::HmacAlgorithm::new(jwt_lc_rs::SHALevel::SHA384, key);
-
-    hmac.sign(api_key.as_api_key().as_bytes())
+    jsonwebtoken::crypto::sign(
+        api_key.as_api_key().as_bytes(),
+        &key,
+        jsonwebtoken::Algorithm::HS384,
+    )
 }

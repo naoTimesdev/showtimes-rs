@@ -13,7 +13,6 @@ description = "A RSS handler for Showtimes API"
 nom.workspace = true
 jiff.workspace = true
 serde.workspace = true
-ahash.workspace = true
 
 reqwest.workspace = true
 feed-rs.workspace = true

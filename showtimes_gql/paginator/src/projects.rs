@@ -1,6 +1,5 @@
 //! Project related queries
 
-use ahash::HashMap;
 use futures_util::TryStreamExt;
 use showtimes_db::{
     DatabaseShared,
@@ -13,6 +12,7 @@ use showtimes_gql_common::{
     queries::{MinimalServerUsers, ServerQueryUser},
 };
 use showtimes_shared::ulid::Ulid;
+use std::collections::HashMap;
 
 use crate::PaginatedResult;
 

@@ -562,14 +562,14 @@ pub async fn mutate_users_authenticate(
         showtimes_session::ShowtimesAudience::DiscordAuth,
     )
     .map_err(|err| {
-        let sel_error = match err {
-            showtimes_session::SessionError::ValidationError(
-                showtimes_session::SessionValidationError::TokenExpired(_, _),
-            ) => GQLErrorCode::ExpiredToken,
-            showtimes_session::SessionError::ValidationError(
-                showtimes_session::SessionValidationError::InvalidAudience(_),
-            ) => GQLErrorCode::UserInvalidAudience,
-            showtimes_session::SessionError::InvalidSignature => GQLErrorCode::UserInvalidSignature,
+        let sel_error = match err.kind() {
+            showtimes_session::SessionErrorKind::ExpiredSignature => GQLErrorCode::ExpiredToken,
+            showtimes_session::SessionErrorKind::InvalidAudience => {
+                GQLErrorCode::UserInvalidAudience
+            }
+            showtimes_session::SessionErrorKind::InvalidSignature => {
+                GQLErrorCode::UserInvalidSignature
+            }
             _ => GQLErrorCode::InvalidToken,
         };
         GQLError::new(err.to_string(), sel_error).extend(|e| {

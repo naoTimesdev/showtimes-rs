@@ -3,7 +3,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use ahash::HashMapExt;
 use async_graphql::{CustomValidator, Enum, InputObject, Upload, dataloader::DataLoader};
 use jiff::ToSpan;
 use showtimes_db::{DatabaseShared, ProjectHandler, m::UserKind, mongodb::bson::doc};
@@ -1883,7 +1882,7 @@ async fn update_single_project(
     project: &mut showtimes_db::m::Project,
     input: &ProjectUpdateInputGQL,
     metadata: Option<&ExternalMediaFetchResult>,
-    loaded_users: &ahash::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User>,
+    loaded_users: &std::collections::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User>,
     is_main: bool,
 ) -> async_graphql::Result<(
     showtimes_events::m::ProjectUpdatedEvent,
@@ -2476,8 +2475,10 @@ pub async fn mutate_projects_update(
     };
 
     // Preload all user if we need to update assignees
-    let mut loaded_users: ahash::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User> =
-        ahash::HashMap::new();
+    let mut loaded_users: std::collections::HashMap<
+        showtimes_shared::ulid::Ulid,
+        showtimes_db::m::User,
+    > = std::collections::HashMap::new();
     if let Some(assignees_update) = &input.assignees {
         let user_ids_keys = assignees_update
             .iter()

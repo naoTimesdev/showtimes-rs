@@ -1,6 +1,6 @@
-use ahash::{HashMap, HashMapExt};
 use convert_case::Casing;
 use proc_macro::TokenStream;
+use std::collections::HashMap;
 use syn::{Attribute, Expr, Lit, LitStr, Meta, Token, punctuated::Punctuated, spanned::Spanned};
 
 #[derive(Debug, Clone)]

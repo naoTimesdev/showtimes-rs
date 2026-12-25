@@ -433,7 +433,7 @@ mod tests {
 
         assert_eq!(uuid.get_version(), Some(uuid::Version::SortRand));
         assert_eq!(uuid.get_variant(), uuid::Variant::RFC4122);
-        assert_eq!(uuid.get_timestamp(), Some(ts));
+        assert_eq!(uuid.get_timestamp().unwrap().to_unix(), ts.to_unix());
         assert_eq!(uuid_act, uuid);
     }
 

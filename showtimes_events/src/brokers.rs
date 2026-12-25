@@ -12,20 +12,19 @@ use std::{
     task::{Context, Poll},
 };
 
-use ahash::{HashMap, HashMapExt};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::{Stream, StreamExt};
 use rustc_hash::FxHashMap;
 use slab::Slab;
+use std::collections::HashMap;
 
 use crate::models::{RSSEvent, SHEvent};
 
-// Use FxHashMap since TypeId will be hashed faster compared to aHash
+// TypeId is already a hash, so FxHashMap is enough
 type Brokers = FxHashMap<TypeId, Box<dyn Any + Send>>;
-// Use aHash since it's faster compared to SipHash
 type RSSBrokers = HashMap<showtimes_shared::ulid::Ulid, Box<dyn Any + Send>>;
 
-static BROKERS: LazyLock<Mutex<Brokers>> = LazyLock::new(|| Mutex::new(Brokers::new()));
+static BROKERS: LazyLock<Mutex<Brokers>> = LazyLock::new(|| Mutex::new(Brokers::default()));
 static RSS_BROKERS: LazyLock<Mutex<RSSBrokers>> = LazyLock::new(|| Mutex::new(RSSBrokers::new()));
 
 struct Senders<T: Sync + Send + Clone + 'static>(Slab<UnboundedSender<SHEvent<T>>>);

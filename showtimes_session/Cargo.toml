@@ -19,7 +19,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 redis.workspace = true
-jwt-lc-rs.workspace = true
+jsonwebtoken.workspace = true
+aws-lc-rs.workspace = true
 reqwest.workspace = true
 
 # Showtimes related

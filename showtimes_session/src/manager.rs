@@ -3,14 +3,13 @@
 use std::sync::Arc;
 
 use jiff::ToSpan;
-use jwt_lc_rs::errors::ValidationError;
 use redis::AsyncCommands;
 use redis::RedisResult;
 use redis::cmd;
 
 use super::{
-    ShowtimesAudience, ShowtimesRefreshSession, ShowtimesUserClaims, ShowtimesUserSession,
-    verify_refresh_session, verify_session,
+    SessionErrorKind, ShowtimesAudience, ShowtimesRefreshSession, ShowtimesUserClaims,
+    ShowtimesUserSession, verify_refresh_session, verify_session,
 };
 
 /// The shared [`SessionManager`] instance for the showtimes service.
@@ -24,7 +23,7 @@ const SESSION_REFRESH_MANAGER: &str = "showtimes:session:refresh";
 #[derive(Clone)]
 pub struct SessionManager {
     connection: redis::aio::MultiplexedConnection,
-    signer: Arc<jwt_lc_rs::Signer>,
+    signer: Arc<crate::signer::Signer>,
 }
 
 /// The kind of session.
@@ -84,7 +83,7 @@ impl SessionManager {
     /// Create a new session manager.
     pub async fn new(
         client: &Arc<redis::Client>,
-        signer: &Arc<jwt_lc_rs::Signer>,
+        signer: &Arc<crate::signer::Signer>,
     ) -> RedisResult<Self> {
         let client_name = format!("showtimes-rs/{}", env!("CARGO_PKG_VERSION"));
 
@@ -105,8 +104,8 @@ impl SessionManager {
         })
     }
 
-    /// Get reference to the internal [`jwt_lc_rs::Signer`]
-    pub fn get_signer(&self) -> &Arc<jwt_lc_rs::Signer> {
+    /// Get reference to the internal [`crate::signer::Signer`]
+    pub fn get_signer(&self) -> &Arc<crate::signer::Signer> {
         &self.signer
     }
 
@@ -170,11 +169,11 @@ impl SessionManager {
                         let session_res = verify_session(&token, &self.signer, kind.into())
                             .map_err(|e| {
                                 tracing::error!("Failed to verify session: {:?}", e);
-                                match e {
-                                    jwt_lc_rs::errors::Error::ValidationError(
-                                        ValidationError::TokenExpired(_, _),
-                                    ) => SessionError::ExpiredSession,
-                                    jwt_lc_rs::errors::Error::InvalidSignature => {
+                                match e.kind() {
+                                    SessionErrorKind::ExpiredSignature => {
+                                        SessionError::ExpiredSession
+                                    }
+                                    SessionErrorKind::InvalidSignature => {
                                         SessionError::InvalidSignature
                                     }
                                     _ => SessionError::InvalidSession,
@@ -236,13 +235,9 @@ impl SessionManager {
             Some(token_session) => {
                 let refresh_res = verify_refresh_session(&token, &self.signer).map_err(|e| {
                     tracing::error!("Failed to verify refresh session: {:?}", e);
-                    match e {
-                        jwt_lc_rs::errors::Error::ValidationError(
-                            ValidationError::TokenExpired(_, _),
-                        ) => SessionError::ExpiredSession,
-                        jwt_lc_rs::errors::Error::InvalidSignature => {
-                            SessionError::InvalidSignature
-                        }
+                    match e.kind() {
+                        SessionErrorKind::ExpiredSignature => SessionError::ExpiredSession,
+                        SessionErrorKind::InvalidSignature => SessionError::InvalidSignature,
                         _ => SessionError::InvalidSession,
                     }
                 });

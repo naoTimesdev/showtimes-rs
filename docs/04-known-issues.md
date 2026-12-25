@@ -8,6 +8,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 |---|---|---|
 | `createSession` is documented as admin-only, but any logged-in user can create a session for any other user | `showtimes_gql/mutations/src/lib.rs` | Open |
 | A malformed `X-Orchestrator` header silently runs the request as the caller. With the master key that means as Owner | `showtimes_gql/common/src/lib.rs`, `Orchestrator::from_header` | Open |
+| With the master key, the key itself is stored as the Owner's Discord ID, so it can show up in API answers | `showtimes_db/src/models/users.rs`, `stub_owner` | Open |
 | `X-Orchestrator` is ignored by the server, user and RSS mutations | `showtimes_gql/mutations/src/lib.rs` | Open |
 | OAuth codes, login state and API keys are written to logs and GraphQL errors | `mutations/src/users.rs`, `common/src/guard.rs`, `routes/graphql.rs` | Open |
 | Discord access and refresh tokens are included in user events | `showtimes_events/src/models/users.rs` | Open |
@@ -21,6 +22,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | API keys are stored hashed but looked up unhashed, so a saved key never matches | `routes/graphql.rs`, `common/src/data_loader.rs` | Open |
 | WebSocket connections never load the user, so every guarded subscription is refused | `routes/graphql.rs`, `on_ws_init` | Open |
 | `X-Orchestrator: Discord <id>` keeps a leading space, so the user is never found | `common/src/lib.rs` | Open |
+| Sessions stop working two minutes before they expire | `showtimes_session/src/manager.rs` | Open |
 | Staff cannot update their own role, only server owners and managers can | `mutations/src/projects.rs`, `check_permissions` | Open |
 
 ## Data
@@ -62,6 +64,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 
 | Issue | Where | State |
 |---|---|---|
-| The locked `aws-lc-fips-sys` 0.13.7 (through `jwt-lc-rs`) does not compile with current Apple clang. Workaround: `CFLAGS=-Wno-error` | `Cargo.lock` | Open |
+| The locked `aws-lc-fips-sys` 0.13.7 (through `jwt-lc-rs`) does not compile with current Apple clang | `Cargo.lock` | Fixed, phase 1 |
+| Two session tests checked the refresh token instead of the session token, so they always failed | `showtimes_session/src/lib.rs` | Fixed, phase 1 |
 | `config.toml.example` no longer matches the config structs | `config.toml.example` | Open |
 | The UI connects subscriptions to `/graphql` instead of `/graphql/ws` | `../naoTimesUIV3/nuxt.config.ts` | Open |

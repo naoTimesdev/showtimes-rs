@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use ahash::{HashMap, HashMapExt};
 use showtimes_db::{m::RSSFeed, mongodb::bson::doc};
 use showtimes_rss::parse_feed;
+use std::collections::HashMap;
 use tokio_cron_scheduler::{JobScheduler, JobSchedulerError};
 
 pub async fn shutdown_all_tasks(

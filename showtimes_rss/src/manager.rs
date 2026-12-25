@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use ahash::HashMap;
 use redis::AsyncCommands;
 use redis::RedisResult;
 use redis::cmd;
+use std::collections::HashMap;
 
 use crate::FeedEntry;
 use crate::FeedEntryCloned;

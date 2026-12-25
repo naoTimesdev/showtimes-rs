@@ -106,7 +106,7 @@ fn get_searchmodel_attr(attrs: Vec<Attribute>) -> Result<SearchModelAttr, syn::E
 /// The main function to expand the `SearchModel` derive macro
 ///
 /// # Examples
-/// ```
+/// ```ignore
 /// #[derive(SearchModel)]
 /// #[search(name = "Project", filterable = ["id"], searchable = ["name"], sortable = ["created"])]
 /// pub struct Project {

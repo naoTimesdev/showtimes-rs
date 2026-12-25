@@ -1,4 +1,3 @@
-use ahash::{HashMap, HashMapExt};
 use mongodb::bson::doc;
 use showtimes_db::{ClientShared, DatabaseShared};
 use showtimes_fs::{
@@ -6,6 +5,7 @@ use showtimes_fs::{
     local::LocalFs,
     s3::{S3Fs, S3FsCredentials, S3PathStyle},
 };
+use std::collections::HashMap;
 
 use crate::common::env_or_exit;
 

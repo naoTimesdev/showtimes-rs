@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use ahash::{HashMap, HashMapExt};
 use futures_util::TryStreamExt;
 use jiff::ToSpan;
 use mongodb::bson::doc;
@@ -15,6 +14,7 @@ use showtimes_fs::{
     s3::{S3Fs, S3FsCredentials, S3PathStyle},
 };
 use showtimes_shared::ulid::Ulid;
+use std::collections::HashMap;
 
 use crate::{
     common::env_or_exit,
