@@ -9,11 +9,11 @@
   - Start with the median time from airing to release, of the project if it has a few episodes and of the server
     otherwise. PostgreSQL can calculate that. A trained model needs far more data than one server has.
 - **Give premium time to a server**: the API can do it (`createOrUpdateServerPremium` and `deleteServerPremium`, only for
-  admins), but the bot and the UI cannot, and nothing outside can, like a payment or donation service.
+  admins), but the bot and the UI cannot. By hand comes first, with the bot port. Automatic is for much later.
   - Add time with a duration, like 30 days, instead of an end date. A date only adds time if it is before the current
     end. With 10 days left, a date 30 days from now gives 30 days in total, not 40.
-  - For a service: give it its own limited key instead of the master key, and save the ID of the payment, so that one
-    that is sent twice only counts once.
+  - Automatic, like from a payment or donation service: give it its own limited key instead of the master
+    key, and save the ID of the payment, so that one that is sent twice only counts once.
   - Write it to the event log: who gave how much time to which server.
 - **Webhooks**: `showtimes_webhooks` and the webhook model exist, but nothing sends them.
 - **Several server instances**: live events stay inside one process. PostgreSQL `LISTEN/NOTIFY` or Valkey streams would
