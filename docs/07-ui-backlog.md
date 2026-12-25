@@ -20,7 +20,7 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Titles of episodes in the messages of the bot | No | Backlog, it only shows numbers |
 | Make a change without an announcement | No | Backlog. Bot: `/tandakan` |
 | Collaboration: invite, accept, cancel, leave | Yes | |
-| FansubRSS list, editor, template preview | No | Backlog. Bot: `/fansubrss` |
+| FansubRSS list, editor, template preview | Yes, without the formatting of Discord in the preview | |
 | Server settings: name, picture, Discord server, announcement channel, delete | Yes | |
 | Members of a server, their rights, leaving, passing it on | Yes, in the server settings | |
 | Own name and picture, delete the account | Yes | |
