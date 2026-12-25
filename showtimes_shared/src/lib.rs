@@ -188,22 +188,6 @@ impl<'de> serde::Deserialize<'de> for APIKey {
     }
 }
 
-impl TryFrom<String> for APIKey {
-    type Error = APIKeyParseError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        APIKey::from_string(value)
-    }
-}
-
-impl TryFrom<&str> for APIKey {
-    type Error = APIKeyParseError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        APIKey::from_string(value.to_string())
-    }
-}
-
 /// A (de)serializer for [`ulid::Ulid`] for serde.
 pub mod ulid_serializer {
     use super::*;

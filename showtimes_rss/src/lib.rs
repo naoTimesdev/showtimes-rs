@@ -5,11 +5,10 @@ pub mod manager;
 pub mod markdown;
 pub mod template;
 
-use feed_rs::model::{MediaContent, MediaThumbnail};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use markdown::expand_url;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{cmp::Reverse, collections::HashMap};
 pub use template::{VecString, format_text};
 
 fn create_client() -> Result<reqwest::Client, reqwest::Error> {
@@ -23,7 +22,6 @@ fn create_client() -> Result<reqwest::Client, reqwest::Error> {
         // One feed that hangs would hold up all the others
         .timeout(std::time::Duration::from_secs(30))
         .http2_adaptive_window(true)
-        .use_rustls_tls()
         .build()
 }
 
@@ -264,15 +262,12 @@ pub async fn parse_feed<'a>(
                 hash_entries.insert("title", title.content.clone().into());
             }
 
-            if let Some(updated) = entry.updated {
-                let coerced = Timestamp::from_second(updated.timestamp()).unwrap_or(Timestamp::MAX);
-                hash_entries.insert("updated", coerced.into());
+            if let Some(updated) = &entry.updated {
+                hash_entries.insert("updated", updated.timestamp().into());
             }
 
-            if let Some(published) = entry.published {
-                let coerced =
-                    Timestamp::from_second(published.timestamp()).unwrap_or(Timestamp::MAX);
-                hash_entries.insert("published", coerced.into());
+            if let Some(published) = &entry.published {
+                hash_entries.insert("published", published.timestamp().into());
             }
 
             let parsed_links: Vec<String> = entry
@@ -323,13 +318,8 @@ pub async fn parse_feed<'a>(
             let authors: Vec<String> = entry
                 .authors
                 .iter()
-                .filter_map(|author| {
-                    if !author.name.is_empty() {
-                        Some(author.name.to_string())
-                    } else {
-                        None
-                    }
-                })
+                .filter_map(|author| author.name.clone())
+                .filter(|name| !name.is_empty())
                 .collect();
 
             if !authors.is_empty() {
@@ -356,13 +346,8 @@ pub async fn parse_feed<'a>(
             let contributors: Vec<String> = entry
                 .contributors
                 .iter()
-                .filter_map(|author| {
-                    if !author.name.is_empty() {
-                        Some(author.name.to_string())
-                    } else {
-                        None
-                    }
-                })
+                .filter_map(|author| author.name.clone())
+                .filter(|name| !name.is_empty())
                 .collect();
 
             if !contributors.is_empty() {
@@ -375,65 +360,28 @@ pub async fn parse_feed<'a>(
                 hash_entries.insert("rights", rights.content.clone().into());
             }
 
-            let mut media_content = entry
+            // The biggest one, or the first when they do not have a size
+            let mut media_content: Vec<_> = entry
                 .media
                 .iter()
-                .filter_map(|media| {
-                    let contents = media
-                        .content
-                        .iter()
-                        .filter_map(|content| {
-                            if content.url.is_some() {
-                                Some(content.clone())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect::<Vec<MediaContent>>();
-
-                    if contents.is_empty() {
-                        None
-                    } else {
-                        Some(contents)
-                    }
-                })
-                .flatten()
-                .collect::<Vec<MediaContent>>();
-
-            media_content.sort_by(|a, b| b.height.unwrap_or(0).cmp(&a.height.unwrap_or(0)));
-
-            if !media_content.is_empty() {
-                let first_url = media_content[0].url.clone().map(|a| a.to_string()).unwrap();
-
-                let expanded = expand_url(&first_url, &base_url).unwrap_or(first_url);
+                .flat_map(|media| &media.content)
+                .filter_map(|content| Some((content.height, content.url.as_ref()?.to_string())))
+                .collect();
+            media_content.sort_by_key(|(height, _)| Reverse(height.unwrap_or(0)));
+            if let Some((_, url)) = media_content.into_iter().next() {
+                let expanded = expand_url(&url, &base_url).unwrap_or(url);
                 hash_entries.insert("media_content", expanded.into());
             }
 
-            let mut media_thumbnails = entry
+            let mut media_thumbnails: Vec<_> = entry
                 .media
                 .iter()
-                .filter_map(|media| {
-                    let thumbs = media.thumbnails.clone();
-
-                    if thumbs.is_empty() {
-                        None
-                    } else {
-                        Some(thumbs)
-                    }
-                })
-                .flatten()
-                .collect::<Vec<MediaThumbnail>>();
-
-            media_thumbnails.sort_by(|a, b| {
-                b.image
-                    .height
-                    .unwrap_or(0)
-                    .cmp(&a.image.height.unwrap_or(0))
-            });
-
-            if !media_thumbnails.is_empty() {
-                let first_url = media_thumbnails[0].image.uri.to_string();
-                let expanded = expand_url(&first_url, &base_url).unwrap_or(first_url);
+                .flat_map(|media| &media.thumbnails)
+                .collect();
+            media_thumbnails.sort_by_key(|thumb| Reverse(thumb.image.height.unwrap_or(0)));
+            if let Some(thumb) = media_thumbnails.first() {
+                let url = thumb.image.uri.to_string();
+                let expanded = expand_url(&url, &base_url).unwrap_or(url);
                 hash_entries.insert("media_thumbnail", expanded.into());
             }
 

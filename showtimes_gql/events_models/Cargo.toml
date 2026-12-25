@@ -10,7 +10,6 @@ rust-version.workspace = true
 description = "Events models library for GraphQL definitions of Showtimes API"
 
 [dependencies]
-jiff.workspace = true
 serde.workspace = true
 
 async-graphql.workspace = true

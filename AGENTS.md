@@ -31,10 +31,11 @@ All of them switch over at once, so the GraphQL API may change freely as long as
 | `showtimes_session` | JWT sessions stored in Valkey, Discord OAuth |
 | `showtimes_rss` | Feed parsing, templates, dedupe in Valkey |
 | `showtimes_fs` | Image storage, local or S3 |
-| `showtimes_metadata`, `showtimes_fansubdb` | Clients for Anilist, TMDB, VNDB and FansubDB |
+| `showtimes_metadata` | Clients for Anilist, TMDB and VNDB |
 | `showtimes_migrate` | The old migrations, not built. Will become the importer |
 | `showtimes_shared` | Config, ULID/UUID helpers, API key type |
-| `showtimes_derive`, `showtimes_i18n`, `showtimes_webhooks` | Macros, translations, webhook models |
+| `showtimes_derive` | Macros |
+| `showtimes_fansubdb`, `showtimes_i18n`, `showtimes_webhooks` | Not built, nothing uses them yet |
 
 ## Commands
 

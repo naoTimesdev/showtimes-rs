@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use axum::{
+    body::Body,
     extract::{Path, State},
     response::IntoResponse,
 };
-use axum_extra::body::AsyncReadBody;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
+use tokio_util::io::ReaderStream;
 
 use crate::state::{SharedShowtimesState, StorageShared};
 
@@ -24,7 +25,7 @@ async fn common_reader(
     config: Arc<showtimes_shared::config::Config>,
 ) -> impl IntoResponse {
     let (mut tx, rx) = tokio::io::duplex(65_536);
-    let body = AsyncReadBody::new(rx);
+    let body = Body::from_stream(ReaderStream::new(rx));
 
     if let Some(true) = config.storages.disable_proxy {
         // Write something to tx so we can have same type

@@ -15,13 +15,8 @@ pub async fn oauth2_discord_authorize(
     State(state): State<SharedShowtimesState>,
     Query(DiscordAuthorizeQuery { redirect_url }): Query<DiscordAuthorizeQuery>,
 ) -> impl IntoResponse {
-    let decoded_url = match urlencoding::decode(&redirect_url) {
-        Ok(url) => url.into_owned(),
-        Err(_) => redirect_url,
-    };
-
     let state_jack =
-        showtimes_session::create_discord_session_state(&decoded_url, &state.jwt).unwrap();
+        showtimes_session::create_discord_session_state(&redirect_url, &state.jwt).unwrap();
 
     let scopes = ["identify", "email", "guilds", "guilds.members.read"];
 
@@ -34,13 +29,10 @@ pub async fn oauth2_discord_authorize(
         ("prompt", &"consent".to_string()),
     ];
 
-    let query = query_params
-        .iter()
-        .map(|(key, value)| format!("{}={}", key, urlencoding::encode(value)))
-        .collect::<Vec<String>>()
-        .join("&");
-
-    let discord_authorize = format!("https://discord.com/oauth2/authorize?{query}");
+    let discord_authorize =
+        reqwest::Url::parse_with_params("https://discord.com/oauth2/authorize", query_params)
+            .unwrap()
+            .to_string();
 
     (
         axum::http::StatusCode::FOUND,

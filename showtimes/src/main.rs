@@ -2,32 +2,29 @@
 
 use std::{sync::Arc, time::Duration};
 
-use anyhow::Context;
 use axum::{Router, response::IntoResponse, routing::get};
+use color_eyre::eyre::{OptionExt, bail};
 use routes::graphql::{GRAPHQL_ROUTE, GRAPHQL_WS_ROUTE};
 use serde_json::json;
 use showtimes_fs::s3::S3FsCredentials;
 use showtimes_session::oauth2::discord::DiscordClient;
 use showtimes_shared::Config;
 use tokio::{net::TcpListener, sync::Mutex, task::JoinSet};
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-mod onion;
 mod routes;
 mod state;
 mod tasks;
 
+/// The biggest image that can be uploaded, and 2 MiB for the query itself
+const MAX_REQUEST_SIZE: usize = showtimes_gql_common::MAX_IMAGE_SIZE as usize + 2 * 1024 * 1024;
 const ASSET_ICON: &[u8] = include_bytes!("../assets/icon.ico");
 
 #[tokio::main]
-async fn main() {
-    // Call our entrypoint function
-    entrypoint().await.unwrap();
-}
+async fn main() -> color_eyre::Result<()> {
+    color_eyre::install()?;
 
-/// Actual main function
-async fn entrypoint() -> anyhow::Result<()> {
     // get current working directory
     let cwd = std::env::current_dir().unwrap();
 
@@ -39,7 +36,7 @@ async fn entrypoint() -> anyhow::Result<()> {
         Ok(config) => config,
         Err(e) => {
             eprintln!("Failed to load configuration: {e}");
-            anyhow::bail!("Failed to load configuration");
+            bail!("Failed to load configuration");
         }
     };
 
@@ -92,7 +89,7 @@ async fn entrypoint() -> anyhow::Result<()> {
         }
         Err(e) => {
             tracing::error!("🔍⚠️ Configuration verification failed: {}", e);
-            anyhow::bail!("Configuration verification failed");
+            bail!("Configuration verification failed");
         }
     }
 
@@ -104,7 +101,7 @@ async fn entrypoint() -> anyhow::Result<()> {
     tracing::info!("🔌🔑🔒 Testing JWT keys...");
     if let Err(e) = jwt_key.self_test() {
         tracing::error!("🔌🔑🔒⚠️ JWT key test failed: {}", e);
-        anyhow::bail!("JWT key test failed");
+        bail!("JWT key test failed");
     }
 
     let arc_jwt = Arc::new(jwt_key);
@@ -154,14 +151,14 @@ async fn entrypoint() -> anyhow::Result<()> {
             let dir_path = std::path::PathBuf::from(&local.path);
 
             if !dir_path.exists() {
-                anyhow::bail!("Local directory does not exist: {}", local.path);
+                bail!("Local directory does not exist: {}", local.path);
             }
 
             let local_fs = showtimes_fs::local::LocalFs::new(dir_path);
             showtimes_fs::FsPool::LocalFs(local_fs)
         }
         _ => {
-            anyhow::bail!("No storage configuration found");
+            bail!("No storage configuration found");
         }
     };
     fs.init().await?;
@@ -218,7 +215,7 @@ async fn entrypoint() -> anyhow::Result<()> {
             GRAPHQL_ROUTE,
             get(routes::graphql::graphql_playground)
                 .post(routes::graphql::graphql_handler)
-                .layer(onion::GraphQLRequestLimit::new()),
+                .layer(RequestBodyLimitLayer::new(MAX_REQUEST_SIZE)),
         )
         .route(GRAPHQL_WS_ROUTE, get(routes::graphql::graphql_ws_handler))
         .route("/_/schema.graphql", get(routes::graphql::graphql_sdl))
@@ -292,7 +289,7 @@ async fn entrypoint() -> anyhow::Result<()> {
 
 async fn load_jwt_signer(
     config: &showtimes_shared::config::JwtSession,
-) -> anyhow::Result<showtimes_session::signer::Signer> {
+) -> color_eyre::Result<showtimes_session::signer::Signer> {
     use showtimes_session::Algorithm;
     use showtimes_shared::config::{JWTMode, JWTSHAMode};
 
@@ -314,7 +311,7 @@ async fn load_jwt_signer(
     };
 
     if matches!(config.mode, JWTMode::HMAC) {
-        let secret = config.secret.as_ref().context("JWT secret is missing")?;
+        let secret = config.secret.as_ref().ok_or_eyre("JWT secret is missing")?;
         return Ok(showtimes_session::signer::Signer::from_secret(
             algorithm,
             secret.as_bytes(),
@@ -322,9 +319,9 @@ async fn load_jwt_signer(
     }
 
     let private_key = config.private_key.as_ref();
-    let private_key = private_key.context("JWT private key is missing")?;
+    let private_key = private_key.ok_or_eyre("JWT private key is missing")?;
     let public_key = config.public_key.as_ref();
-    let public_key = public_key.context("JWT public key is missing")?;
+    let public_key = public_key.ok_or_eyre("JWT public key is missing")?;
 
     Ok(showtimes_session::signer::Signer::from_pem(
         algorithm,

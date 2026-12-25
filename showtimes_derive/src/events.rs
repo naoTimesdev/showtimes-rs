@@ -22,27 +22,27 @@ fn get_eventsmodel_attr(attrs: Vec<Attribute>) -> Result<EventModelAttr, syn::Er
             let nested = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
 
             for meta in nested {
-                if let Meta::NameValue(nameval) = meta {
-                    if nameval.path.is_ident("unref") {
-                        // Is a boolean
-                        match nameval.value {
-                            Expr::Lit(lit) => match lit.lit {
-                                Lit::Bool(val) => {
-                                    unref = val.value;
-                                }
-                                _ => {
-                                    return Err(syn::Error::new_spanned(
-                                        lit,
-                                        "Expected a boolean value for `unref`",
-                                    ));
-                                }
-                            },
+                if let Meta::NameValue(nameval) = meta
+                    && nameval.path.is_ident("unref")
+                {
+                    // Is a boolean
+                    match nameval.value {
+                        Expr::Lit(lit) => match lit.lit {
+                            Lit::Bool(val) => {
+                                unref = val.value;
+                            }
                             _ => {
                                 return Err(syn::Error::new_spanned(
-                                    nameval.value,
+                                    lit,
                                     "Expected a boolean value for `unref`",
                                 ));
                             }
+                        },
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                nameval.value,
+                                "Expected a boolean value for `unref`",
+                            ));
                         }
                     }
                 }

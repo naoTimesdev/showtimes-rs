@@ -322,11 +322,8 @@ impl ImageMetadataGQL {
     /// Get the full URL of the image without the host
     async fn url(&self) -> String {
         match &self.parent {
-            Some(parent) => format!(
-                "/{}/{}/{}/{}",
-                &self.kind, parent, &self.key, &self.filename
-            ),
-            None => format!("/{}/{}/{}", &self.kind, &self.key, &self.filename),
+            Some(parent) => format!("/{}/{}/{}/{}", self.kind, parent, self.key, self.filename),
+            None => format!("/{}/{}/{}", self.kind, self.key, self.filename),
         }
     }
 }

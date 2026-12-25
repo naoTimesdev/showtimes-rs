@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use redis::AsyncCommands;
 use redis::RedisResult;
-use redis::cmd;
 use std::collections::HashMap;
 
 use crate::FeedEntry;
@@ -20,26 +19,16 @@ const RSS_MANAGER_BASE: &str = "showtimes:rss";
 /// Redis-managed RSS state for the showtimes service.
 #[derive(Debug, Clone)]
 pub struct RSSManager {
-    connection: redis::aio::MultiplexedConnection,
+    connection: redis::aio::ConnectionManager,
 }
 
 impl RSSManager {
     /// Create a new RSS manager.
     pub async fn new(client: &Arc<redis::Client>) -> RedisResult<Self> {
-        let client_name = format!("showtimes-rs/{}", env!("CARGO_PKG_VERSION"));
+        // Connects right away, and again by itself whenever the connection is lost
+        let connection = client.get_connection_manager().await?;
 
-        let mut con = client.get_multiplexed_async_connection().await?;
-        // Test the connection
-        cmd("PING").exec_async(&mut con).await?;
-
-        // Set the client name
-        cmd("CLIENT")
-            .arg("SETNAME")
-            .arg(client_name)
-            .exec_async(&mut con)
-            .await?;
-
-        Ok(Self { connection: con })
+        Ok(Self { connection })
     }
 
     /// Remember that these entries are known.

@@ -81,7 +81,7 @@ impl Guard for AuthAPIKeyMinimumGuard {
 
                 // load as API key
                 let api_key = session.get_claims().get_metadata();
-                let parse_api = showtimes_shared::APIKey::try_from(api_key).extend_error(
+                let parse_api = showtimes_shared::APIKey::from_string(api_key).extend_error(
                     GQLErrorCode::ParseAPIKeyError,
                     |e| {
                         e.set("user", user.id.to_string());

@@ -114,7 +114,6 @@ impl DiscordClient {
                 env!("CARGO_PKG_VERSION")
             ))
             .http2_adaptive_window(true)
-            .use_rustls_tls()
             .build()
             .expect("Failed to build reqwest client for Discord OAuth2");
 
@@ -148,12 +147,7 @@ impl DiscordClient {
 
         let raw_resp = res.text().await.map_err(DiscordClientError::Reqwest)?;
 
-        serde_json::from_str::<DiscordToken>(&raw_resp).map_err(|e| {
-            println!("Error: {e:?}");
-            println!("Body: {raw_resp:?}");
-
-            DiscordClientError::Serde(e)
-        })
+        serde_json::from_str(&raw_resp).map_err(DiscordClientError::Serde)
     }
 
     /// Refresh the access token with a new one via refresh token grant type

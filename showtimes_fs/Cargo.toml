@@ -12,7 +12,6 @@ description = "File storage handler for Showtimes API"
 [dependencies]
 jiff.workspace = true
 # Need to expose this for rusty-s3
-quick-xml = "0.37.4"
 
 tracing.workspace = true
 

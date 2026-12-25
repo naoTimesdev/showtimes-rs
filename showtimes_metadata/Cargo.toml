@@ -18,7 +18,7 @@ tokio.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["query"] }
 
 image.workspace = true
 kmeans_colors.workspace = true

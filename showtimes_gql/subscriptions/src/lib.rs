@@ -30,7 +30,7 @@ mod executor;
 
 static STUBBED_ADMIN: LazyLock<ServerQueryUser> = LazyLock::new(|| {
     ServerQueryUser::new(
-        showtimes_shared::ulid::Ulid::new(),
+        showtimes_shared::ulid_serializer::default(),
         showtimes_db::m::UserKind::Admin,
     )
 });

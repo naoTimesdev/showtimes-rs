@@ -254,7 +254,7 @@ impl Eq for Role {}
 
 impl PartialOrd for Role {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.order.cmp(&other.order))
+        Some(self.cmp(other))
     }
 }
 
@@ -580,7 +580,7 @@ impl Eq for EpisodeProgress {}
 
 impl PartialOrd for EpisodeProgress {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.number.cmp(&other.number))
+        Some(self.cmp(other))
     }
 }
 

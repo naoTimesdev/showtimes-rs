@@ -153,7 +153,7 @@ async fn load_user(state: &ShowtimesState, session: &ShowtimesUserSession) -> GQ
             users::find_by_ids(&state.db, &[id]).await
         }
         ShowtimesAudience::APIKey => {
-            let key = showtimes_shared::APIKey::try_from(metadata)
+            let key = showtimes_shared::APIKey::from_string(metadata)
                 .extend_error(GQLErrorCode::ParseAPIKeyError, |_| {})?;
             users::find_by_api_keys(&state.db, &[key]).await
         }
@@ -252,7 +252,7 @@ pub async fn graphql_handler(
 async fn refresh_session_token(
     state: &ShowtimesState,
     refresh_token: &str,
-) -> anyhow::Result<HeaderValue> {
+) -> color_eyre::Result<HeaderValue> {
     let session = showtimes_session::refresh_session(
         refresh_token,
         &state.jwt,

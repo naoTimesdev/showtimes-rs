@@ -243,7 +243,7 @@ impl ProjectGQL {
             progress.push(ProjectProgressGQL::from_db(p.clone(), self.roles.clone())?);
         }
 
-        progress.sort_by(|a, b| a.number.cmp(&b.number));
+        progress.sort_by_key(|a| a.number);
 
         let actual_progress: Vec<ProjectProgressGQL> = if let Some(limit) = limit_latest {
             // Shift amount to the right
@@ -353,7 +353,7 @@ impl ProjectGQL {
     #[graphql(name = "startTime")]
     async fn start_time(&self) -> Option<DateTimeGQL> {
         let mut sorted_progress = self.progress.clone();
-        sorted_progress.sort_by(|a, b| a.number.cmp(&b.number));
+        sorted_progress.sort_by_key(|a| a.number);
 
         sorted_progress
             .first()

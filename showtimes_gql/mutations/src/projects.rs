@@ -61,28 +61,28 @@ impl CustomValidator<String> for ValidateRole {
         if value.is_empty() {
             return Err(async_graphql::InputValueError::custom(format!(
                 "Role `{}` key cannot be empty",
-                &value
+                value
             )));
         };
 
         if !value.is_ascii() {
             return Err(async_graphql::InputValueError::custom(format!(
                 "Role `{}` key must be ASCII",
-                &value
+                value
             )));
         }
 
         if value.contains(' ') {
             return Err(async_graphql::InputValueError::custom(format!(
                 "Role `{}` key cannot contain spaces",
-                &value
+                value
             )));
         }
 
         if &value.to_ascii_uppercase() != value {
             return Err(async_graphql::InputValueError::custom(format!(
                 "Role `{}` key must be uppercase",
-                &value
+                value
             )));
         }
 
@@ -507,7 +507,7 @@ async fn fetch_metadata_via_anilist(
         }
     }
 
-    merged_episodes.sort_by(|a, b| a.number.cmp(&b.number));
+    merged_episodes.sort_by_key(|a| a.number);
 
     match anilist_info.format {
         showtimes_metadata::m::AnilistMediaFormat::Tv
@@ -579,7 +579,7 @@ async fn fetch_metadata_via_anilist(
     }
 
     // Final sort
-    merged_episodes.sort_by(|a, b| a.number.cmp(&b.number));
+    merged_episodes.sort_by_key(|a| a.number);
 
     let media_kind = match anilist_info.format {
         AnilistMediaFormat::Tv | AnilistMediaFormat::TvShort | AnilistMediaFormat::ONA => {
@@ -1064,7 +1064,6 @@ async fn download_cover(url: &str) -> async_graphql::Result<Vec<u8>> {
     let client = reqwest::ClientBuilder::new()
         .http2_adaptive_window(true)
         .default_headers(header_maps)
-        .use_rustls_tls()
         .build()
         .map_err(|e| {
             GQLError::new(

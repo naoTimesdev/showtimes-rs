@@ -21,7 +21,7 @@ tracing.workspace = true
 redis.workspace = true
 jsonwebtoken.workspace = true
 aws-lc-rs.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["form"] }
 
 # Showtimes related
 showtimes-shared = { path = "../showtimes_shared" }

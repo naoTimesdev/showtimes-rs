@@ -19,7 +19,7 @@ Start here if you are picking this work up in a fresh session.
 | Phase | State |
 |---|---|
 | 0. Docs and baseline | Done |
-| 1. PostgreSQL in this repository | Done, dependencies still to be updated |
+| 1. PostgreSQL in this repository | Done |
 | 2. Accounts and API additions | Not started |
 | 3. Importer | Not started |
 | 4. Bot port (`../naoTimesdev`) | Not started |

@@ -16,6 +16,13 @@ What changed, was replaced or was removed. Newest phase last.
 | `jwt-lc-rs` | `jsonwebtoken` 12 with `aws-lc-rs` in FIPS mode | Maintained upstream, and it compiles with current toolchains |
 | `ahash` | The standard `HashMap` | Only needed because of the fork |
 
+| `anyhow` | `color-eyre` | Better error reports |
+| `reqwest` 0.12, `redis` 0.32, `rusty-s3` 0.7, `feed-rs` 2, `htmd` 0.2, `ulid` 1, `toml` 0.8 | Their latest versions | `ring` and the second TLS stack are gone |
+| `axum-extra`, `tower-layer`, `tower-service`, `urlencoding`, `serde_repr`, `quick-xml`, `tokio-cron-scheduler` | A few lines, or crates that were already there | Fewer crates |
+
+- `showtimes_fansubdb`, `showtimes_i18n` and `showtimes_webhooks` are not built: nothing uses them. Their files are kept.
+- The connection to Valkey is restored by itself. Restarting Valkey used to break logins until the server restarted.
+- Every GraphQL request is limited in size, not only uploads that announce their size.
 - Signing with `ES256K` (`mode = "es256k1"`) is gone: `jsonwebtoken` does not support it.
 - Development builds no longer use LTO, and skip debug info for dependencies. They are much faster to build.
 - The minimum Rust version is now 1.94.

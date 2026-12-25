@@ -17,6 +17,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | New API keys are sent to everyone who listens to user events | `mutations/src/users.rs` | Fixed, phase 1 |
 | `previewRssFeed` has no permission check | `mutations/src/rss.rs` | Fixed, phase 1 |
 | Adding a feed makes the server fetch any address, also ones inside its own network | `showtimes_rss/src/lib.rs` | Open |
+| A login reply from Discord that cannot be parsed is printed with its tokens | `showtimes_session/src/oauth2/discord.rs` | Fixed, phase 1 |
 
 ## Login and access
 
@@ -29,6 +30,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Staff cannot update their own role, only server owners and managers can | `mutations/src/projects.rs`, `check_permissions` | Open |
 | A refreshed session is never saved, so it is refused | `routes/graphql.rs` | Fixed, phase 1 |
 | No mutation can add or remove server members | `mutations/src/servers.rs` | Open |
+| Restarting Valkey breaks every login until the server restarts too | `showtimes_session/src/manager.rs` | Fixed, phase 1 |
 
 ## Data
 
@@ -67,6 +69,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Removing a premium can disable feeds while another premium is active | `mutations/src/servers.rs` | Fixed, phase 1 |
 | Changing the integrations of a feed checks those of the server | `mutations/src/rss.rs` | Fixed, phase 1 |
 | A feed that never answers is never given up on | `showtimes_rss/src/lib.rs` | Fixed, phase 1 |
+| Links in the text of an entry lose their address | `showtimes_rss/src/markdown.rs` | Fixed, phase 1 |
 
 ## Speed
 
@@ -85,3 +88,4 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | `config.toml.example` no longer matches the config structs | `config.toml.example` | Fixed, phase 1 |
 | The UI connects subscriptions to `/graphql` instead of `/graphql/ws` | `../naoTimesUIV3/nuxt.config.ts` | Open |
 | A request for TMDb or VNDB metadata panics when that service is not configured | `mutations/src/projects.rs` | Fixed, phase 1 |
+| An unexpected Anilist or TMDb reply with Japanese text can crash the request | `showtimes_metadata/src/errors.rs` | Fixed, phase 1 |

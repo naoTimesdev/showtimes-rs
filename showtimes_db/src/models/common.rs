@@ -45,11 +45,8 @@ impl ImageMetadata {
     /// Create a URL or path to the image
     pub fn as_url(&self) -> String {
         match &self.parent {
-            Some(parent) => format!(
-                "/{}/{}/{}/{}",
-                &self.kind, parent, &self.key, &self.filename
-            ),
-            None => format!("/{}/{}/{}", &self.kind, &self.key, &self.filename),
+            Some(parent) => format!("/{}/{}/{}/{}", self.kind, parent, self.key, self.filename),
+            None => format!("/{}/{}/{}", self.kind, self.key, self.filename),
         }
     }
 }

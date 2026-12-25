@@ -8,7 +8,9 @@ use showtimes_shared::ulid::Ulid;
 /// The brokers are shared by all tests, so every test only looks at its own IDs
 async fn push(db: &DatabaseShared, count: usize) -> Vec<Ulid> {
     let mut events = Events::new(Some("someone".to_string()));
-    let ids: Vec<Ulid> = (0..count).map(|_| Ulid::new()).collect();
+    let ids: Vec<Ulid> = (0..count)
+        .map(|_| showtimes_shared::ulid_serializer::default())
+        .collect();
     for id in &ids {
         events.push(EventKind::ServerDeleted, ServerDeletedEvent::new(*id));
     }
@@ -77,7 +79,7 @@ async fn watching_continues_after_catching_up_without_repeats(db: DatabaseShared
 async fn a_failed_change_publishes_nothing(db: DatabaseShared) {
     let kind = EventKind::ServerDeleted;
     let mut stream = Box::pin(showtimes_events::watch(&db, kind, None));
-    let id = Ulid::new();
+    let id = showtimes_shared::ulid_serializer::default();
     let mut events = Events::new(None);
     events.push(kind, ServerDeletedEvent::new(id));
     let mut tx = db.begin().await.unwrap();

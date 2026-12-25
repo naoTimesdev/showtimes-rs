@@ -135,7 +135,7 @@ async fn one_discord_account_cannot_belong_to_two_users(db: DatabaseShared) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn servers_round_trip_with_every_member(db: DatabaseShared) {
     let (alice, bob) = (user(&db, "alice").await, user(&db, "bob").await);
-    let managed = Ulid::new();
+    let managed = showtimes_shared::ulid_serializer::default();
     let mut manager = ServerUser::new(bob.id, UserPrivilege::ProjectManager);
     manager.extras.push(managed);
     let members = vec![ServerUser::new(alice.id, UserPrivilege::Owner), manager];
@@ -307,7 +307,7 @@ async fn pages_cover_everything_once(db: DatabaseShared) {
     }
 
     let gone = Page {
-        cursor: Some(Ulid::new()),
+        cursor: Some(showtimes_shared::ulid_serializer::default()),
         ..Default::default()
     };
     assert!(projects::list(&db, &filter, &gone).await.is_err());

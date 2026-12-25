@@ -1,7 +1,6 @@
 //! Shared config handler for Showtimes
 
 use serde::Deserialize;
-use serde_repr::Deserialize_repr;
 
 const DEFAULT_SECRET: &str = "super-duper-secret-jwt-key";
 const DEFAULT_MASTER_KEY: &str = "masterkey";
@@ -25,16 +24,29 @@ pub enum JWTMode {
 }
 
 /// JWT SHA encoding mode
-#[derive(Debug, Clone, Copy, Default, Deserialize_repr)]
-#[repr(u16)]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(try_from = "u16")]
 pub enum JWTSHAMode {
     /// SHA-256
-    SHA256 = 256,
+    SHA256,
     /// SHA-384 (default)
     #[default]
-    SHA384 = 384,
+    SHA384,
     /// SHA-512
-    SHA512 = 512,
+    SHA512,
+}
+
+impl TryFrom<u16> for JWTSHAMode {
+    type Error = String;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match value {
+            256 => Ok(Self::SHA256),
+            384 => Ok(Self::SHA384),
+            512 => Ok(Self::SHA512),
+            _ => Err(format!("unknown SHA variant {value}, use 256, 384 or 512")),
+        }
+    }
 }
 
 /// JWT session configuration

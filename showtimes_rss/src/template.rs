@@ -127,7 +127,7 @@ fn take_until0_multiple<'a>(
 ///
 /// To escape use `{{` and `}}`
 pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, TemplateError> {
-    fn parse_template_token_other(input: &str) -> IResult<&str, Template> {
+    fn parse_template_token_other(input: &str) -> IResult<&str, Template<'_>> {
         alt((
             map_res(digit1, |s: &str| s.parse().map(Template::Indexed)),
             map(alphanumeric1, Template::Named),
@@ -135,7 +135,7 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
         .parse(input)
     }
 
-    fn parse_template_token(input: &str) -> IResult<&str, Template> {
+    fn parse_template_token(input: &str) -> IResult<&str, Template<'_>> {
         let (rest, token) =
             alt((tag("{}"), delimited(tag("{"), alphanumeric1, tag("}")))).parse(input)?;
 
@@ -148,19 +148,19 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
         }
     }
 
-    fn map_template(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_template(input: &str) -> IResult<&str, TemplateToken<'_>> {
         map(parse_template_token, TemplateToken::Template).parse(input)
     }
 
-    fn map_escaped_open(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_escaped_open(input: &str) -> IResult<&str, TemplateToken<'_>> {
         value(TemplateToken::Escaped('{'), tag("{{")).parse(input)
     }
 
-    fn map_escaped_close(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_escaped_close(input: &str) -> IResult<&str, TemplateToken<'_>> {
         value(TemplateToken::Escaped('}'), tag("}}")).parse(input)
     }
 
-    fn map_standard(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_standard(input: &str) -> IResult<&str, TemplateToken<'_>> {
         map(
             take_until0_multiple(&["{", "}", "{{", "}}"]),
             TemplateToken::Standard,
@@ -168,7 +168,7 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
         .parse(input)
     }
 
-    fn map_template_token(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_template_token(input: &str) -> IResult<&str, TemplateToken<'_>> {
         if input.is_empty() {
             // Do this so many0 will stop
             return Err(nom::Err::Error(nom::error::Error::new(
@@ -188,7 +188,7 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
         Ok((rest, token))
     }
 
-    fn internal_parser(input: &str) -> IResult<&str, Vec<TemplateToken>> {
+    fn internal_parser(input: &str) -> IResult<&str, Vec<TemplateToken<'_>>> {
         many0(map_template_token).parse(input)
     }
 

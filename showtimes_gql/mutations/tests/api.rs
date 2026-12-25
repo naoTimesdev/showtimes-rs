@@ -11,7 +11,7 @@ use showtimes_gql_common::data_loader::*;
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
 use showtimes_session::{ShowtimesAudience, ShowtimesUserClaims, ShowtimesUserSession};
-use showtimes_shared::{Config, ulid::Ulid};
+use showtimes_shared::Config;
 
 struct Api {
     db: DatabaseShared,
@@ -21,7 +21,10 @@ struct Api {
 impl Api {
     fn new(db: DatabaseShared) -> Self {
         let config: Config = toml::from_str(include_str!("../../../config.toml.example")).unwrap();
-        let storage = std::env::temp_dir().join(format!("showtimes-test-{}", Ulid::new()));
+        let storage = std::env::temp_dir().join(format!(
+            "showtimes-test-{}",
+            showtimes_shared::ulid_serializer::default()
+        ));
         let storage = showtimes_fs::FsPool::LocalFs(showtimes_fs::local::LocalFs::new(storage));
 
         let mut schema = Schema::build(QueryRoot, MutationRoot, EmptySubscription)
@@ -380,7 +383,7 @@ async fn api_keys_work_within_their_limits_and_stay_secret(db: DatabaseShared) {
         .unwrap();
     let key = created["createAPIKey"]["apiKey"].as_str().unwrap();
 
-    let parsed = showtimes_shared::APIKey::try_from(key).unwrap();
+    let parsed = showtimes_shared::APIKey::from_string(key).unwrap();
     let found = users::find_by_api_keys(&api.db, &[parsed]).await.unwrap();
     assert_eq!(found[0].id, user.id);
 

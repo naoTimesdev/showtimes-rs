@@ -25,7 +25,7 @@ pub async fn run_rss(state: SharedShowtimesState, is_premium: bool, every: Durat
     }
 }
 
-async fn fetch_feeds(state: &ShowtimesState, is_premium: bool) -> anyhow::Result<()> {
+async fn fetch_feeds(state: &ShowtimesState, is_premium: bool) -> color_eyre::Result<()> {
     let limit = if is_premium {
         state.config.rss.premium_limit.unwrap_or(5)
     } else {
@@ -45,7 +45,7 @@ async fn fetch_feeds(state: &ShowtimesState, is_premium: bool) -> anyhow::Result
     Ok(())
 }
 
-async fn fetch_feed(state: &ShowtimesState, feed: &RSSFeed) -> anyhow::Result<()> {
+async fn fetch_feed(state: &ShowtimesState, feed: &RSSFeed) -> color_eyre::Result<()> {
     let is_known = state.rss_manager.has_feed(feed.id).await?;
 
     let mut headers = HeaderMap::new();

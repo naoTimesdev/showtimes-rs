@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use redis::AsyncCommands;
 use redis::RedisResult;
-use redis::cmd;
 
 use super::{
     SessionErrorKind, ShowtimesAudience, ShowtimesRefreshSession, ShowtimesUserClaims,
@@ -21,7 +20,7 @@ const SESSION_REFRESH_MANAGER: &str = "showtimes:session:refresh";
 /// Redis-managed session state for the showtimes service.
 #[derive(Clone)]
 pub struct SessionManager {
-    connection: redis::aio::MultiplexedConnection,
+    connection: redis::aio::ConnectionManager,
     signer: Arc<crate::signer::Signer>,
 }
 
@@ -84,21 +83,11 @@ impl SessionManager {
         client: &Arc<redis::Client>,
         signer: &Arc<crate::signer::Signer>,
     ) -> RedisResult<Self> {
-        let client_name = format!("showtimes-rs/{}", env!("CARGO_PKG_VERSION"));
-
-        let mut con = client.get_multiplexed_async_connection().await?;
-        // Test the connection
-        cmd("PING").exec_async(&mut con).await?;
-
-        // Set the client name
-        cmd("CLIENT")
-            .arg("SETNAME")
-            .arg(client_name)
-            .exec_async(&mut con)
-            .await?;
+        // Connects right away, and again by itself whenever the connection is lost
+        let connection = client.get_connection_manager().await?;
 
         Ok(Self {
-            connection: con,
+            connection,
             signer: signer.clone(),
         })
     }
@@ -155,15 +144,13 @@ impl SessionManager {
                 match session_exp {
                     None => Err(SessionError::SessionNotFound),
                     Some(session_exp) => {
-                        if session_exp != -1 {
-                            if session_exp < jiff::Timestamp::now().as_second() {
-                                // Delete the session
-                                self.remove_session(&token).await.map_err(|e| {
-                                    tracing::error!("Failed to remove session: {:?}", e);
-                                    SessionError::RedisError(e)
-                                })?;
-                                return Err(SessionError::ExpiredSession);
-                            }
+                        if session_exp != -1 && session_exp < jiff::Timestamp::now().as_second() {
+                            // Delete the session
+                            self.remove_session(&token).await.map_err(|e| {
+                                tracing::error!("Failed to remove session: {:?}", e);
+                                SessionError::RedisError(e)
+                            })?;
+                            return Err(SessionError::ExpiredSession);
                         }
 
                         let session_res = verify_session(&token, &self.signer, kind.into())

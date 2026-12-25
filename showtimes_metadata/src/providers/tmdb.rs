@@ -41,7 +41,6 @@ impl TMDbProvider {
         let client = reqwest::ClientBuilder::new()
             .http2_adaptive_window(true)
             .default_headers(headers)
-            .use_rustls_tls()
             .build()
             .expect("Failed to build reqwest client for TMDb API");
 

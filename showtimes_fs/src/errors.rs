@@ -77,12 +77,6 @@ impl FsErrorExt for reqwest::Error {
     }
 }
 
-impl FsErrorExt for quick_xml::DeError {
-    fn to_fserror(self, source: FsErrorSource) -> FsError {
-        FsError::new(self.to_string(), source)
-    }
-}
-
 /// Create a bail shortcut for FsError
 #[macro_export(local_inner_macros)]
 macro_rules! fs_bail {
