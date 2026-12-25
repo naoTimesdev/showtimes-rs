@@ -116,7 +116,11 @@ impl ExternalSearch {
                 native: media.title.native.clone(),
                 romanized: media.title.romaji.clone(),
             },
-            format: media.format.into(),
+            // Not known yet is not the same as a single one
+            format: media
+                .format
+                .with_episodes(media.episodes.unwrap_or(0) as usize)
+                .into(),
             description: media.description.clone(),
             release_date: media.start_date.map(|d| d.into()),
             image: media.cover_image.get_image(),

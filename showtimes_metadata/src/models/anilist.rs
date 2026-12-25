@@ -49,6 +49,16 @@ pub enum AnilistMediaFormat {
     OneShot,
 }
 
+impl AnilistMediaFormat {
+    /// A film that is released online is an ONA with one episode on Anilist, treat it as a movie
+    pub fn with_episodes(self, episodes: usize) -> Self {
+        match (self, episodes) {
+            (Self::ONA, 1) => Self::Movie,
+            _ => self,
+        }
+    }
+}
+
 /// A "fuzzy"-date where we might not have all the information
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq)]
 pub struct AnilistFuzzyDate {
@@ -436,6 +446,15 @@ mod tests {
 
         assert_eq!(serde_json::to_string(&anime).unwrap(), r#""ANIME""#);
         assert_eq!(serde_json::to_string(&manga).unwrap(), r#""MANGA""#);
+    }
+
+    #[test]
+    fn a_single_ona_is_a_movie() {
+        use super::AnilistMediaFormat::{Movie, ONA, OVA};
+
+        assert_eq!(ONA.with_episodes(1), Movie);
+        assert_eq!(ONA.with_episodes(12), ONA);
+        assert_eq!(OVA.with_episodes(1), OVA);
     }
 
     #[test]

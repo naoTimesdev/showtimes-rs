@@ -583,7 +583,7 @@ async fn fetch_metadata_via_anilist(
     // Final sort
     merged_episodes.sort_by_key(|a| a.number);
 
-    let media_kind = match anilist_info.format {
+    let media_kind = match anilist_info.format.with_episodes(merged_episodes.len()) {
         AnilistMediaFormat::Tv | AnilistMediaFormat::TvShort | AnilistMediaFormat::ONA => {
             showtimes_db::m::ProjectType::Series
         }

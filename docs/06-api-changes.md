@@ -57,6 +57,7 @@ The rules are in [09](09-accounts-and-login.md).
   like linking one does.
 - `Server.people` lists the members and everyone with a role in a project, for members of the server.
 - `search { sources }` tells which of Anilist, TMDB and VNDB the server is set up for.
+- An ONA on Anilist with only one episode is a movie, in the search and for new projects.
 - `users(search:)` finds a part of the name, or a whole Discord ID. `users` is still only for admins.
 - `searchServers(query:)` gives the name and picture of up to 10 servers, by a part of the name, or a whole ID of the
   server or its Discord server.
