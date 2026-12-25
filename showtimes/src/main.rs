@@ -6,13 +6,14 @@ use axum::{Router, response::IntoResponse, routing::get};
 use color_eyre::eyre::{OptionExt, bail, eyre};
 use routes::graphql::{GRAPHQL_ROUTE, GRAPHQL_WS_ROUTE};
 use serde_json::json;
-use showtimes_fs::s3::S3FsCredentials;
+use showtimes_fs::{FsFileKind, FsPool, s3::S3FsCredentials};
 use showtimes_session::oauth2::discord::DiscordClient;
 use showtimes_shared::Config;
 use tokio::{net::TcpListener, sync::Mutex, task::JoinSet};
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
+mod import;
 mod routes;
 mod state;
 mod tasks;
@@ -20,6 +21,27 @@ mod tasks;
 /// The biggest image that can be uploaded, and 2 MiB for the query itself
 const MAX_REQUEST_SIZE: usize = showtimes_gql_common::MAX_IMAGE_SIZE as usize + 2 * 1024 * 1024;
 const ASSET_ICON: &[u8] = include_bytes!("../assets/icon.ico");
+
+/// The images for servers and projects without their own, by their key in the storage
+const DEFAULT_IMAGES: [(&str, &[u8]); 2] = [
+    ("server", include_bytes!("../assets/default-server.png")),
+    ("project", include_bytes!("../assets/default-project.png")),
+];
+
+/// The API gives out links to these, so they have to be in the storage
+async fn store_default_images(fs: &FsPool) -> color_eyre::Result<()> {
+    for (key, bytes) in DEFAULT_IMAGES {
+        let kind = Some(FsFileKind::Invalids);
+        if !fs
+            .file_exists(key, "default.png", None, kind.clone())
+            .await?
+        {
+            fs.file_stream_upload(key, "default.png", std::io::Cursor::new(bytes), None, kind)
+                .await?;
+        }
+    }
+    Ok(())
+}
 
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {
@@ -162,6 +184,12 @@ async fn main() -> color_eyre::Result<()> {
         }
     };
     fs.init().await?;
+    store_default_images(&fs).await?;
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return import::run(&args, &db, &fs, &rss_manager).await;
+    }
 
     tracing::info!("🔌🐍 Loading external metadata services...");
     let anilist_provider = showtimes_metadata::AnilistProvider::new(true);
@@ -236,6 +264,10 @@ async fn main() -> color_eyre::Result<()> {
         .route("/_/schema.graphql", get(routes::graphql::graphql_sdl))
         .route("/_/health", get(|| async { "OK" }))
         .route("/images/{id}/{filename}", get(routes::image::image_by_id))
+        .route(
+            "/invalids/{id}/{filename}",
+            get(routes::image::default_image),
+        )
         .route(
             "/images/{parent_id}/{id}/{filename}",
             get(routes::image::image_by_id),

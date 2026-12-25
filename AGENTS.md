@@ -24,7 +24,7 @@ All of them switch over at once, so the GraphQL API may change freely as long as
 
 | Crate | Purpose |
 |---|---|
-| `showtimes` | The server binary: routes, state, scheduled RSS jobs |
+| `showtimes` | The server binary: routes, state, scheduled RSS jobs, and the import of the old data |
 | `showtimes_db` | Models and database access |
 | `showtimes_events` | Event log and the in-process brokers behind subscriptions |
 | `showtimes_gql/*` | GraphQL: `common` (scalars, guards, data loaders), `models`, `queries`, `mutations`, `subscriptions`, `events*` |
@@ -32,7 +32,6 @@ All of them switch over at once, so the GraphQL API may change freely as long as
 | `showtimes_rss` | Feed parsing, templates, dedupe in Valkey |
 | `showtimes_fs` | Image storage, local or S3 |
 | `showtimes_metadata` | Clients for Anilist, TMDB and VNDB |
-| `showtimes_migrate` | The old migrations, not built. Will become the importer |
 | `showtimes_shared` | Config, ULID/UUID helpers, API key type |
 | `showtimes_derive` | Macros |
 | `showtimes_fansubdb`, `showtimes_i18n`, `showtimes_webhooks` | Not built, nothing uses them yet |

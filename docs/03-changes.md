@@ -44,7 +44,7 @@ What changed, was replaced or was removed. Newest phase last.
 - The mutations went from about 7,450 to 4,320 lines, mostly search mirroring and repeated permission checks.
 - `[database] mongodb` is now `postgres`. The `[search]` and `[events]` sections of `config.toml` are gone.
 - `compose.yaml` starts PostgreSQL, Valkey and the server, and keeps their data.
-- The old `showtimes_migrate` is not built anymore. It becomes the importer in phase 3.
+- The old `showtimes_migrate` is gone, the import of phase 3 replaces it.
 - `showtimes_gql/mutations/tests/api.rs` tests permissions, collaborations and deletes through the API.
 
 ## Phase 2: accounts and API additions
@@ -58,3 +58,13 @@ What changed, was replaced or was removed. Newest phase last.
   crypto stack to check the brand of a device.
 - Staff can mark their own role as done, and the QC can release, like the bot allows today.
 - Members of a server can be managed, and the bot can find servers and people by their Discord ID.
+
+## Phase 3: importer
+
+- `showtimes import-legacy` and `showtimes import-rss` bring the old data over. How to use them is in
+  [05](05-staging-and-cutover.md), the code is in `showtimes/src/import`.
+- They are part of the server binary, so they use its `config.toml` and add no crates. The files of `mongodump` are read
+  directly, folders and archives, so nothing here can connect to MongoDB.
+- The images for servers and projects without their own are stored when the server starts, and served at `/invalids`.
+- A post counts as sent when its ID or its link is known. The old bot only remembered links.
+- `tools/backup_fsrss.py` of the bot also saves the links of posts that were sent already.

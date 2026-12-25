@@ -75,3 +75,7 @@ The rules are in [09](09-accounts-and-login.md).
 - User events never contain Discord tokens, and new API keys only appear as a hash.
 - After a reconnect, resume a little earlier than the last event you saw and ignore the ones you know. Two changes at
   the same time can be saved in a different order than their IDs.
+
+## Images
+
+- `ImageMetadataGQL.url` of a default image, `/invalids/<server or project>/default.png`, now works on the server too.

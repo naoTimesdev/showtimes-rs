@@ -3347,9 +3347,11 @@ name = "showtimes"
 version = "0.1.0"
 dependencies = [
  "async-graphql-axum",
+ "aws-lc-rs",
  "axum",
  "color-eyre",
  "futures-util",
+ "jiff",
  "redis",
  "reqwest",
  "serde",
@@ -3365,12 +3367,14 @@ dependencies = [
  "showtimes-rss",
  "showtimes-session",
  "showtimes-shared",
+ "sqlx",
  "tokio",
  "tokio-util",
  "tower-http 0.7.1",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

@@ -23,7 +23,6 @@ members = [
     # Not used by anything yet: "showtimes_fansubdb", "showtimes_i18n", "showtimes_webhooks"
 
     # Binary
-    # "showtimes_migrate" is being rewritten as the importer
     "showtimes",
 ]
 

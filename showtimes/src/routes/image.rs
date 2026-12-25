@@ -6,6 +6,7 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
+use showtimes_fs::FsFileKind;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
@@ -21,6 +22,7 @@ pub struct ImageQuery {
 async fn common_reader(
     method: axum::http::Method,
     query: ImageQuery,
+    kind: FsFileKind,
     fs_pool: StorageShared,
     config: Arc<showtimes_shared::config::Config>,
 ) -> impl IntoResponse {
@@ -44,7 +46,7 @@ async fn common_reader(
             &query.id,
             &query.filename,
             query.parent_id.as_deref(),
-            Some(showtimes_fs::FsFileKind::Images),
+            Some(kind.clone()),
         )
         .await;
 
@@ -109,7 +111,7 @@ async fn common_reader(
                 &q_clone.filename,
                 &mut tx,
                 query.parent_id.as_deref(),
-                Some(showtimes_fs::FsFileKind::Images),
+                Some(kind),
             )
             .await
         {
@@ -136,6 +138,23 @@ pub async fn image_by_id(
     common_reader(
         method,
         query,
+        FsFileKind::Images,
+        Arc::clone(&state.storage),
+        Arc::clone(&state.config),
+    )
+    .await
+}
+
+/// The images for everything that has none of its own
+pub async fn default_image(
+    method: axum::http::Method,
+    Path(query): Path<ImageQuery>,
+    State(state): State<SharedShowtimesState>,
+) -> impl IntoResponse {
+    common_reader(
+        method,
+        query,
+        FsFileKind::Invalids,
         Arc::clone(&state.storage),
         Arc::clone(&state.config),
     )

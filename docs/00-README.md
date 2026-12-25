@@ -21,7 +21,7 @@ Start here if you are picking this work up in a fresh session.
 | 0. Docs and baseline | Done |
 | 1. PostgreSQL in this repository | Done |
 | 2. Accounts and API additions | Done |
-| 3. Importer | Not started |
+| 3. Importer | Done, and tried with a copy of the production data |
 | 4. Bot port (`../naoTimesdev`) | Not started |
 | 5. UI (`../naoTimesUIV3`) | Not started |
 | 6. Staging | Not started |

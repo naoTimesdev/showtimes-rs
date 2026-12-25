@@ -39,11 +39,20 @@ impl RSSManager {
         feed: impl Into<String>,
         entries: &[FeedEntry<'_>],
     ) -> RedisResult<()> {
-        let mut entry_keys = vec![String::new()];
-        entry_keys.extend(entries.iter().map(make_entry_key));
+        let keys = entries.iter().map(make_entry_key).collect();
+        self.push_keys(feed, keys).await
+    }
+
+    /// Remember entries by their key: the ID, or the link
+    pub async fn push_keys(
+        &self,
+        feed: impl Into<String>,
+        mut keys: Vec<String>,
+    ) -> RedisResult<()> {
+        keys.push(String::new());
         let rss_key = format!("{}:{}", RSS_MANAGER_BASE, feed.into());
 
-        self.connection.clone().sadd(rss_key, entry_keys).await
+        self.connection.clone().sadd(rss_key, keys).await
     }
 
     /// Check if this feed was fetched before
@@ -60,7 +69,9 @@ impl RSSManager {
         self.connection.clone().del(rss_key).await
     }
 
-    /// Check if the following keys exist or not.
+    /// Check which entries are known, the result is by [`make_entry_key`].
+    ///
+    /// The link counts too: the old bot only remembered those.
     pub async fn keys_exist(
         &self,
         feed: impl Into<String>,
@@ -68,21 +79,26 @@ impl RSSManager {
     ) -> RedisResult<HashMap<String, bool>> {
         let rss_key = format!("{}:{}", RSS_MANAGER_BASE, feed.into());
 
-        let entries_keys = entries.iter().map(make_entry_key).collect::<Vec<String>>();
+        if entries.is_empty() {
+            return Ok(HashMap::new());
+        }
 
-        let results: Vec<bool> = self
-            .connection
-            .clone()
-            .smismember(rss_key, entries_keys.clone())
-            .await?;
+        let mut keys: Vec<String> = Vec::with_capacity(entries.len() * 2);
+        for entry in entries {
+            let key = make_entry_key(entry);
+            let link = match entry.get("link") {
+                Some(FeedValue::String(link)) => link.to_string(),
+                _ => key.clone(),
+            };
+            keys.extend([key, link]);
+        }
+        let results: Vec<bool> = self.connection.clone().smismember(rss_key, &keys).await?;
 
-        let mapped_results: HashMap<String, bool> = entries_keys
-            .iter()
-            .zip(results)
-            .map(|(k, v)| (k.to_string(), v))
-            .collect();
-
-        Ok(mapped_results)
+        Ok(keys
+            .chunks(2)
+            .zip(results.chunks(2))
+            .map(|(keys, known)| (keys[0].clone(), known.contains(&true)))
+            .collect())
     }
 }
 
