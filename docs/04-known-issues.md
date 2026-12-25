@@ -86,6 +86,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Everything after a single `{` or `}` in a message is not filled in | `showtimes_rss/src/template.rs` | Fixed, phase 3 |
 | Imported feeds without a message send the default one, and their embeds get an author | `showtimes/src/import/rss.rs` | Fixed, phase 4 |
 | The message of a feed cannot be removed | `mutations/src/rss.rs` | Fixed, phase 4 |
+| Servers with a short name, or a long one that is not in Latin letters, cannot be added | `mutations/src/servers.rs` | Fixed, phase 4 |
 
 ## Speed
 

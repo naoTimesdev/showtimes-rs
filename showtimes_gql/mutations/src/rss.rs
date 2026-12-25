@@ -130,7 +130,7 @@ pub struct RSSFeedDisplayUpdateInputGQL {
     /// The message that will be send, maximum of 1500 characters
     ///
     /// This part cannot be removed entirely, if you don't want message leave it empty!
-    #[graphql(validator(max_length = 1500))]
+    #[graphql(validator(chars_max_length = 1500))]
     message: Option<String>,
     /// The embed display information of the RSS feed
     ///
@@ -150,7 +150,7 @@ pub struct RSSFeedDisplayPreviewInputGQL {
     /// The message that will be send, maximum of 1500 characters
     ///
     /// This part cannot be removed entirely, if you don't want message leave it empty!
-    #[graphql(validator(max_length = 1500))]
+    #[graphql(validator(chars_max_length = 1500))]
     message: Option<String>,
     /// The embed display information of the RSS feed
     embed: Option<RSSFeedEmbedDisplayUpdateInputGQL>,

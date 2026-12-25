@@ -897,16 +897,18 @@ async fn the_bot_finds_servers_and_people_by_discord_id(db: DatabaseShared) {
     assert_eq!(api.events().await, ["user_created"]);
 
     // The bot knows who owns a Discord server, so it can add one for them
-    let create = |guild: &str| {
+    let create = |guild: &str, name: &str| {
         format!(
-            r#"mutation {{ createServer(input: {{ name: "A server", owner: {}, integrations: [
+            r#"mutation {{ createServer(input: {{ name: "{name}", owner: {}, integrations: [
                 {{ id: "{guild}", kind: DISCORD_GUILD, action: ADD }}
             ] }}) {{ id owners {{ user {{ id }} }} }} }}"#,
             first["ensureDiscordUser"]["id"]
         )
     };
-    assert_eq!(api.run(&bot, &create("42")).await, Err(2002));
-    let created = api.run(&bot, &create("43")).await.unwrap();
+    // Discord allows names from 2 to 100 characters
+    let long_name = "名".repeat(100);
+    assert_eq!(api.run(&bot, &create("42", "AB")).await, Err(2002));
+    let created = api.run(&bot, &create("43", &long_name)).await.unwrap();
     assert_eq!(
         created["createServer"]["owners"][0]["user"]["id"],
         first["ensureDiscordUser"]["id"]

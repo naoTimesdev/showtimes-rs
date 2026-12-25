@@ -38,7 +38,7 @@ use crate::{
 #[graphql(name = "ServerCreateInputGQL")]
 pub struct ServerCreateInputGQL {
     /// The server name
-    #[graphql(validator(min_length = 5, max_length = 128))]
+    #[graphql(validator(chars_min_length = 2, chars_max_length = 128))]
     name: String,
     /// The list of integration to add, update, or remove
     #[graphql(validator(
@@ -58,7 +58,7 @@ pub struct ServerCreateInputGQL {
 #[graphql(name = "ServerUpdateInputGQL")]
 pub struct ServerUpdateInputGQL {
     /// The server name
-    #[graphql(validator(min_length = 3, max_length = 128))]
+    #[graphql(validator(chars_min_length = 2, chars_max_length = 128))]
     name: Option<String>,
     /// The list of integration to add, update, or remove
     #[graphql(validator(custom = "IntegrationValidator::new()"))]
