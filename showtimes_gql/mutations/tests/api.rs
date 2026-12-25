@@ -516,7 +516,7 @@ async fn each_change_is_its_own_event(db: DatabaseShared) {
         },
         {
             "type": "episode_release_changed", "episode": 1, "released": true,
-            "aired": "1970-01-02T00:00:00Z"
+            "aired": "1970-01-02T00:00:00Z", "url": null
         },
         { "type": "episode_delay_changed", "episode": 1, "old_reason": "Busy", "new_reason": null },
         { "type": "episode_removed", "episode": 2 },
@@ -579,6 +579,44 @@ async fn shared_changes_are_one_batch_and_quiet_in_an_archive(db: DatabaseShared
     assert_eq!(event["silent"], false);
     assert_eq!(other_event["silent"], true);
     assert_eq!(other_event["server"], other.creator.to_string());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_release_can_have_a_link(db: DatabaseShared) {
+    let api = Api::new(db);
+    let [(owner, project), (_, other)] = api.collaboration().await;
+    let run = async |episode: &str| api.run(&owner, &set_progress(&project, episode)).await;
+    let link = async |project| api.reload(project).await.progress[0].release_url.clone();
+
+    // Nothing to find yet
+    let url = r#"releaseUrl: " https://example.com/a b\n""#;
+    run(&format!("number: 1, {url}")).await.unwrap();
+    assert_eq!(link(&project).await, None);
+
+    run(&format!("number: 1, finished: true, {url}"))
+        .await
+        .unwrap();
+    let saved = Some("https://example.com/a%20b".to_string());
+    assert_eq!(link(&project).await, saved);
+    assert_eq!(link(&other).await, saved);
+    assert_eq!(api.changes(&project).await[0]["url"], json!(saved));
+
+    for bad in ["javascript:alert(1)", "example.com", "magnet:?xt=a"] {
+        // Refused while reading the input, before there is an error code
+        let query = set_progress(&project, &format!(r#"number: 1, releaseUrl: "{bad}""#));
+        let response = api.schema.execute(Request::new(query)).await;
+        assert!(
+            response.errors[0].message.contains("http or https"),
+            "{bad}"
+        );
+    }
+    assert_eq!(link(&project).await, saved);
+    run(r#"number: 1, releaseUrl: """#).await.unwrap();
+    assert_eq!(link(&project).await, None);
+
+    run(&format!("number: 1, {url}")).await.unwrap();
+    run("number: 1, finished: false").await.unwrap();
+    assert_eq!(link(&project).await, None);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -828,6 +866,10 @@ async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
         (&checker, translated),
         (&translator, r#"number: 1, delayReason: "Busy""#),
         (&translator, "number: 1, unsetDelay: true"),
+        (
+            &translator,
+            r#"number: 1, releaseUrl: "https://example.com""#,
+        ),
         // Nothing else of the episode
         (&checker, r#"number: 1, aired: "2026-01-01T00:00:00Z""#),
         (&checker, r#"number: 1, title: "Mine""#),

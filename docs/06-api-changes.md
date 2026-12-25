@@ -62,6 +62,7 @@ The rules are in [09](09-accounts-and-login.md).
 - `searchServers(query:)` gives the name and picture of up to 10 servers, by a part of the name, or a whole ID of the
   server or its Discord server.
 - `ProjectProgressGQL.title` is another name for an episode. Show the number when it is `null`.
+- `ProjectProgressGQL.releaseUrl` is where a released episode can be found, or `null`.
 - `servers(search:)` finds the same way, but only the servers that the user may see: their own, or all for admins.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
@@ -73,8 +74,10 @@ The rules are in [09](09-accounts-and-login.md).
 ## Mutations
 
 - `updateProject` works for staff, but only for `progress`: everyone may change `statuses` of their own roles, and the QC
-  may change `finished`, `delayReason` and `unsetDelay`. Both can be `silent`. Anything else in the same request refuses
-  all of it.
+  may change `finished`, `releaseUrl`, `delayReason` and `unsetDelay`. Both can be `silent`. Anything else in the same
+  request refuses all of it.
+- `releaseUrl` of an episode in `progress` is a http or https link of at most 512 characters, an empty one removes it. It
+  is ignored for an episode that is not released, and undoing a release removes it.
 - `setServerMember` adds or changes a member, `removeServerMember` removes one. It needs an admin of the server, who can
   only change members below them. Everyone can leave. Making someone the owner turns the old owner into an admin.
 - `ensureDiscordUser` returns the user with this Discord ID, or creates one that waits for them to log in. It needs the
@@ -113,7 +116,7 @@ The rules are in [09](09-accounts-and-login.md).
   | Type | Fields |
   |---|---|
   | `EpisodeRoleChangedGQL` | `episode`, `role`, `finished`, `user` who has the role |
-  | `EpisodeReleaseChangedGQL` | `episode`, `released`, `aired` |
+  | `EpisodeReleaseChangedGQL` | `episode`, `released`, `aired`, `url` of the release or `null` |
   | `EpisodeDelayChangedGQL` | `episode`, `oldReason`, `newReason`: `null` without a delay |
   | `EpisodeRenamedGQL` | `episode`, `oldTitle`, `newTitle`: `null` when it only has its number |
   | `EpisodeRescheduledGQL` | `episode`, `oldAired`, `newAired` |

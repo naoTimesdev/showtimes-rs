@@ -65,6 +65,23 @@ pub struct ProjectCreateMetadataInputGQL {
 
 struct ValidateRole;
 
+/// Only links for a browser, an empty one is for removing it
+struct ValidateLink;
+
+impl CustomValidator<String> for ValidateLink {
+    fn check(&self, value: &String) -> Result<(), async_graphql::InputValueError<String>> {
+        let value = value.trim();
+        let is_link = url::Url::parse(value)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.as_str().len() <= 512);
+        if value.is_empty() || is_link {
+            return Ok(());
+        }
+        Err(async_graphql::InputValueError::custom(
+            "Must be a http or https link, at most 512 characters",
+        ))
+    }
+}
+
 impl CustomValidator<String> for ValidateRole {
     fn check(&self, value: &String) -> Result<(), async_graphql::InputValueError<String>> {
         if value.is_empty() {
@@ -195,6 +212,11 @@ pub struct ProjectProgressUpdateInputGQL {
     /// Another name for the episode/chapter, an empty one goes back to only the number
     #[graphql(validator(chars_max_length = 128))]
     title: Option<String>,
+    /// Where the release can be found, an empty one removes it
+    ///
+    /// Only released episodes have one: it is ignored for others, and undoing a release removes it
+    #[graphql(name = "releaseUrl", validator(custom = "ValidateLink"))]
+    release_url: Option<String>,
     /// The status of each role in the episode
     ///
     /// This will only update the status for the role that is provided
@@ -821,6 +843,7 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
             title: None,
             delay_reason,
             unset_delay,
+            release_url,
             statuses,
             silent: _,
         } = episode
@@ -828,7 +851,10 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
             return false;
         };
         let mut statuses = statuses.iter().flatten();
-        let needs_qc = finished.is_some() || delay_reason.is_some() || unset_delay.is_some();
+        let needs_qc = finished.is_some()
+            || delay_reason.is_some()
+            || unset_delay.is_some()
+            || release_url.is_some();
         (!needs_qc || has_role("QC")) && statuses.all(|status| has_role(&status.role))
     })
 }
@@ -1448,6 +1474,11 @@ fn update_single_project(
         }
         if let Some(finished) = episode.finished {
             db_ep.set_finished(finished);
+        }
+        if let Some(url) = &episode.release_url
+            && db_ep.is_finished()
+        {
+            db_ep.release_url = url::Url::parse(url.trim()).ok().map(String::from);
         }
         for status in episode.statuses.iter().flatten() {
             let mut statuses = db_ep.statuses.iter_mut();

@@ -344,6 +344,8 @@ pub struct EpisodeReleaseChangedGQL {
     released: bool,
     /// When it aired
     aired: Option<DateTimeGQL>,
+    /// Where the release can be found
+    url: Option<String>,
 }
 
 async fn load_user(
@@ -471,10 +473,12 @@ impl From<&ProjectChange> for ProjectChangeGQL {
                 episode,
                 released,
                 aired,
+                url,
             } => Self::EpisodeReleaseChanged(EpisodeReleaseChangedGQL {
                 episode,
                 released,
                 aired: aired.map(Into::into),
+                url,
             }),
         }
     }

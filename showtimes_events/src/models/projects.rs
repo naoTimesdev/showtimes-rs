@@ -147,6 +147,8 @@ pub enum ProjectChange {
         released: bool,
         /// When it aired, to know how long the release took
         aired: Option<Timestamp>,
+        /// Where the release can be found
+        url: Option<String>,
     },
 }
 
@@ -313,6 +315,7 @@ impl ProjectChange {
                     episode,
                     released: new_episode.finished,
                     aired: new_episode.aired,
+                    url: new_episode.release_url.clone(),
                 });
             }
         }

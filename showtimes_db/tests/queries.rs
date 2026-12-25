@@ -270,6 +270,8 @@ async fn projects_round_trip(db: DatabaseShared) {
     episode.set_aired_from_unix(1_700_000_000).unwrap();
     episode.set_delay_reason("sick");
     episode.statuses[0].set_finished(true);
+    episode.set_finished(true);
+    episode.release_url = Some("https://example.com/2".to_string());
     save(&db, &mut original).await;
 
     let read = reload(&db, original.id).await;

@@ -190,6 +190,8 @@ pub struct ProjectProgressGQL {
     delay_reason: Option<String>,
     /// Another name for the episode or chapter, show the number if there is none.
     title: Option<String>,
+    /// Where the release can be found.
+    release_url: Option<String>,
 }
 
 /// The project information
@@ -454,6 +456,7 @@ impl ProjectProgressGQL {
             air_date: progress.aired.map(|d| d.into()),
             delay_reason: progress.delay_reason.clone(),
             title: progress.title.clone(),
+            release_url: progress.release_url.clone(),
             statuses,
         })
     }

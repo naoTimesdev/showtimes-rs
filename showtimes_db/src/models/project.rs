@@ -481,6 +481,9 @@ pub struct EpisodeProgress {
     /// Another name for the episode/chapter, it is shown by its number without one.
     #[serde(default)]
     pub title: Option<String>,
+    /// Where the release can be found, only for a finished episode/chapter.
+    #[serde(default)]
+    pub release_url: Option<String>,
 }
 
 impl EpisodeProgress {
@@ -492,6 +495,7 @@ impl EpisodeProgress {
             statuses: vec![],
             delay_reason: None,
             title: None,
+            release_url: None,
         }
     }
 
@@ -503,6 +507,7 @@ impl EpisodeProgress {
             statuses: roles.iter().map(RoleStatus::from).collect(),
             delay_reason: None,
             title: None,
+            release_url: None,
         }
     }
 
@@ -513,6 +518,7 @@ impl EpisodeProgress {
             aired: self.aired,
             delay_reason: self.delay_reason.clone(),
             title: self.title.clone(),
+            release_url: self.release_url.clone(),
             statuses,
         }
     }
@@ -539,6 +545,9 @@ impl EpisodeProgress {
 
     pub fn set_finished(&mut self, finished: bool) {
         self.finished = finished;
+        if !finished {
+            self.release_url = None;
+        }
     }
 
     /// Check if any role is done with the episode/chapter.
@@ -585,6 +594,7 @@ impl PartialEq for EpisodeProgress {
             && self.compare_statuses(other)
             && self.delay_reason == other.delay_reason
             && self.title == other.title
+            && self.release_url == other.release_url
     }
 }
 
