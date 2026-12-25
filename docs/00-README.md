@@ -22,7 +22,7 @@ Start here if you are picking this work up in a fresh session.
 | 1. PostgreSQL in this repository | Done |
 | 2. Accounts and API additions | Done |
 | 3. Importer | Done, and tried with a copy of the production data |
-| 4. Bot port (`../naoTimesdev`) | In progress |
+| 4. Bot port (`../naoTimesdev`) | Done, but not tried on Discord yet |
 | 5. UI (`../naoTimesUIV3`) | Not started |
 | 6. Staging | Not started |
 | 7. Cut-off, all projects at once | Not started |

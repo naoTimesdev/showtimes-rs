@@ -59,7 +59,8 @@ A full copy of the new stack that shares nothing with production.
 
 1. Import the staging data, `naotimesdb_dev`, with the commands above. Do not fill PostgreSQL any other way: the import is part of what is
    being tested.
-2. Turn FansubDB writes off. The bot updates the live FansubDB site, so testing `/rilis` would change real entries.
+2. Turn FansubDB writes off by leaving `fansubdb` out of the `config.json` of the bot. It updates the live FansubDB
+   site, so testing `/rilis` would change real entries.
 3. Click through every Showtimes command, login and account linking, the dashboard and RSS posting.
 4. Import one recent production dump. Note how long it takes: that is the expected downtime.
 
@@ -76,7 +77,7 @@ A full copy of the new stack that shares nothing with production.
 1. Beforehand: PostgreSQL, configs and builds ready. Users told about the downtime and the new login.
 2. Stop the old bot and the React UI, so nothing writes to MongoDB. Take the final `mongodump` and RSS dump.
 3. Run `import-legacy`, then `import-rss`. Stop here if one of them fails.
-4. Start the server, then the bot, then the UI. Smoke test: log in, `/beres` on a test project, the embed page, one RSS
+4. Start the server, then the bot with `showtimes` in its `config.json`, then the UI. Smoke test: log in, `/beres` on a test project, the embed page, one RSS
    fetch.
 5. Point the old UI's address at V3 and merge the three branches.
 
