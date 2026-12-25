@@ -64,6 +64,27 @@ A full copy of the new stack that shares nothing with production.
 3. Click through every Showtimes command, login and account linking, the dashboard and RSS posting.
 4. Import one recent production dump. Note how long it takes: that is the expected downtime.
 
+### Images
+
+CI publishes an image for x86-64 after each push that passes:
+
+| Tag | From |
+|---|---|
+| `refactor-postgresql` | The newest commit of that branch, for staging |
+| `latest` | The newest commit of `master` |
+| `1.2.3` | The git tag `v1.2.3` |
+| `sha-1a2b3c4` | One commit, to go back to it |
+
+Set `SHOWTIMES_IMAGE` in `.env` to one of them, then update with `docker compose up -d --pull always`. The other
+settings are in there too, see the [README](../README.md#docker).
+
+The importer is in it too. Stop the server first, and the dumps have to be readable for the user with the ID 1000:
+
+```bash
+docker compose stop showtimes
+docker compose run --rm -v ./_dumps:/showtimes/_dumps:ro showtimes showtimes import-legacy _dumps/mongo/naotimesdb_dev
+```
+
 ### Go/no-go
 
 - [ ] Source and imported counts match, and everything that is listed as left out is fine

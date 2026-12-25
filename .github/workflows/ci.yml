@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+    branches: [master, refactor/postgresql]
+    tags: ["v*"]
+    paths-ignore: ["docs/**", "**.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.101.0
+  CARGO_TERM_COLOR: always
+  # Smaller and faster, nobody debugs here
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy, rustfmt
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang cmake golang nasm
+
+      - name: Restore build cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+
+    # The same ones as in compose.yaml
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+      valkey:
+        image: valkey/valkey:9-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "valkey-cli ping" --health-interval 2s --health-retries 30
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      VALKEY_URL: redis://127.0.0.1:6379
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang cmake golang nasm
+
+      - name: Restore build cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+  # Only published if it starts, and if everything above passed
+  image:
+    if: github.event_name != 'pull_request'
+    needs: [lint, test]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Choose tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          # A branch gets its name, like `refactor-postgresql`. The commit is there to go back to one.
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=sha
+
+      # shortcut: everything is built again each time, cache the dependencies if this takes too long
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            RUST_VERSION=${{ env.RUST_VERSION }}
+            GIT_COMMIT=${{ github.sha }}
+
+      - name: Start it with an empty database
+        env:
+          SHOWTIMES_IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+        run: |
+          # The server refuses the placeholders of the example
+          keys='master_key|encryption_key|secret|client_id|client_secret|vndb|tmdb'
+          sed -E -e "s#^($keys) = .*#\1 = \"$(openssl rand -base64 32)\"#" \
+              -e 's/your\.naotimes\.ui\.instance/ui.example.com/' config.toml.example > config.toml
+          # A password that would break a connection URL
+          sed 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=a@b:c#d%/' .env.example > .env
+          docker compose up --detach --no-build
+          if ! curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:5560/_/health; then
+            docker compose logs
+            exit 1
+          fi
+          curl --fail --silent http://127.0.0.1:5560/ | grep "$GITHUB_SHA"
+          docker compose exec --user showtimes showtimes touch storages/test
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish image
+        run: docker push --all-tags "ghcr.io/${GITHUB_REPOSITORY,,}"

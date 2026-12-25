@@ -17,7 +17,6 @@
 - **Emails in Indonesian**: the two emails for accounts are only in English.
 - **Log changes of the email and password**: they are not in the event log, since events are shared with others.
 - **Full UI parity**: see [07](07-ui-backlog.md).
-- **Continuous integration**: there is none. Clippy, tests and `scripts/check_dependency_graph.py` would be a good start.
 - **PostgreSQL extensions**: none are needed at the current size, and all but `pg_trgm` need a custom database image.
   - `pg_trgm` is used by the project search. It does not help with searches shorter than 3 characters: those read every
     project, which took about 10 ms with 20,000 of them. Many Japanese and Chinese searches are that short.
