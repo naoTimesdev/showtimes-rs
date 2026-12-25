@@ -68,7 +68,13 @@ CREATE TABLE projects (
     updated      timestamptz NOT NULL
 );
 CREATE INDEX projects_server_id_idx ON projects (server_id);
-CREATE INDEX projects_title_idx ON projects USING gin (title gin_trgm_ops);
+
+-- Everything a project can be found by. `array_to_string` is only STABLE because of types whose
+-- text depends on settings. Text does not, so this can be indexed.
+CREATE FUNCTION project_search_text(title text, aliases text[]) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN title || E'\n' || array_to_string(aliases, E'\n');
+CREATE INDEX projects_search_idx ON projects USING gin (project_search_text(title, aliases) gin_trgm_ops);
 CREATE INDEX projects_integrations_idx ON projects USING gin (integrations jsonb_path_ops);
 
 CREATE TABLE project_roles (

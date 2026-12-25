@@ -35,7 +35,7 @@ What changed, was replaced or was removed. Newest phase last.
 |---|---|
 | MongoDB, one handler struct for each collection | PostgreSQL, plain query functions. See [02](02-database.md) |
 | ClickHouse event log, written after the change | `events` and `rss_entries`, written in the same transaction |
-| Meilisearch mirror (`showtimes_search`, `SearchModel` derive) | Removed. Search is a query on `projects` |
+| Meilisearch mirror (`showtimes_search`, `SearchModel` derive) | Removed. Search uses a trigram index on titles and aliases |
 | `showtimes_gql/paginator` | Removed. Paging is part of `showtimes_db` |
 | Sessions and RSS behind a global lock | A shared connection without a lock |
 | `tokio-cron-scheduler` | A timer for each of the two RSS jobs. At most 16 feeds are fetched at once |

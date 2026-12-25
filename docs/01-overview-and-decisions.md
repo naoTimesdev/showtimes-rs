@@ -13,7 +13,7 @@ old React UI.
 |---|---|---|
 | Users, servers, projects, RSS feeds | MongoDB | PostgreSQL |
 | Event log, RSS history | ClickHouse | PostgreSQL, in the same transaction as the change |
-| Search | Meilisearch | A PostgreSQL query |
+| Search | Meilisearch | PostgreSQL with a trigram index (`pg_trgm`) |
 | Sessions, RSS dedupe | Valkey | Valkey |
 | Bot storage | Direct MongoDB + Redis cache | GraphQL API |
 | Web UI | React app with direct MongoDB access | Nuxt app using the GraphQL API |

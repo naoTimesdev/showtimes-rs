@@ -112,11 +112,8 @@ impl ProjectFilter {
                     .replace('_', "\\_")
             );
             query
-                .push(" AND (t.title ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" OR EXISTS (SELECT 1 FROM unnest(t.aliases) a WHERE a ILIKE ")
-                .push_bind(pattern)
-                .push("))");
+                .push(" AND project_search_text(t.title, t.aliases) ILIKE ")
+                .push_bind(pattern);
         }
     }
 }

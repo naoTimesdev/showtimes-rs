@@ -12,6 +12,8 @@ The schema is in `showtimes_db/migrations/`, with comments. The server applies m
 - **Lists that are only read as a whole** (integrations, posters, the statuses of an episode) are `jsonb`. Anything that
   is joined or looked up (members, roles, episodes) is its own table.
 - **Deletes cascade.** Deleting a server removes its projects, feeds, premiums, invites and collaborations.
+- **Search** looks for a part of the title or an alias, with a trigram index on `project_search_text(title, aliases)`.
+  A query has to use that same function, or the index is not used.
 - **API keys** are stored as a hash only.
 
 ## Code
