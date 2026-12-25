@@ -18,7 +18,7 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Add, edit or delete a project | Yes | |
 | Add, remove or reschedule episodes, update them from Anilist | Yes | |
 | Make a change without an announcement | No | Backlog. Bot: `/tandakan` |
-| Collaboration: invite, accept, cancel, leave | No, only shown | Backlog. Bot: `/kolaborasi` |
+| Collaboration: invite, accept, cancel, leave | Yes | |
 | FansubRSS list, editor, template preview | No | Backlog. Bot: `/fansubrss` |
 | Server settings: name, picture, Discord server, announcement channel, delete | Yes | |
 | Members of a server, their rights, leaving, passing it on | Yes, in the server settings | |

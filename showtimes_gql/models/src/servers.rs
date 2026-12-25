@@ -6,8 +6,11 @@ use async_graphql::{Enum, Object, SimpleObject, dataloader::DataLoader};
 use errors::GQLError;
 use showtimes_db::{
     encryption::{Cipher, Secret},
-    m::{APIKeyCapability, ServerUser, User, UserKind, UserPrivilege},
+    m::{
+        APIKeyCapability, IntegrationId, IntegrationType, ServerUser, User, UserKind, UserPrivilege,
+    },
     projects::ProjectFilter,
+    servers::ServerFilter,
 };
 use showtimes_gql_common::{
     data_loader::{
@@ -23,6 +26,51 @@ use crate::common::PaginatedGQL;
 use super::{
     collaborations::CollaborationInviteGQL, projects::ProjectGQL, rss::RSSFeedGQL, users::UserGQL,
 };
+
+/// What everyone may know about a server, to invite it
+#[derive(SimpleObject)]
+#[graphql(name = "ServerPreviewGQL")]
+pub struct ServerPreviewGQL {
+    /// The server's ID
+    id: UlidGQL,
+    /// The server's name
+    name: String,
+    /// The server's avatar
+    avatar: Option<ImageMetadataGQL>,
+}
+
+impl ServerPreviewGQL {
+    /// Find a server by its own ID, or by the one of its Discord server
+    pub async fn find(
+        ctx: &async_graphql::Context<'_>,
+        id: &str,
+    ) -> async_graphql::Result<Option<Self>> {
+        let id = id.trim();
+        let filter = match showtimes_shared::ulid::Ulid::from_string(id) {
+            Ok(id) => ServerFilter {
+                ids: Some(vec![id]),
+                ..Default::default()
+            },
+            Err(_) => ServerFilter {
+                integration: Some(IntegrationId::new(
+                    id.to_string(),
+                    IntegrationType::DiscordGuild,
+                )),
+                ..Default::default()
+            },
+        };
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        let page = SortOrderGQL::default().into_page(None, None);
+        let found = showtimes_db::servers::list(db, &filter, &page)
+            .await
+            .db_error(GQLErrorCode::ServerRequestFails)?;
+        Ok(found.into_iter().next().map(|server| Self {
+            id: server.id.into(),
+            name: server.name,
+            avatar: server.avatar.map(ImageMetadataGQL::from),
+        }))
+    }
+}
 
 /// A Discord server that the user owns
 #[derive(SimpleObject)]

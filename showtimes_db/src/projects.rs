@@ -119,6 +119,29 @@ impl ProjectFilter {
     }
 }
 
+/// Find the project of a server for the same series, by its ID on Anilist, TMDB or VNDB
+pub async fn find_same(
+    db: impl PgExecutor<'_>,
+    server: Ulid,
+    project: &Project,
+) -> sqlx::Result<Option<Ulid>> {
+    let mut providers = project.integrations.clone();
+    providers.retain(|integration| integration.kind().is_provider());
+    sqlx::query_scalar(
+        "SELECT t.id FROM projects t
+        WHERE t.server_id = $1 AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements($2) AS i (item)
+            WHERE t.integrations @> jsonb_build_array(i.item)
+        )
+        ORDER BY t.id DESC LIMIT 1",
+    )
+    .bind(ulid_to_uuid(server))
+    .bind(Json(providers))
+    .fetch_optional(db)
+    .await
+    .map(|id| id.map(uuid_to_ulid))
+}
+
 /// List projects, one page at a time
 pub async fn list(
     db: impl PgExecutor<'_>,

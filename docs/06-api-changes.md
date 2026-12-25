@@ -58,6 +58,7 @@ The rules are in [09](09-accounts-and-login.md).
 - `Server.people` lists the members and everyone with a role in a project, for members of the server.
 - `search { sources }` tells which of Anilist, TMDB and VNDB the server is set up for.
 - `users(search:)` finds a part of the name, or a whole Discord ID. `users` is still only for admins.
+- `findServer(id:)` gives the name and picture of any server, by its ID or the one of its Discord server.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
   it for managers.
@@ -75,6 +76,9 @@ The rules are in [09](09-accounts-and-login.md).
 - `ensureDiscordUser` returns the user with this Discord ID, or creates one that waits for them to log in. It needs the
   master key **without** `X-Orchestrator`, or the `serverId` of a server that the user is a member of (100 times an hour).
 - `deleteUser` fails with `1029` as long as the user owns a server: give it to someone else or delete it first.
+- `collaborateProjects` without a `targetProject` takes the project of the target with the same ID on Anilist, TMDB or
+  VNDB. Only if there is none, accepting makes a copy. It fails with `4002` if the target already takes part, and with
+  `5002` if it is invited already.
 - `createSession` needs an admin or the master key.
 - `updateProject` fails with `3007` when it adds a role that exists already.
 - `createProject` takes the ID of VNDB with or without the `v`.

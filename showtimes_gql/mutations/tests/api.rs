@@ -364,6 +364,59 @@ async fn accepting_without_a_project_copies_it(db: DatabaseShared) {
     );
 }
 
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_invite_finds_the_same_series(db: DatabaseShared) {
+    let api = Api::new(db);
+    let [owner, other_owner] = [api.user("first").await, api.user("second").await];
+    let [server, mut other] = [api.server(&owner).await, api.server(&other_owner).await];
+    other.integrations = vec![IntegrationId::new(
+        "42".to_string(),
+        IntegrationType::DiscordGuild,
+    )];
+    api.save_server(&mut other).await;
+    let [mut project, mut same] = [api.project(&server).await, api.project(&other).await];
+    let anilist = IntegrationId::new("154587".to_string(), IntegrationType::ProviderAnilist);
+    for project in [&mut project, &mut same] {
+        project.integrations = vec![anilist.clone()];
+        let mut conn = api.db.acquire().await.unwrap();
+        projects::save(&mut conn, project).await.unwrap();
+    }
+
+    // Everyone can look up a server by either ID, and only its name
+    for id in [other.id.to_string(), " 42 ".into()] {
+        let query = format!(r#"{{ findServer(id: "{id}") {{ id name }} }}"#);
+        let found = api.run(&owner, &query).await.unwrap();
+        assert_eq!(found["findServer"]["id"], json!(other.id.to_string()));
+    }
+    let nothing = r#"{ findServer(id: "%") { id } }"#;
+    assert_eq!(
+        api.run(&owner, nothing).await,
+        Ok(json!({ "findServer": null }))
+    );
+
+    let invite = |server: showtimes_shared::ulid::Ulid| {
+        format!(
+            r#"mutation {{ collaborateProjects(input: {{ project: "{}", targetServer: "{server}" }})
+                {{ id target {{ project {{ id }} }} }} }}"#,
+            project.id
+        )
+    };
+    assert_eq!(api.run(&owner, &invite(server.id)).await, Err(4002));
+    let sent = api.run(&owner, &invite(other.id)).await.unwrap();
+    let target = sent.pointer("/collaborateProjects/target/project/id");
+    assert_eq!(target, Some(&json!(same.id.to_string())));
+    assert_eq!(api.run(&owner, &invite(other.id)).await, Err(5002));
+
+    let accept = format!(
+        "mutation {{ collaborateAccept(id: {}) {{ id }} }}",
+        sent["collaborateProjects"]["id"]
+    );
+    api.run(&other_owner, &accept).await.unwrap();
+    let theirs = projects::find_by_servers(&api.db, &[other.id]).await;
+    assert_eq!(theirs.unwrap().len(), 1);
+    assert_eq!(api.run(&owner, &invite(other.id)).await, Err(4002));
+}
+
 /// The changes without what is the same for all of them
 fn only_changes(events: &[Value]) -> Vec<Value> {
     let mut events = events.to_vec();

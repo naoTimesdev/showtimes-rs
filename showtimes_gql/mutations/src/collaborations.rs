@@ -1,6 +1,6 @@
 use async_graphql::{InputObject, dataloader::DataLoader};
 use showtimes_db::{
-    collabs,
+    DatabaseShared, collabs,
     m::{
         Project, ServerCollaborationInvite, ServerCollaborationInviteSource,
         ServerCollaborationInviteTarget, ServerCollaborationSync, ServerCollaborationSyncTarget,
@@ -30,8 +30,8 @@ pub struct CollaborationRequestInputGQL {
     project: UlidGQL,
     /// The target project request
     ///
-    /// If not provided, this will duplicate the original
-    /// project information into this server
+    /// If not provided, this is the one for the same series. Without any, accepting
+    /// this will duplicate the original project information into the target server
     #[graphql(name = "targetProject")]
     target_project: Option<UlidGQL>,
     /// The target server request
@@ -99,14 +99,57 @@ pub async fn mutate_collaborations_initiate(
                     .extend(|e| e.set("id", input.target_server.to_string()))
                     .into();
             }
-            ServerCollaborationInviteTarget::new(*input.target_server)
+            let db = ctx.data_unchecked::<DatabaseShared>();
+            match projects::find_same(db, *input.target_server, &project)
+                .await
+                .db_error(GQLErrorCode::ProjectRequestFails)?
+            {
+                Some(same) => {
+                    ServerCollaborationInviteTarget::new_with_project(*input.target_server, same)
+                }
+                None => ServerCollaborationInviteTarget::new(*input.target_server),
+            }
         }
     };
 
+    let mut tx = begin(ctx).await?;
+    // Two invites at the same time have to see each other
+    projects::find_for_update(&mut tx, &[project.id])
+        .await
+        .db_error(GQLErrorCode::ProjectRequestFails)?;
+    let mut ids = vec![project.id];
+    ids.extend(target.project);
+    let syncs = collabs::find_syncs_by_projects(&mut *tx, &ids)
+        .await
+        .db_error(GQLErrorCode::ServerSyncRequestFails)?;
+    let mut linked = syncs.iter().flat_map(|sync| &sync.projects);
+    if target.server == project.creator
+        || linked.any(|p| p.server == target.server || Some(p.project) == target.project)
+    {
+        return GQLError::new(
+            "Target server already works on this in a collaboration",
+            GQLErrorCode::ServerSyncAlreadyExists,
+        )
+        .extend(|e| e.set("id", target.server.to_string()))
+        .into();
+    }
+    let invites = collabs::find_invites_by_projects(&mut *tx, &[project.id])
+        .await
+        .db_error(GQLErrorCode::ServerInviteRequestFails)?;
+    if invites
+        .iter()
+        .any(|i| i.source.project == project.id && i.target.server == target.server)
+    {
+        return GQLError::new(
+            "Target server is invited already",
+            GQLErrorCode::ServerInviteAlreadyExists,
+        )
+        .extend(|e| e.set("id", target.server.to_string()))
+        .into();
+    }
+
     let source = ServerCollaborationInviteSource::new(project.creator, project.id);
     let invite = ServerCollaborationInvite::new(source, target);
-
-    let mut tx = begin(ctx).await?;
     collabs::insert_invite(&mut *tx, &invite)
         .await
         .db_error(GQLErrorCode::ServerInviteCreateError)?;

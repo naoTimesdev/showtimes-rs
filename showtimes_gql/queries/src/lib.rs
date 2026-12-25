@@ -21,7 +21,7 @@ use showtimes_gql_models::{
     common::PaginatedGQL,
     projects::{ProjectGQL, ProjectStatusGQL},
     search::QuerySearchRoot,
-    servers::{DiscordGuildGQL, ServerGQL},
+    servers::{DiscordGuildGQL, ServerGQL, ServerPreviewGQL},
     stats::StatsGQL,
     users::{UserGQL, UserSessionGQL},
 };
@@ -51,6 +51,19 @@ impl QueryRoot {
         ctx: &Context<'_>,
     ) -> async_graphql::Result<Vec<DiscordGuildGQL>> {
         DiscordGuildGQL::owned_by(ctx, ctx.data_unchecked::<showtimes_db::m::User>()).await
+    }
+
+    /// Find any server by its ID, or by the ID of its Discord server
+    #[graphql(
+        name = "findServer",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::QueryServers))"
+    )]
+    async fn find_server(
+        &self,
+        ctx: &Context<'_>,
+        id: String,
+    ) -> async_graphql::Result<Option<ServerPreviewGQL>> {
+        ServerPreviewGQL::find(ctx, &id).await
     }
 
     /// Get authenticated user associated servers
