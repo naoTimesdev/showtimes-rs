@@ -19,6 +19,7 @@ cobertura.xml
 .env.production
 
 config.toml
+config.toml.old
 config.toml.development
 config.toml.production
 !/.cargo/config.toml
