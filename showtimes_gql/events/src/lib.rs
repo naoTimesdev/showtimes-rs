@@ -14,7 +14,8 @@ use showtimes_gql_events_models::projects::{
 };
 use showtimes_gql_events_models::rss::RSSEventGQL;
 use showtimes_gql_events_models::servers::{
-    ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL,
+    ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerPremiumChangedEventDataGQL,
+    ServerUpdatedEventDataGQL,
 };
 use showtimes_gql_events_models::users::{
     UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserMergedEventDataGQL,
@@ -159,6 +160,27 @@ impl QueryEventsRoot {
             ctx,
             id,
             showtimes_events::m::EventKind::ServerDeleted,
+        )
+        .await
+    }
+
+    /// Who gave premium time to a server, or took it away.
+    #[graphql(
+        name = "serverPremiumChanged",
+        guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::Specific(APIKeyCapability::QueryServers))"
+    )]
+    async fn server_premium_changed(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        #[graphql(desc = "The starting ID to query")] id: showtimes_gql_common::UlidGQL,
+    ) -> async_graphql::Result<Vec<EventGQL<ServerPremiumChangedEventDataGQL>>> {
+        query_events::<
+            showtimes_events::m::ServerPremiumChangedEvent,
+            ServerPremiumChangedEventDataGQL,
+        >(
+            ctx,
+            id,
+            showtimes_events::m::EventKind::ServerPremiumChanged,
         )
         .await
     }

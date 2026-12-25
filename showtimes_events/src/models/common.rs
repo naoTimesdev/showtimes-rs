@@ -20,6 +20,8 @@ pub enum EventKind {
     ServerUpdated,
     /// Server deleted event
     ServerDeleted,
+    /// Server got premium time, or lost it
+    ServerPremiumChanged,
     /// Project created event
     ProjectCreated,
     /// One thing changed in a project

@@ -163,3 +163,28 @@ impl From<&showtimes_events::m::ServerUpdatedEvent> for ServerUpdatedEventDataGQ
         }
     }
 }
+
+/// A server got premium time, or it was taken away
+#[derive(SimpleObject)]
+#[graphql(name = "ServerPremiumChangedEventDataGQL")]
+pub struct ServerPremiumChangedEventDataGQL {
+    /// The server ID
+    id: UlidGQL,
+    /// The premium ID
+    premium_id: UlidGQL,
+    /// How much time was added, `null` if it was taken away
+    added_seconds: Option<i64>,
+    /// When it ends now, `null` if it was taken away
+    ends_at: Option<DateTimeGQL>,
+}
+
+impl From<&showtimes_events::m::ServerPremiumChangedEvent> for ServerPremiumChangedEventDataGQL {
+    fn from(value: &showtimes_events::m::ServerPremiumChangedEvent) -> Self {
+        Self {
+            id: value.id.into(),
+            premium_id: value.premium.into(),
+            added_seconds: value.added_seconds,
+            ends_at: value.ends_at.map(Into::into),
+        }
+    }
+}

@@ -325,13 +325,7 @@ impl ServerPremium {
         }
     }
 
-    /// Extend the end date to the given date.
-    pub fn extend_at(mut self, ends_at: jiff::Timestamp) -> Self {
-        self.ends_at = ends_at;
-        self
-    }
-
-    /// Extend the end date by the given duration.
+    /// Extend the end date by the given duration, for ever if it goes past the calendar.
     ///
     /// Returns `self` for chainability.
     pub fn extend_by(mut self, duration: jiff::SignedDuration) -> Self {

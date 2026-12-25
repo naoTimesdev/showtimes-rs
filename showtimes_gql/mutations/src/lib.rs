@@ -15,7 +15,7 @@ pub(crate) use common::*;
 
 use showtimes_db::m::APIKeyCapability;
 use showtimes_gql_common::{
-    APIKeyCapabilityGQL, DateTimeGQL, GQLErrorCode, GQLErrorExt, OkResponse, UserKindGQL,
+    APIKeyCapabilityGQL, GQLErrorCode, GQLErrorExt, OkResponse, UserKindGQL,
     data_loader::UserDataLoader,
     errors::GQLError,
     guard::{APIKeyVerify, AuthUserAndAPIKeyGuard, AuthUserMinimumGuard},
@@ -738,27 +738,24 @@ impl MutationRoot {
         accounts::start_session(ctx, &user, false).await
     }
 
-    /// Create or update a server premium status.
-    ///
-    /// There is some gotcha's with the implementation:
-    /// - If there is no current active premium status, this will create a new one.
-    /// - If there is an existing one, it will be either:
-    ///   - Updated to the `ends_at` if it is newer than the existing one.
-    ///   - Extended by the `ends_at` difference with current time if it is older than the existing one.
+    /// Add premium time to a server, on top of what it has left.
     #[graphql(
-        name = "createOrUpdateServerPremium",
+        name = "addServerPremium",
         guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)"
     )]
-    async fn create_or_update_server_premium(
+    async fn add_server_premium(
         &self,
         ctx: &Context<'_>,
-        #[graphql(desc = "The server ID to create/update premium status for")]
-        id: showtimes_gql_common::UlidGQL,
-        #[graphql(desc = "The end date of the premium status")] ends_at: DateTimeGQL,
+        #[graphql(desc = "The server ID to give the time to")] id: showtimes_gql_common::UlidGQL,
+        #[graphql(
+            desc = "How much time to add. It never ends if this goes past the year 9999",
+            validator(minimum = 1)
+        )]
+        seconds: i64,
     ) -> async_graphql::Result<ServerPremiumGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        servers::mutate_servers_premium_create(ctx, user, id, ends_at).await
+        servers::mutate_servers_premium_add(ctx, user, id, seconds).await
     }
 
     /// Delete a server premium status.
@@ -771,7 +768,9 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The premium ID to delete")] id: showtimes_gql_common::UlidGQL,
     ) -> async_graphql::Result<OkResponse> {
-        servers::mutate_servers_premium_delete(ctx, id).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        servers::mutate_servers_premium_delete(ctx, user, id).await
     }
 
     /// Preview RSS feed template or display.

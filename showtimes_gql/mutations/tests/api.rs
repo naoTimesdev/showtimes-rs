@@ -640,32 +640,49 @@ async fn premium_decides_how_many_feeds_are_enabled(db: DatabaseShared) {
     );
     assert_eq!(api.run(&owner, &enable).await, Err(7024));
 
-    let give = format!(
-        r#"mutation {{ createOrUpdateServerPremium(id: "{}", endsAt: "{}") {{ id }} }}"#,
-        server.id,
-        jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24)
-    );
-    assert_eq!(api.run(&owner, &give).await, Err(1005));
-    let premium = api.run(&admin, &give).await.unwrap();
-    // The same date again adds time instead of a second premium
-    api.run(&admin, &give).await.unwrap();
+    let give = |seconds: i64| {
+        format!(
+            r#"mutation {{ addServerPremium(id: "{}", seconds: {seconds}) {{ id }} }}"#,
+            server.id
+        )
+    };
+    let ends_at = async || {
+        let premiums = premiums::find_by_servers(&api.db, &[server.id]).await;
+        let [premium] = <[ServerPremium; 1]>::try_from(premiums.unwrap()).unwrap();
+        premium.ends_at
+    };
+    assert_eq!(api.run(&owner, &give(86_400)).await, Err(1005));
+    let premium = api.run(&admin, &give(86_400)).await.unwrap();
+    let first_end = ends_at().await;
+    // More time goes on top of what is left
+    api.run(&admin, &give(86_400)).await.unwrap();
     assert_eq!(
-        premiums::find_by_servers(&api.db, &[server.id])
-            .await
-            .unwrap()
-            .len(),
-        1
+        ends_at().await,
+        first_end + jiff::SignedDuration::from_hours(24)
     );
+    api.run(&admin, &give(1_000_000_000_000)).await.unwrap();
+    assert_eq!(ends_at().await.to_string(), "9999-12-30T22:00:00.999999Z");
     api.run(&owner, &enable).await.unwrap();
 
     let take = format!(
         "mutation {{ deleteServerPremium(id: {}) {{ success }} }}",
-        premium["createOrUpdateServerPremium"]["id"]
+        premium["addServerPremium"]["id"]
     );
     api.run(&admin, &take).await.unwrap();
     let feeds = rss::find_by_servers(&api.db, &[server.id]).await.unwrap();
     let enabled: Vec<bool> = feeds.iter().map(|f| f.enabled).collect();
     assert_eq!(enabled, [true, true, false]);
+
+    let log: Vec<(Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT actor, (data->>'added_seconds')::bigint FROM events
+        WHERE kind = 'server_premium_changed' ORDER BY id",
+    )
+    .fetch_all(&api.db)
+    .await
+    .unwrap();
+    let admin = Some(admin.id.to_string());
+    let expected = [Some(86_400), Some(86_400), Some(1_000_000_000_000), None];
+    assert_eq!(log, expected.map(|seconds| (admin.clone(), seconds)));
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

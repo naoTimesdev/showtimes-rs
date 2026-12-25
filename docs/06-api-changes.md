@@ -61,6 +61,8 @@ The rules are in [09](09-accounts-and-login.md).
   master key **without** `X-Orchestrator`.
 - `createSession` needs an admin or the master key.
 - `createServer` has no `owners` input anymore. It was ignored: the owner is whoever makes the request.
+- `addServerPremium(id, seconds)` replaces `createOrUpdateServerPremium`. The time always goes on top of what is left. It
+  never ends if that goes past the year 9999.
 - `deleteServerPremium` takes the ID of the premium.
 - Updating or removing an integration that does not exist is an error.
 - Accepting an invite for a project that already is in a collaboration is an error.
@@ -92,6 +94,7 @@ The rules are in [09](09-accounts-and-login.md).
     one.
   - `serverId` and `server` say where it belongs. `project` and `server` are `null` once they are deleted.
   - Setting something to what it is already makes no event.
+- `events { serverPremiumChanged }` tells who gave how much premium time to which server, or took it away.
 - `projectDeleted` and `watchProjectDeleted` have the `serverId` and `title` too.
 - A project that is copied by accepting a collaboration has a "created" event.
 - `watchRSS` has an optional `feedId`. Without it, one subscription gets the entries of every feed.

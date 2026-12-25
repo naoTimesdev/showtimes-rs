@@ -11,7 +11,10 @@ use super::{
     projects::{
         ProjectChangedEventDataGQL, ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL,
     },
-    servers::{ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL},
+    servers::{
+        ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerPremiumChangedEventDataGQL,
+        ServerUpdatedEventDataGQL,
+    },
     users::{
         UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserMergedEventDataGQL,
         UserUpdatedEventDataGQL,
@@ -46,6 +49,8 @@ pub enum EventKindGQL {
     ServerUpdated = 11,
     /// Server deleted event
     ServerDeleted = 12,
+    /// Server got premium time, or lost it
+    ServerPremiumChanged = 13,
     /// Project created event
     ProjectCreated = 20,
     /// One thing changed in a project
@@ -73,6 +78,10 @@ pub enum EventKindGQL {
 #[graphql(concrete(name = "ServerCreatedEventGQL", params(ServerCreatedEventDataGQL)))]
 #[graphql(concrete(name = "ServerUpdatedEventGQL", params(ServerUpdatedEventDataGQL)))]
 #[graphql(concrete(name = "ServerDeletedEventGQL", params(ServerDeletedEventDataGQL)))]
+#[graphql(concrete(
+    name = "ServerPremiumChangedEventGQL",
+    params(ServerPremiumChangedEventDataGQL)
+))]
 #[graphql(concrete(name = "ProjectCreatedEventGQL", params(ProjectCreatedEventDataGQL)))]
 #[graphql(concrete(name = "ProjectChangedEventGQL", params(ProjectChangedEventDataGQL)))]
 #[graphql(concrete(name = "ProjectDeletedEventGQL", params(ProjectDeletedEventDataGQL)))]

@@ -1,5 +1,6 @@
 //! A collection of servers events model
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use showtimes_derive::EventModel;
 
@@ -91,4 +92,19 @@ impl From<&showtimes_db::m::Server> for ServerDeletedEvent {
     fn from(value: &showtimes_db::m::Server) -> Self {
         Self { id: value.id }
     }
+}
+
+/// A server got premium time, or it was taken away
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerPremiumChangedEvent {
+    /// The server
+    #[serde(with = "showtimes_shared::ulid_serializer")]
+    pub id: showtimes_shared::ulid::Ulid,
+    /// The premium time itself
+    #[serde(with = "showtimes_shared::ulid_serializer")]
+    pub premium: showtimes_shared::ulid::Ulid,
+    /// How much time was added, `None` if it was taken away
+    pub added_seconds: Option<i64>,
+    /// When it ends now, `None` if it was taken away
+    pub ends_at: Option<Timestamp>,
 }

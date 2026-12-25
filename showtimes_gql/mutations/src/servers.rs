@@ -8,11 +8,11 @@ use showtimes_db::{
 };
 use showtimes_events::m::{
     CollabRetractedEvent, EventKind, ProjectDeletedEvent, ServerCreatedEvent, ServerDeletedEvent,
-    ServerUpdatedDataEvent, ServerUpdatedEvent,
+    ServerPremiumChangedEvent, ServerUpdatedDataEvent, ServerUpdatedEvent,
 };
 use showtimes_fs::{FsFileKind, FsPool};
 use showtimes_gql_common::{
-    DateTimeGQL, DbErrorExt, GQLErrorCode, OkResponse, UlidGQL, data_loader::ServerPremiumLoader,
+    DbErrorExt, GQLErrorCode, OkResponse, UlidGQL, data_loader::ServerPremiumLoader,
     errors::GQLError,
 };
 use showtimes_gql_models::servers::{ServerGQL, ServerPremiumGQL, UserPrivilegeGQL};
@@ -370,26 +370,12 @@ pub async fn mutate_servers_delete(
     Ok(OkResponse::ok("Server deleted"))
 }
 
-pub async fn mutate_servers_premium_create(
+pub async fn mutate_servers_premium_add(
     ctx: &async_graphql::Context<'_>,
     user: &User,
     id: UlidGQL,
-    ends_at: DateTimeGQL,
+    seconds: i64,
 ) -> async_graphql::Result<ServerPremiumGQL> {
-    let now = jiff::Timestamp::now();
-    if now > *ends_at {
-        return GQLError::new(
-            "Ends at time is in the past",
-            GQLErrorCode::ServerPremiumInvalidEndTime,
-        )
-        .extend(|e| {
-            e.set("id", id.to_string());
-            e.set("ends_at", ends_at.to_string());
-            e.set("current_time", now.to_string());
-        })
-        .into();
-    }
-
     let mut tx = begin(ctx).await?;
     if servers::find_for_update(&mut tx, &[*id])
         .await
@@ -399,25 +385,31 @@ pub async fn mutate_servers_premium_create(
         return Err(server_not_found(*id).into());
     }
 
-    let active = premiums::find_by_servers(&mut *tx, &[*id])
+    let now = jiff::Timestamp::now();
+    let mut premium = premiums::find_by_servers(&mut *tx, &[*id])
         .await
         .db_error(GQLErrorCode::ServerPremiumRequestFails)?
         .into_iter()
         .filter(|p| p.ends_at >= now)
-        .max_by_key(|p| p.ends_at);
-    let mut premium = match active {
-        // The new date is earlier than what they have, so it is time on top of it
-        Some(premium) if *ends_at < premium.ends_at => {
-            premium.extend_by(ends_at.duration_since(now))
-        }
-        Some(premium) => premium.extend_at(*ends_at),
-        None => ServerPremium::new(*id, *ends_at),
-    };
+        .max_by_key(|p| p.ends_at)
+        .unwrap_or_else(|| ServerPremium::new(*id, now))
+        .extend_by(jiff::SignedDuration::from_secs(seconds));
 
     premiums::save(&mut *tx, &mut premium)
         .await
         .db_error(GQLErrorCode::ServerPremiumCreateError)?;
-    tx.commit()
+    let mut events = events_by(user);
+    events.push(
+        EventKind::ServerPremiumChanged,
+        ServerPremiumChangedEvent {
+            id: *id,
+            premium: premium.id,
+            added_seconds: Some(seconds),
+            ends_at: Some(premium.ends_at),
+        },
+    );
+    events
+        .commit(tx)
         .await
         .db_error(GQLErrorCode::ServerPremiumCreateError)?;
 
@@ -426,6 +418,7 @@ pub async fn mutate_servers_premium_create(
 
 pub async fn mutate_servers_premium_delete(
     ctx: &async_graphql::Context<'_>,
+    user: &User,
     id: UlidGQL,
 ) -> async_graphql::Result<OkResponse> {
     let premium = ctx
@@ -469,7 +462,18 @@ pub async fn mutate_servers_premium_delete(
         }
     }
 
-    tx.commit()
+    let mut events = events_by(user);
+    events.push(
+        EventKind::ServerPremiumChanged,
+        ServerPremiumChangedEvent {
+            id: premium.target,
+            premium: premium.id,
+            added_seconds: None,
+            ends_at: None,
+        },
+    );
+    events
+        .commit(tx)
         .await
         .db_error(GQLErrorCode::ServerPremiumDeleteError)?;
 
