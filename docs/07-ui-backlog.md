@@ -22,7 +22,7 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Confirm a release, and give it a link | Yes, the bot announces the link | |
 | Make a change without an announcement | Yes, on the page of a project | |
 | Collaboration: invite, accept, cancel, leave | Yes | |
-| FansubRSS list, editor, template preview | Yes, the preview shows the Markdown of Discord | |
+| FansubRSS list, editor, template preview | Yes, the preview shows the Markdown, emoji and times of Discord | |
 | Server settings: name, picture, Discord server, announcement channel, delete | Yes | |
 | Members of a server, their rights, leaving, passing it on | Yes, in the server settings | |
 | Own name and picture, delete the account | Yes | |
