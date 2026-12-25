@@ -50,6 +50,7 @@ What changed, was replaced or was removed. Newest phase last.
 
 - Accounts with an email and password, and connecting, merging and disconnecting Discord. See
   [09](09-accounts-and-login.md).
+- Logging in with Discord fills in a missing email.
 - Passkeys, as another way to log in.
 - Discord tokens are encrypted in PostgreSQL, and Valkey only has hashes of session tokens. See
   [02](02-database.md#secrets).

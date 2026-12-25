@@ -526,6 +526,26 @@ fn set_discord(user: &mut User, discord: DiscordUser) -> UserUpdatedEvent {
     UserUpdatedEvent::new(user.id, before, after)
 }
 
+/// Use the address that Discord has checked, if the user has none and nobody else has it
+async fn add_discord_email(
+    tx: &mut Transaction<'_, Postgres>,
+    user: &mut User,
+    profile: &DiscordProfile,
+) -> async_graphql::Result<()> {
+    if user.email.is_none()
+        && profile.verified == Some(true)
+        && let Some(email) = profile.email.as_deref().and_then(parse_address)
+        && users::find_by_email(&mut **tx, &email)
+            .await
+            .db_error(GQLErrorCode::UserRequestFails)?
+            .is_none()
+    {
+        user.email = Some(email);
+        user.email_verified_at = Some(jiff::Timestamp::now());
+    }
+    Ok(())
+}
+
 pub async fn login_discord(
     ctx: &Context<'_>,
     code: String,
@@ -543,6 +563,7 @@ pub async fn login_discord(
     let (user, events) = if let Some(known) = known {
         let mut user = lock_user(&mut tx, known.id).await?;
         let event = set_discord(&mut user, discord);
+        add_discord_email(&mut tx, &mut user, &profile).await?;
         users::save(&mut tx, &mut user)
             .await
             .db_error(GQLErrorCode::UserUpdateError)?;
@@ -556,6 +577,7 @@ pub async fn login_discord(
                 .await
                 .db_error(GQLErrorCode::UserRequestFails)?
             && user.email_verified_at.is_some()
+            && user.password_hash.is_some()
         {
             return GQLError::new(
                 "There is an account with the email address of this Discord user. Log in with the password, then connect Discord",
@@ -564,7 +586,8 @@ pub async fn login_discord(
             .into();
         }
 
-        let mut user = User::new(profile.username, Some(discord));
+        let mut user = User::new(profile.username.clone(), Some(discord));
+        add_discord_email(&mut tx, &mut user, &profile).await?;
         users::save(&mut tx, &mut user)
             .await
             .db_error(GQLErrorCode::UserCreateError)?;
@@ -624,7 +647,11 @@ async fn lock_both(
         )
         .into();
     }
-    if other.as_ref().is_some_and(|other| other.email.is_some()) {
+    // Not the email: accounts that only use Discord can have the one from there
+    if other
+        .as_ref()
+        .is_some_and(|other| other.password_hash.is_some())
+    {
         return GQLError::new(
             "This Discord user is connected to an account with its own password. Log in to that one and disconnect Discord first",
             GQLErrorCode::UserDiscordTaken,

@@ -117,6 +117,8 @@ The rules are in [09](09-accounts-and-login.md).
 - `projectDeleted` and `watchProjectDeleted` have the `serverId` and `title` too.
 - A project that is copied by accepting a collaboration has a "created" event.
 - `watchRSS` has an optional `feedId`. Without it, one subscription gets the entries of every feed.
+- Users who log in with Discord get the verified email from there, if they have none. So `email` does not mean that there
+  is a password: check `hasPassword`.
 - User events never contain Discord tokens, and new API keys only appear as a hash.
 - After a reconnect, resume a little earlier than the last event you saw and ignore the ones you know. Two changes at
   the same time can be saved in a different order than their IDs.

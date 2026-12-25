@@ -725,6 +725,45 @@ async fn log_in_with_discord(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn discord_fills_in_a_missing_email(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, _) = api.login_discord("1").await.unwrap();
+    assert_eq!(api.reload(id).await.email, None);
+
+    let email = api.email("alice");
+    let (same_id, session) = api.login_discord(&format!("1,{email}")).await.unwrap();
+    assert_eq!(same_id, id);
+    let user = api.reload(id).await;
+    assert_eq!(user.email.as_ref(), Some(&email));
+    assert!(user.email_verified_at.is_some());
+
+    // Only a missing one, also if it changed on Discord
+    let other_email = api.email("other");
+    api.login_discord(&format!("1,{other_email}"))
+        .await
+        .unwrap();
+    assert_eq!(api.reload(id).await.email.as_ref(), Some(&email));
+
+    // Another Discord with this address cannot be sent to a password that is not there
+    let code = format!("2,{}", email.to_uppercase());
+    let (second, _) = api.login_discord(&code).await.unwrap();
+    assert_ne!(second, id);
+    assert_eq!(api.reload(second).await.email, None);
+
+    // There is still no password, so the account can be merged into one that has it
+    let (_, bob) = api.register("bob").await;
+    let result = api.connect(&bob, "1").await.unwrap();
+    assert_eq!(result["merge"]["user"]["id"], json!(id.to_string()));
+
+    // A password is enough now, and from then on it is an account of its own
+    let password = format!(r#"mutation {{ setPassword(password: "{PASSWORD}") {{ token }} }}"#);
+    api.run(Some(&session), &password).await.unwrap();
+    api.login(&email, PASSWORD).await.unwrap();
+    assert_eq!(api.connect(&bob, "1").await, Err(1023));
+    assert_eq!(api.login_discord(&format!("3,{email}")).await, Err(1021));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn connect_and_disconnect_discord(db: DatabaseShared) {
     let api = Api::new(db).await;
     let (id, session) = api.register("alice").await;

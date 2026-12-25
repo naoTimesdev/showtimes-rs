@@ -21,7 +21,7 @@ Someone can work on projects without an account of their own, through the bot:
 | Unknown | Attached to the account |
 | A placeholder: imported or added by the bot, never logged in | Merged automatically. Their servers, roles and projects appear at once |
 | A real account that only uses Discord | Shows what will be merged, merges after confirmation |
-| An account with its own email and password | Refused. Sign in there and disconnect Discord first |
+| An account with its own password | Refused. Sign in there and disconnect Discord first |
 | Already on this account | Tokens refreshed |
 
 An account that already has a different Discord must disconnect it first.
@@ -29,8 +29,11 @@ An account that already has a different Discord must disconnect it first.
 ## Signing in with Discord
 
 - A known Discord ID signs in, and activates a placeholder.
-- A new one whose email matches a **verified** account is asked to sign in with the password and connect. Matching emails
-  never link accounts by themselves: that would allow account takeovers.
+- **The email of Discord is used if the account has none**, and counts as verified. Discord has to have verified it, and
+  no other account may have it. An address that is there already is never replaced.
+- A new one whose email matches a **verified** account with a password is asked to sign in with that and connect.
+  Matching emails never link accounts by themselves: that would allow account takeovers.
+- If the matching account has no password, the new one gets its own account, without the email.
 - An unverified match is ignored, so having someone else's address on an account does not keep them from signing in.
 
 ## Merging
