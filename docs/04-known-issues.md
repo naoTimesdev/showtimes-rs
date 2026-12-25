@@ -16,6 +16,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Logging out leaves the refresh token working for 90 days | `mutations/src/lib.rs` | Fixed, phase 5 |
 | Discord tokens are plain text in the database | `showtimes_db` | Fixed, phase 5: encrypted |
 | Valkey has the tokens of every session, so whoever reads it can log in as anyone | `showtimes_session` | Fixed, phase 5: only hashes |
+| A new avatar or poster has the address of the old one, so browsers show the old one for a week | `mutations/src/common.rs` | Fixed, phase 5: every upload has its own name |
 | The UI keeps its login where any script on the page can read it | `../naoTimesUIV3` | Fixed, phase 5: cookies that scripts cannot read |
 | The UI exposes the Meilisearch private key to browsers | `../naoTimesUIV3/nuxt.config.ts` | Fixed, phase 5: Meilisearch is gone |
 | An invalid `redirect_url` makes the Discord authorize route panic | `showtimes/src/routes/oauth2.rs` | Fixed, phase 1 |

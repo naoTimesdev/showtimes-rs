@@ -407,7 +407,10 @@ pub(crate) async fn store_image_content(
     extension: &str,
     parent: Option<Ulid>,
 ) -> async_graphql::Result<ImageMetadata> {
-    let filename = format!("{name}.{extension}");
+    // Browsers and Discord keep an image for days, so a new one needs another address.
+    // shortcut: the old one stays until its server is deleted, clean them up if they need too much space
+    let version = showtimes_shared::ulid_serializer::default();
+    let filename = format!("{name}-{version}.{extension}");
     let parent = parent.map(|p| p.to_string());
 
     ctx.data_unchecked::<Arc<FsPool>>()

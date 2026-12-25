@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use async_graphql::{EmptySubscription, Request, Schema};
+use async_graphql::{EmptySubscription, Request, Schema, UploadValue, Variables};
 use serde_json::{Value, json};
 use showtimes_db::{
     DatabaseShared, MIGRATOR, collabs, m::*, premiums, projects, rss, servers, users,
@@ -1057,4 +1057,39 @@ async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
     // They are still not registered
     let found = users::find_by_ids(&api.db, &[ghost.id]).await.unwrap();
     assert!(!found[0].registered);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_new_picture_has_a_new_address(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let query = format!(
+        r#"mutation($avatar: Upload) {{ updateServer(id: "{}", input: {{ avatar: $avatar }}) {{ avatar {{ url }} }} }}"#,
+        server.id
+    );
+
+    let mut urls = HashSet::new();
+    for _ in 0..2 {
+        let image = "../../showtimes_metadata/tests/images/cover.png";
+        let claims = ShowtimesUserClaims::new_api(owner.id.to_string(), ShowtimesAudience::User);
+        let mut request = Request::new(&query)
+            .variables(Variables::from_json(json!({ "avatar": null })))
+            .data(owner.clone())
+            .data(ShowtimesUserSession::new("", claims));
+        request.set_upload(
+            "variables.avatar",
+            UploadValue {
+                filename: "cover.png".into(),
+                content_type: None,
+                content: std::fs::File::open(image).unwrap(),
+            },
+        );
+        let response = api.schema.execute(request).await;
+        assert!(response.is_ok(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        urls.insert(data["updateServer"]["avatar"]["url"].to_string());
+    }
+    // Browsers keep images for days
+    assert_eq!(urls.len(), 2);
 }

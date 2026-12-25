@@ -19,7 +19,8 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Add or remove episodes, edit aliases | No | Backlog. Bot commands |
 | Collaboration: invite, accept, cancel, leave | No, only shown | Backlog. Bot: `/kolaborasi` |
 | FansubRSS list, editor, template preview | No | Backlog. Bot: `/fansubrss` |
-| Server settings: name, announcement channel, admins, delete | No | Backlog |
-| Embed code generator | No | Backlog |
+| Server settings: name, picture, Discord server, announcement channel, delete | Yes | |
+| Members of a server | No | Backlog |
+| Embed code generator | Yes, in the server settings | |
 | Admin overview and statistics | No | Backlog |
 | Languages: en, id, jp, jv, ms, ms_Arab, su | en and id, the others only for the embed | Backlog |
