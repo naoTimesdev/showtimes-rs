@@ -306,6 +306,17 @@ async fn a_collaboration_shares_progress_until_it_ends(db: DatabaseShared) {
         .unwrap()
         .pop()
         .unwrap();
+    let together =
+        "{ servers { nodes { collaboratingProjects { id collaboration { servers { id } } } } } }";
+    let found = api.run(&first_owner, together).await.unwrap();
+    assert_eq!(
+        found["servers"]["nodes"][0]["collaboratingProjects"],
+        json!([{
+            "id": first.id.to_string(),
+            "collaboration": { "servers": [{ "id": second.creator.to_string() }] },
+        }])
+    );
+
     let unlink = format!(
         r#"mutation {{ collaborateDelete(id: "{}", target: "{}") {{ success }} }}"#,
         sync.id, first.id
@@ -1119,6 +1130,18 @@ async fn feeds_and_invites_are_only_for_who_manages_them(db: DatabaseShared) {
         json!([{ "url": "https://example.com/rss" }])
     );
     assert_eq!(api.run(&manager, feeds).await, Err(1005));
+    // The server would fetch the address, so not for everyone either
+    let preview = |url: &str| {
+        format!(
+            r#"mutation {{ previewRssUrl(server: "{}", url: "{url}") {{ fields {{ key }} }} }}"#,
+            server.id
+        )
+    };
+    let address = preview("http://127.0.0.1:1/rss");
+    assert_eq!(api.run(&manager, &address).await, Err(1005));
+    assert_eq!(api.run(&outsider, &address).await, Err(1005));
+    assert_eq!(api.run(&owner, &address).await, Err(7021));
+    assert_eq!(api.run(&owner, &preview("rss")).await, Err(7023));
 
     // Both sides see the invite
     let invites = r#"{ servers { nodes { collaborationInvites { source { project { id } } } } } }"#;
@@ -1137,6 +1160,8 @@ async fn feeds_and_invites_are_only_for_who_manages_them(db: DatabaseShared) {
         source { server { rssFeeds { url } } }
     } } } }"#;
     assert_eq!(api.run(&other, through_invite).await, Err(1005));
+    let through_invite = through_invite.replace("rssFeeds { url }", "collaboratingProjects { id }");
+    assert_eq!(api.run(&other, &through_invite).await, Err(1005));
 }
 
 /// Someone who never signs up, and only uses the bot

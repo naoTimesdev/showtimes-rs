@@ -13,8 +13,8 @@ use showtimes_db::{
 };
 use showtimes_gql_common::{
     data_loader::{
-        RSSFeedLoader, RSSFeedServer, ServerDataLoader, ServerPremiumLoader, ServerPremiumServer,
-        UserDataLoader,
+        ProjectDataLoader, RSSFeedLoader, RSSFeedServer, ServerDataLoader, ServerPremiumLoader,
+        ServerPremiumServer, UserDataLoader,
     },
     *,
 };
@@ -437,6 +437,30 @@ impl ServerGQL {
             .db_error(GQLErrorCode::ServerInviteRequestFails)?;
         let invites = invites.into_iter();
         Ok(invites.map(CollaborationInviteGQL::from).collect())
+    }
+
+    /// The projects of this server that it makes together with others, only for its managers
+    #[graphql(
+        name = "collaboratingProjects",
+        guard = "guard::AuthAPIKeyMinimumGuard::new(guard::APIKeyVerify::Specific(APIKeyCapability::ManageCollaboration))"
+    )]
+    async fn collaborating_projects(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Vec<ProjectGQL>> {
+        self.require_privilege(ctx, UserPrivilege::Manager)?;
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        let syncs = showtimes_db::collabs::find_syncs_by_servers(db, &[self.id])
+            .await
+            .db_error(GQLErrorCode::ServerSyncRequestFails)?;
+        let targets = syncs.iter().flat_map(|sync| &sync.projects);
+        let own = targets.filter(|target| target.server == self.id);
+
+        let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
+        let found = loader.load_many(own.map(|target| target.project)).await?;
+        let mut projects: Vec<_> = found.into_values().collect();
+        projects.sort_by(|a, b| a.title.cmp(&b.title));
+        Ok(projects.into_iter().map(ProjectGQL::from).collect())
     }
 
     /// The list of server premium information

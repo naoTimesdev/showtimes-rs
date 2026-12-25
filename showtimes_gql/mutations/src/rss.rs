@@ -446,7 +446,7 @@ pub async fn mutate_rss_feed_preview(
         .db_error(GQLErrorCode::RSSFeedLatestRequestFails)?;
     let entry = match latest {
         Some(latest) => latest.entry().clone(),
-        None => match fetch_first_entry(&feed).await? {
+        None => match fetch_first_entry(feed.url.as_str()).await? {
             Some(entry) => entry,
             None => return Ok(None),
         },
@@ -469,14 +469,31 @@ pub async fn mutate_rss_feed_preview(
     render_feed_display_with_entry(&display, entry).map(Some)
 }
 
-/// The newest post of a feed that had nothing new since it was added
-async fn fetch_first_entry(feed: &RSSFeed) -> Result<Option<FeedEntryCloned>, GQLError> {
-    let parsed = showtimes_rss::parse_feed(feed.url.as_str(), None)
-        .await
-        .map_err(|err| {
-            GQLError::new(err.to_string(), GQLErrorCode::RSSFeedFetchError)
-                .extend(|e| e.set("id", feed.id.to_string()))
-        })?;
+/// What the newest post of an address would look like, before it is added
+pub async fn mutate_rss_url_preview(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    server: UlidGQL,
+    url: String,
+) -> async_graphql::Result<Option<RSSFeedRenderedGQL>> {
+    server_with_privilege(ctx, user, *server, UserPrivilege::Admin).await?;
+    parse_url(&url)?;
+
+    match fetch_first_entry(&url).await? {
+        Some(entry) => render_feed_display_with_entry(&RSSFeedDisplay::default(), entry).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The newest post of a feed that the server has not seen anything of yet
+async fn fetch_first_entry(url: &str) -> Result<Option<FeedEntryCloned>, GQLError> {
+    let parsed = showtimes_rss::parse_feed(url, None).await.map_err(|err| {
+        let code = match err {
+            showtimes_rss::RSSError::Feed(_) => GQLErrorCode::RSSFeedInvalidFeed,
+            _ => GQLErrorCode::RSSFeedFetchError,
+        };
+        GQLError::new(err.to_string(), code).extend(|e| e.set("url", url))
+    })?;
     let entry = parsed.and_then(|parsed| parsed.entries.into_iter().next());
     Ok(entry.map(|entry| {
         let fields = entry.into_iter();

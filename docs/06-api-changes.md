@@ -66,7 +66,7 @@ The rules are in [09](09-accounts-and-login.md).
 - `servers(search:)` finds the same way, but only the servers that the user may see: their own, or all for admins.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
-  it for managers.
+  it for managers, `Server.collaboratingProjects` its projects that are made together with others.
 - Filters are combined with *and*. Asking for project IDs and servers used to return either for admins.
 - Page cursors follow the sort order, and `pageInfo.total` counts what the filter matches.
 - A user without any server gets an empty list instead of an error.
@@ -103,7 +103,8 @@ The rules are in [09](09-accounts-and-login.md).
 - Accepting an invite for a project that already is in a collaboration is an error.
 - The limit of enabled feeds for each server now works, and `previewRssFeed` needs access to the server.
 - `previewRssFeed` gets the feed if the server has not seen a new post yet, previews the saved display without an
-  `input`, and lists what templates can use in `fields`.
+  `input`, and lists what templates can use in `fields`. `previewRssUrl` does the same for an address that is not added
+  yet.
 - Uploads can be AVIF (`avif`) and JPEG XL (`jxl`) too. Images are served as they were uploaded, and not everything can
   show JPEG XL or the new AV2 kind of AVIF, so the UI and bot need a fallback.
 - Metadata from TMDb or VNDB is an error when that service has no API key. It used to crash the request.

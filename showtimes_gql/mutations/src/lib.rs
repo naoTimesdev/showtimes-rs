@@ -861,4 +861,23 @@ impl MutationRoot {
 
         rss::mutate_rss_feed_preview(ctx, user, id, input).await
     }
+
+    /// Preview an RSS feed that is not added yet, with the message that new feeds have.
+    ///
+    /// The result is `null` if the feed is empty.
+    #[graphql(
+        name = "previewRssUrl",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::ManageRSS))"
+    )]
+    async fn preview_rss_url(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The server ID it would be added to")]
+        server: showtimes_gql_common::UlidGQL,
+        #[graphql(desc = "The RSS URL")] url: String,
+    ) -> async_graphql::Result<Option<RSSFeedRenderedGQL>> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        rss::mutate_rss_url_preview(ctx, user, server, url).await
+    }
 }
