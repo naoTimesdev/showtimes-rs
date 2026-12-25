@@ -29,6 +29,8 @@ pub enum ImageFormatMini {
     WebP,
     /// JPEG XL
     Jxl,
+    /// AVIF, with either AV1 or AV2
+    Avif,
 }
 
 impl ImageFormatMini {
@@ -40,6 +42,7 @@ impl ImageFormatMini {
             Self::Gif => "image/gif",
             Self::WebP => "image/webp",
             Self::Jxl => "image/jxl",
+            Self::Avif => "image/avif",
         }
     }
 
@@ -51,6 +54,7 @@ impl ImageFormatMini {
             Self::Gif => "gif",
             Self::WebP => "webp",
             Self::Jxl => "jxl",
+            Self::Avif => "avif",
         }
     }
 }
@@ -63,6 +67,7 @@ pub fn detect_format(data: &[u8]) -> Option<ImageFormatMini> {
         Format::Gif => Some(ImageFormatMini::Gif),
         Format::Webp => Some(ImageFormatMini::WebP),
         Format::Jxl => Some(ImageFormatMini::Jxl),
+        Format::Avif => Some(ImageFormatMini::Avif),
         _ => None,
     }
 }
@@ -120,14 +125,25 @@ mod tests {
     fn test_check_image() {
         let png = include_bytes!("../../../showtimes_metadata/tests/images/cover.png");
         let jxl = include_bytes!("../../../showtimes_metadata/tests/images/cover.jxl");
+        let avif = include_bytes!("../../../showtimes_metadata/tests/images/cover.avif");
+        let av2 = include_bytes!("../../../showtimes_metadata/tests/images/av2.avif");
         assert_eq!(check_image(png), Ok(ImageFormatMini::Png));
         assert_eq!(check_image(jxl), Ok(ImageFormatMini::Jxl));
+        assert_eq!(check_image(avif), Ok(ImageFormatMini::Avif));
+        assert_eq!(check_image(av2), Ok(ImageFormatMini::Avif));
 
         // 4096 pixels wide, according to its header
         let mut wide = png.to_vec();
         wide[16..20].copy_from_slice(&4096u32.to_be_bytes());
         let too_large = vec![0; MAX_IMAGE_SIZE as usize + 1];
-        for bad in [&png[..40], b"BM not supported", b"", &wide, &too_large] {
+        for bad in [
+            &png[..40],
+            &avif[..200],
+            b"BM not supported",
+            b"",
+            &wide,
+            &too_large,
+        ] {
             assert!(check_image(bad).is_err());
         }
     }

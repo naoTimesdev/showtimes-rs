@@ -118,6 +118,7 @@ mod tests {
                 include_bytes!("../tests/images/cover.gif").as_slice(),
             ),
             ("jpg", include_bytes!("../tests/images/cover.jpg")),
+            ("avif", include_bytes!("../tests/images/cover.avif")),
             ("jxl", include_bytes!("../tests/images/cover.jxl")),
             ("png", include_bytes!("../tests/images/cover.png")),
             ("webp", include_bytes!("../tests/images/cover.webp")),

@@ -70,7 +70,9 @@ mime_guess = "2"
 rusty-s3 = { version = "0.12", features = ["full"] }
 
 # Image related
-gambaran = { git = "https://github.com/noaione/gambaran-python.git", rev = "50abc71844029ce0c2574397a93e2bb66d66304f", default-features = false, features = [
+gambaran = { git = "https://github.com/noaione/gambaran-python.git", rev = "bc079bf59ec53391db103c08993121e2ab2a0f61", default-features = false, features = [
+    "avif-av2",
+    "avif-rav1d",
     "gif",
     "jpeg",
     "jxl",

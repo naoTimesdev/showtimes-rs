@@ -16,7 +16,7 @@ What changed, was replaced or was removed. Newest phase last.
 | `jwt-lc-rs` | `jsonwebtoken` 12 with `aws-lc-rs` in FIPS mode | Maintained upstream, and it compiles with current toolchains |
 | `ahash` | The standard `HashMap` | Only needed because of the fork |
 
-| `image` | `gambaran`, with only GIF, JPEG, JPEG XL, PNG and WebP | Our own decoder. Images can be JPEG XL now |
+| `image` | `gambaran`, with only AVIF, GIF, JPEG, JPEG XL, PNG and WebP | Our own decoder. Images can be AVIF and JPEG XL now |
 | `anyhow` | `color-eyre` | Better error reports |
 | `reqwest` 0.12, `redis` 0.32, `rusty-s3` 0.7, `feed-rs` 2, `htmd` 0.2, `ulid` 1, `toml` 0.8 | Their latest versions | `ring` and the second TLS stack are gone |
 | `axum-extra`, `tower-layer`, `tower-service`, `urlencoding`, `serde_repr`, `quick-xml`, `tokio-cron-scheduler` | A few lines, or crates that were already there | Fewer crates |

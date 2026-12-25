@@ -99,6 +99,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d62b7694a562cdf5a74227903507c56ab2cc8bdd1f781ed5cb4cf9c9f810bfc"
 
 [[package]]
+name = "assert_matches"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
+
+[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -174,7 +180,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "strum",
+ "strum 0.27.2",
  "syn 2.0.119",
  "thiserror",
 ]
@@ -273,6 +279,26 @@ name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
+
+[[package]]
+name = "atomig"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0f41f4bb89f5c6450325e283fb78c4a3d042181b54f3855ee2f872919f9863"
+dependencies = [
+ "atomig-macro",
+]
+
+[[package]]
+name = "atomig-macro"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49c98dba06b920588de7d63f6acc23f1e6a9fade5fd6198e564506334fb5a4f5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "autocfg"
@@ -1213,7 +1239,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git?rev=50abc71844029ce0c2574397a93e2bb66d66304f#50abc71844029ce0c2574397a93e2bb66d66304f"
+source = "git+https://github.com/noaione/gambaran-python.git?rev=bc079bf59ec53391db103c08993121e2ab2a0f61#bc079bf59ec53391db103c08993121e2ab2a0f61"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -1224,7 +1250,7 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git?rev=50abc71844029ce0c2574397a93e2bb66d66304f#50abc71844029ce0c2574397a93e2bb66d66304f"
+source = "git+https://github.com/noaione/gambaran-python.git?rev=bc079bf59ec53391db103c08993121e2ab2a0f61#bc079bf59ec53391db103c08993121e2ab2a0f61"
 dependencies = [
  "thiserror",
  "yuv",
@@ -1233,11 +1259,13 @@ dependencies = [
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git?rev=50abc71844029ce0c2574397a93e2bb66d66304f#50abc71844029ce0c2574397a93e2bb66d66304f"
+source = "git+https://github.com/noaione/gambaran-python.git?rev=bc079bf59ec53391db103c08993121e2ab2a0f61#bc079bf59ec53391db103c08993121e2ab2a0f61"
 dependencies = [
  "fdeflate",
  "gambaran-dasar",
  "jxl",
+ "rav1d",
+ "tealdust",
  "weezl",
  "wpd",
  "zune-core",
@@ -1248,7 +1276,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git?rev=50abc71844029ce0c2574397a93e2bb66d66304f#50abc71844029ce0c2574397a93e2bb66d66304f"
+source = "git+https://github.com/noaione/gambaran-python.git?rev=bc079bf59ec53391db103c08993121e2ab2a0f61#bc079bf59ec53391db103c08993121e2ab2a0f61"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -2144,6 +2172,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "nasm-rs"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "706bf8a5e8c8ddb99128c3291d31bd21f4bcde17f0f4c20ec678d85c74faa149"
+dependencies = [
+ "jobserver",
+ "log",
+]
+
+[[package]]
 name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2379,6 +2417,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "paste"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
 name = "pem"
 version = "4.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2570,7 +2614,7 @@ version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
- "zerocopy",
+ "zerocopy 0.8.66",
 ]
 
 [[package]]
@@ -2782,6 +2826,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rav1d"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1932f060d5e7bd49dc9f8b272c1dc5e9ce0ffe141c28be900265d3989b36c9ed"
+dependencies = [
+ "assert_matches",
+ "atomig",
+ "bitflags",
+ "cc",
+ "cfg-if",
+ "libc",
+ "nasm-rs",
+ "parking_lot",
+ "paste",
+ "raw-cpuid",
+ "strum 0.26.3",
+ "to_method",
+ "zerocopy 0.7.35",
+]
+
+[[package]]
+name = "raw-cpuid"
+version = "11.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "498cd0dc59d73224351ee52a95fee0f1a617a2eae0e7d9d720cc622c73a54186"
+dependencies = [
+ "bitflags",
 ]
 
 [[package]]
@@ -3829,11 +3903,33 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "strum"
+version = "0.26.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fec0f0aef304996cf250b31b5a10dee7980c85da9d759361292b8bca5a18f06"
+dependencies = [
+ "strum_macros 0.26.4",
+]
+
+[[package]]
+name = "strum"
 version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af23d6f6c1a224baef9d3f61e287d2761385a5b88fdab4eb4c6f11aeb54c4bcf"
 dependencies = [
- "strum_macros",
+ "strum_macros 0.27.2",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c6bee85a5a24955dc440386795aa378cd9cf82acd5f764469152d2270e581be"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "rustversion",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3922,6 +4018,12 @@ dependencies = [
  "core-foundation-sys",
  "libc",
 ]
+
+[[package]]
+name = "tealdust"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83aa96706535c77e42e6417cc225bcf01e8287c210336e93e51db079e95873ab"
 
 [[package]]
 name = "tempfile"
@@ -4019,6 +4121,12 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "to_method"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7c4ceeeca15c8384bbc3e011dbd8fccb7f068a440b752b7d9b32ceb0ca0e2e8"
 
 [[package]]
 name = "tokio"
@@ -4789,7 +4897,7 @@ version = "0.2.0"
 source = "git+https://github.com/halidecx/wpd.git?rev=32db2ea1759d2ebf05b6c38bc0d99d84b5876c17#32db2ea1759d2ebf05b6c38bc0d99d84b5876c17"
 dependencies = [
  "fearless_simd",
- "zerocopy",
+ "zerocopy 0.8.66",
 ]
 
 [[package]]
@@ -4844,11 +4952,32 @@ dependencies = [
 
 [[package]]
 name = "zerocopy"
+version = "0.7.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b9b4fd18abc82b8136838da5d50bae7bdea537c574d8dc1a34ed098d6c166f0"
+dependencies = [
+ "byteorder",
+ "zerocopy-derive 0.7.35",
+]
+
+[[package]]
+name = "zerocopy"
 version = "0.8.66"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
 dependencies = [
- "zerocopy-derive",
+ "zerocopy-derive 0.8.66",
+]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.7.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa4f8080344d4671fb4e831a13ad1e68092748387dfc4f55e356242fae12ce3e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4944,29 +5073,29 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
-version = "0.5.5"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=1a8c3fa8acd460b48a95b028e9b4f0f519750e14#1a8c3fa8acd460b48a95b028e9b4f0f519750e14"
+version = "0.5.6"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
 
 [[package]]
 name = "zune-inflate"
-version = "0.2.55"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=1a8c3fa8acd460b48a95b028e9b4f0f519750e14#1a8c3fa8acd460b48a95b028e9b4f0f519750e14"
+version = "0.2.56"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
 dependencies = [
  "simd-adler32",
 ]
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.17"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=1a8c3fa8acd460b48a95b028e9b4f0f519750e14#1a8c3fa8acd460b48a95b028e9b4f0f519750e14"
+version = "0.5.19"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
 dependencies = [
  "zune-core",
 ]
 
 [[package]]
 name = "zune-png"
-version = "0.5.3"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=1a8c3fa8acd460b48a95b028e9b4f0f519750e14#1a8c3fa8acd460b48a95b028e9b4f0f519750e14"
+version = "0.5.4"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
 dependencies = [
  "bytemuck",
  "zune-core",

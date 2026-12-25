@@ -28,7 +28,8 @@ What the bot and the UI will notice. The current schema is served at `/_/schema.
 - Updating or removing an integration that does not exist is an error.
 - Accepting an invite for a project that already is in a collaboration is an error.
 - The limit of enabled feeds for each server now works, and `previewRssFeed` needs access to the server.
-- Uploads can be JPEG XL (`jxl`) too. Discord and some browsers do not show it, so the UI and bot need a fallback.
+- Uploads can be AVIF (`avif`) and JPEG XL (`jxl`) too. Images are served as they were uploaded, and not everything can
+  show JPEG XL or the new AV2 kind of AVIF, so the UI and bot need a fallback.
 - Metadata from TMDb or VNDB is an error when that service has no API key. It used to crash the request.
 
 ## Events
