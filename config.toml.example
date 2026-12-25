@@ -12,6 +12,10 @@ trusted_proxy = false
 ui_url = "https://your.naotimes.ui.instance"
 # Master key for the server
 master_key = "masterkey"
+# Encrypts the secrets in the database, like the Discord tokens. Make one with: openssl rand -base64 32
+# Keep a copy, but not next to the backups of the database. With another key, people have to log in with Discord again
+# before they can choose from their Discord servers.
+encryption_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 log-directory = ""
 
 # JWT/session configuration

@@ -2,6 +2,7 @@
 
 pub mod collabs;
 mod convert;
+pub mod encryption;
 pub mod errors;
 pub mod models;
 pub mod page;
@@ -23,11 +24,15 @@ pub type DatabaseShared = sqlx::PgPool;
 /// The database migrations, `#[sqlx::test]` needs them too
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
-/// Connect to PostgreSQL and bring the schema up to date
+/// Connect to PostgreSQL and bring the schema up to date, and encrypt what is not encrypted yet
 ///
 /// # Arguments
 /// - `url` - The connection URL, formatted as `postgres://<user>:<password>@<host>:<port>/<database>`
-pub async fn create_connection(url: &str) -> sqlx::Result<DatabaseShared> {
+/// - `cipher` - For the secrets in the database
+pub async fn create_connection(
+    url: &str,
+    cipher: &encryption::Cipher,
+) -> sqlx::Result<DatabaseShared> {
     let options: sqlx::postgres::PgConnectOptions = url.parse()?;
     let options = options.application_name(concat!("showtimes-rs/", env!("CARGO_PKG_VERSION")));
 
@@ -35,6 +40,7 @@ pub async fn create_connection(url: &str) -> sqlx::Result<DatabaseShared> {
         .connect_with(options)
         .await?;
     MIGRATOR.run(&pool).await?;
+    encryption::encrypt_old(&pool, cipher).await?;
 
     Ok(pool)
 }

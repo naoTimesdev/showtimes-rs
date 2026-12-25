@@ -10,6 +10,7 @@ rust-version.workspace = true
 description = "Models library for GraphQL definitions of Showtimes API"
 
 [dependencies]
+tracing.workspace = true
 jiff.workspace = true
 url.workspace = true
 

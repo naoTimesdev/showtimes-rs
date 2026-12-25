@@ -5,6 +5,7 @@ use std::sync::Arc;
 use async_graphql::{Enum, Object, SimpleObject, dataloader::DataLoader};
 use errors::GQLError;
 use showtimes_db::{
+    encryption::{Cipher, Secret},
     m::{APIKeyCapability, ServerUser, User, UserKind, UserPrivilege},
     projects::ProjectFilter,
 };
@@ -78,12 +79,20 @@ pub async fn owned_guilds(
             GQLErrorCode::UserDiscordLoginNeeded,
         )
     };
-    let token = user.discord_meta.as_ref();
-    let token = token.and_then(|meta| meta.access_token.as_deref());
-    let token = token.ok_or_else(login_needed)?;
+    let discord = user.discord_meta.as_ref();
+    let (id, token) = discord
+        .and_then(|meta| Some((&meta.id, meta.access_token.as_ref()?)))
+        .ok_or_else(login_needed)?;
+    let token = ctx
+        .data_unchecked::<Cipher>()
+        .decrypt(Secret::DiscordAccessToken(id), token)
+        .map_err(|err| {
+            tracing::warn!("The Discord token of {}: {err}", user.id);
+            login_needed()
+        })?;
 
     let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
-    match discord.get_guilds(token).await {
+    match discord.get_guilds(&token).await {
         Ok(mut guilds) => {
             guilds.retain(|guild| guild.owner);
             Ok(guilds)

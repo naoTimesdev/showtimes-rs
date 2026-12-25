@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use redis::AsyncCommands;
 use redis::RedisResult;
 use serde::{Serialize, de::DeserializeOwned};
@@ -16,9 +17,19 @@ use super::{
 ///
 /// Can be used between threads safely.
 pub type SharedSessionManager = Arc<SessionManager>;
-const SESSION_MANAGER: &str = "showtimes:session";
-const SESSION_REFRESH_MANAGER: &str = "showtimes:session:refresh";
+// Tokens are only stored as a hash, so nobody can log in with what is in Valkey
+const SESSION_MANAGER: &str = "showtimes:session:hashed";
+const SESSION_REFRESH_MANAGER: &str = "showtimes:session:refresh:hashed";
+/// From before that, with the tokens themselves
+const OLD_SESSIONS: [&str; 2] = ["showtimes:session", "showtimes:session:refresh"];
 const SESSION_ENDED: &str = "showtimes:session:ended";
+
+/// The form that a token is stored in. The tokens are random or signed, so they cannot be guessed
+/// from this.
+fn hash_token(token: &str) -> String {
+    let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes());
+    format!("sha256:{}", BASE64_STANDARD.encode(hash))
+}
 
 /// What a single-use token is for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +135,8 @@ impl SessionManager {
         signer: &Arc<crate::signer::Signer>,
     ) -> RedisResult<Self> {
         // Connects right away, and again by itself whenever the connection is lost
-        let connection = client.get_connection_manager().await?;
+        let mut connection = client.get_connection_manager().await?;
+        let () = connection.del(&OLD_SESSIONS).await?;
 
         Ok(Self {
             connection,
@@ -172,7 +184,8 @@ impl SessionManager {
         aws_lc_rs::rand::fill(&mut secret)
             .map_err(|_| std::io::Error::other("no random numbers"))?;
         let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
-        let value = serde_json::to_string(&(&secret, data)).map_err(std::io::Error::other)?;
+        let value =
+            serde_json::to_string(&(hash_token(&secret), data)).map_err(std::io::Error::other)?;
 
         let () = self
             .connection
@@ -206,7 +219,7 @@ impl SessionManager {
         };
         let is_same = aws_lc_rs::constant_time::verify_slices_are_equal(
             expected.as_bytes(),
-            secret.as_bytes(),
+            hash_token(secret).as_bytes(),
         );
         if is_same.is_err() {
             return Ok(None);
@@ -242,7 +255,7 @@ impl SessionManager {
     pub async fn remove_session(&self, token: impl Into<String>) -> RedisResult<()> {
         self.connection
             .clone()
-            .hdel(SESSION_MANAGER, token.into())
+            .hdel(SESSION_MANAGER, hash_token(&token.into()))
             .await
     }
 
@@ -250,7 +263,7 @@ impl SessionManager {
     pub async fn remove_refresh_session(&self, token: impl Into<String>) -> RedisResult<()> {
         self.connection
             .clone()
-            .hdel(SESSION_REFRESH_MANAGER, token.into())
+            .hdel(SESSION_REFRESH_MANAGER, hash_token(&token.into()))
             .await
     }
 
@@ -275,7 +288,7 @@ impl SessionManager {
                 let session_exp: Option<i64> = self
                     .connection
                     .clone()
-                    .hget(SESSION_MANAGER, &token)
+                    .hget(SESSION_MANAGER, hash_token(&token))
                     .await
                     .map_err(|e| {
                         tracing::error!("Failed to get session: {:?}", e);
@@ -344,32 +357,30 @@ impl SessionManager {
 
         self.connection
             .clone()
-            .hset(SESSION_MANAGER, token, session_exp.to_string())
+            .hset(SESSION_MANAGER, hash_token(&token), session_exp.to_string())
             .await
     }
 
     /// Get a refresh token information
-    ///
-    /// Returns the refresh token information and the current token saved.
     pub async fn get_refresh_session(
         &self,
         token: impl Into<String>,
-    ) -> Result<(ShowtimesRefreshSession, String), SessionError> {
+    ) -> Result<ShowtimesRefreshSession, SessionError> {
         let token: String = token.into();
 
-        let token_session: Option<String> = self
+        let is_saved: bool = self
             .connection
             .clone()
-            .hget(SESSION_REFRESH_MANAGER, &token)
+            .hexists(SESSION_REFRESH_MANAGER, hash_token(&token))
             .await
             .map_err(|e| {
                 tracing::error!("Failed to get refresh session: {:?}", e);
                 SessionError::RedisError(e)
             })?;
 
-        match token_session {
-            None => Err(SessionError::SessionNotFound),
-            Some(token_session) => {
+        match is_saved {
+            false => Err(SessionError::SessionNotFound),
+            true => {
                 let refresh_res = verify_refresh_session(&token, &self.signer).map_err(|e| {
                     tracing::error!("Failed to verify refresh session: {:?}", e);
                     match e.kind() {
@@ -387,10 +398,7 @@ impl SessionManager {
                     {
                         Err(SessionError::ExpiredSession)
                     }
-                    Ok(refresh_res) => Ok((
-                        ShowtimesRefreshSession::new(&token, refresh_res),
-                        token_session,
-                    )),
+                    Ok(refresh_res) => Ok(ShowtimesRefreshSession::new(&token, refresh_res)),
                     Err(SessionError::ExpiredSession) => {
                         // Delete the session
                         self.remove_refresh_session(&token).await.map_err(|e| {
@@ -411,24 +419,22 @@ impl SessionManager {
         refresh_token: impl Into<String>,
         session_token: impl Into<String>,
     ) -> RedisResult<()> {
-        let refresh_token: String = refresh_token.into();
-        let session_token: String = session_token.into();
+        let refresh_token = hash_token(&refresh_token.into());
+        let session_token = hash_token(&session_token.into());
+        let mut connection = self.connection.clone();
 
-        let token_session: Option<String> = self
-            .connection
-            .clone()
+        let old_session: Option<String> = connection
             .hget(SESSION_REFRESH_MANAGER, &refresh_token)
             .await?;
 
         // Logging in twice within a second gives the same tokens, that one has to stay
-        if let Some(token_session) = token_session
-            && token_session != session_token
+        if let Some(old_session) = old_session
+            && old_session != session_token
         {
-            self.remove_session(&token_session).await?;
+            let () = connection.hdel(SESSION_MANAGER, old_session).await?;
         }
 
-        self.connection
-            .clone()
+        connection
             .hset(SESSION_REFRESH_MANAGER, refresh_token, session_token)
             .await
     }

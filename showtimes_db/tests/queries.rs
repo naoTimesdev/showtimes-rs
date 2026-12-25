@@ -3,6 +3,7 @@
 use jiff::ToSpan;
 use showtimes_db::{
     DatabaseShared, MIGRATOR, collabs,
+    encryption::{Cipher, Secret, encrypt_old},
     m::*,
     page::{Page, SortBy},
     premiums, projects, rss, servers, users,
@@ -102,13 +103,71 @@ fn every_enum_value_survives_storage() {
     );
 }
 
+fn cipher() -> Cipher {
+    Cipher::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn plain_tokens_get_encrypted_once(db: DatabaseShared) {
+    let mut conn = db.acquire().await.unwrap();
+    MIGRATOR.run_to(1, &mut *conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, username, discord_id, discord_username, discord_access_token,
+            discord_refresh_token, created, updated)
+        VALUES (uuidv7(), 'a', '1', 'a', 'plain access', 'plain refresh', now(), now()),
+            (uuidv7(), 'b', '2', 'b', NULL, NULL, now(), now()),
+            (uuidv7(), 'c', NULL, NULL, NULL, NULL, now(), now())",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    MIGRATOR.run(&mut *conn).await.unwrap();
+
+    let write_plain = "UPDATE users SET discord_access_token = 'plain' WHERE discord_id = '2'";
+    // Refused from the first moment on, also before the old ones are encrypted
+    assert!(sqlx::query(write_plain).execute(&db).await.is_err());
+    encrypt_old(&db, &cipher()).await.unwrap();
+    assert!(sqlx::query(write_plain).execute(&db).await.is_err());
+
+    let ids = ["1".to_string(), "2".to_string()];
+    let load = async || {
+        let mut found = users::find_by_discord_ids(&db, &ids).await.unwrap();
+        found.sort_by(|a, b| a.username.cmp(&b.username));
+        let tokens = found.into_iter().map(|user| user.discord_meta.unwrap());
+        tokens
+            .map(|meta| (meta.access_token, meta.refresh_token))
+            .collect::<Vec<_>>()
+    };
+    let tokens = load().await;
+    let (Some(access), Some(refresh)) = &tokens[0] else {
+        panic!("the tokens are gone");
+    };
+    let read = |secret, token| cipher().decrypt(secret, token).unwrap();
+    assert_eq!(
+        read(Secret::DiscordAccessToken("1"), access),
+        "plain access"
+    );
+    assert_eq!(
+        read(Secret::DiscordRefreshToken("1"), refresh),
+        "plain refresh"
+    );
+    assert_eq!(tokens[1], (None, None));
+
+    // It would be encrypted twice otherwise
+    encrypt_old(&db, &cipher()).await.unwrap();
+    assert_eq!(load().await, tokens);
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn users_round_trip_and_api_keys(db: DatabaseShared) {
     let mut alice = user(&db, "alice").await;
     let bob = user(&db, "bob").await;
     let key = showtimes_shared::APIKey::new();
     alice.api_key = vec![APIKey::new(key, vec![APIKeyCapability::ManageRSS])];
-    alice.discord_meta.as_mut().unwrap().access_token = Some("token".to_string());
+    let cipher = cipher();
+    let secret = Secret::DiscordAccessToken("discord-alice");
+    let token = cipher.encrypt(secret, "token").unwrap();
+    alice.discord_meta.as_mut().unwrap().access_token = Some(token.clone());
     let mut conn = db.acquire().await.unwrap();
     users::save(&mut conn, &mut alice).await.unwrap();
 
@@ -121,7 +180,8 @@ async fn users_round_trip_and_api_keys(db: DatabaseShared) {
         [APIKeyCapability::ManageRSS]
     );
     let discord = found[0].discord_meta.as_ref().unwrap();
-    assert_eq!(discord.access_token.as_deref(), Some("token"));
+    assert_eq!(discord.access_token, Some(token.clone()));
+    assert_eq!(cipher.decrypt(secret, &token).unwrap(), "token");
 
     let stored: String = sqlx::query_scalar("SELECT key_hash FROM user_api_keys")
         .fetch_one(&db)

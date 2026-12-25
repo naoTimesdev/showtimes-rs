@@ -18,7 +18,33 @@ The schema is in `showtimes_db/migrations/`, with comments. The server applies m
 - **The database needs a `libc` UTF-8 locale**, such as `en_US.UTF-8`. With `C`, `C.UTF-8` or an ICU locale the search
   index leaves out Japanese, Korean, Chinese and Cyrillic, and those searches read every project. To check:
   `SELECT show_trgm('薬屋')` must not be empty.
-- **API keys** are stored as a hash only.
+- **Secrets** are never stored as plain text, see below.
+
+## Secrets
+
+| What | Where | Stored as |
+|---|---|---|
+| Discord access and refresh tokens | `users` | Encrypted, AES-256-GCM |
+| Passwords | `users.password_hash` | Argon2id hash |
+| API keys | `user_api_keys.key_hash` | HMAC-SHA-384 hash |
+| Passkeys | `user_passkeys` | As they are: public keys are not secret |
+| Session and refresh tokens | Valkey, `showtimes:session:hashed`, `…:refresh:hashed` | SHA-256 hash |
+| Tokens that work once: emails, merging, passkeys | Valkey, `showtimes:token:*` | SHA-256 hash |
+
+- If the server has to read a secret again, encrypt it. If it only has to compare it, store a hash.
+- **Encrypted columns have the type `encrypted_text`**, and Rust reads them as `Encrypted`. A value is `enc:v1:` and then
+  base64. PostgreSQL refuses anything else, so forgetting to encrypt is an error and not a leak.
+- To list all encrypted columns:
+  `SELECT table_name, column_name FROM information_schema.columns WHERE domain_name = 'encrypted_text'`
+- Each value only works for the user and column it was made for. To encrypt something new, add it to `Secret` in
+  `showtimes_db/src/encryption.rs`.
+- The key is `encryption_key` in the config. Whoever has both the key and the database can read everything, so do not
+  keep them in the same backup.
+- **A lost or changed key** breaks nothing for good: people log in with Discord again before they can choose from their
+  Discord servers. There is no way to change the key and keep the tokens.
+- Tokens from before migration 2 are encrypted when the server starts. Old copies of them can stay in backups, and in the
+  files of PostgreSQL until it has cleaned up. `SELECT convalidated FROM pg_constraint WHERE conname =
+  'encrypted_text_check'` is true once everything is encrypted.
 
 ## Code
 

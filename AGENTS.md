@@ -68,6 +68,8 @@ Run clippy, fmt and the tests before every commit that touches code.
 - One transaction per mutation, covering the data and its events. Publish to the brokers only after the commit.
 - Always bind SQL values, never format them into the query.
 - Every query module has `#[sqlx::test]` tests. Permission and login rules are tested for the refused cases too.
+- Never store a secret as plain text: use the column type `encrypted_text`, or a hash if it is only compared. See
+  [docs/02](docs/02-database.md#secrets).
 - Never put tokens, API keys, passwords or OAuth codes in logs, errors or events.
 - Reuse what is there before adding a helper or a dependency. Match the surrounding style.
 

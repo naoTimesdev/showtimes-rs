@@ -14,6 +14,8 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | OAuth codes, login state and API keys are written to logs and GraphQL errors | `mutations/src/users.rs`, `common/src/guard.rs`, `routes/graphql.rs` | Fixed, phase 1 |
 | Discord access and refresh tokens are included in user events | `showtimes_events/src/models/users.rs` | Fixed, phase 1 |
 | Logging out leaves the refresh token working for 90 days | `mutations/src/lib.rs` | Fixed, phase 5 |
+| Discord tokens are plain text in the database | `showtimes_db` | Fixed, phase 5: encrypted |
+| Valkey has the tokens of every session, so whoever reads it can log in as anyone | `showtimes_session` | Fixed, phase 5: only hashes |
 | The UI keeps its login where any script on the page can read it | `../naoTimesUIV3` | Fixed, phase 5: cookies that scripts cannot read |
 | The UI exposes the Meilisearch private key to browsers | `../naoTimesUIV3/nuxt.config.ts` | Fixed, phase 5: Meilisearch is gone |
 | An invalid `redirect_url` makes the Discord authorize route panic | `showtimes/src/routes/oauth2.rs` | Fixed, phase 1 |

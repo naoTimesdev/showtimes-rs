@@ -53,7 +53,7 @@ A full copy of the new stack that shares nothing with production.
 
 | Part | Needs its own |
 |---|---|
-| Server | PostgreSQL, Valkey, storage, master key, JWT secret |
+| Server | PostgreSQL, Valkey, storage, master key, JWT secret, encryption key |
 | Bot | Discord application and token, Redis database, `slash_test_guild`. Invited to test guilds only |
 | UI | URL, with its callback registered on the staging Discord application. Its `API_KEY` is the master key of the staging server. The API needs an address on the same domain, and `ui_url` has to be exactly the address of the UI |
 

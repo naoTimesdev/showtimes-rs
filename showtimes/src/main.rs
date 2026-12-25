@@ -139,7 +139,9 @@ async fn main() -> color_eyre::Result<()> {
     let rss_manager = showtimes_rss::manager::RSSManager::new(&redis_conn).await?;
 
     tracing::info!("🔌📅 Loading database...");
-    let db = showtimes_db::create_connection(&config.database.postgres).await?;
+    let cipher = showtimes_db::encryption::Cipher::new(&config.encryption_key)
+        .map_err(|err| eyre!("encryption_key is wrong: {err}"))?;
+    let db = showtimes_db::create_connection(&config.database.postgres, &cipher).await?;
 
     // Initialize the filesystem
     tracing::info!("🔌📁 Loading filesystem...");
@@ -218,6 +220,7 @@ async fn main() -> color_eyre::Result<()> {
     let ui_origin = HeaderValue::from_str(passkeys.origin())?;
     let mut schema = routes::graphql::create_schema(&db)
         .data(passkeys)
+        .data(cipher)
         .data(storage.clone())
         .data(config.clone())
         .data(session.clone())

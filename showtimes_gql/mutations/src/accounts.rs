@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_graphql::{Context, InputObject, Json};
 use showtimes_db::{
+    encryption::{Cipher, Secret},
     m::{DiscordUser, Passkey, User},
     passkeys,
     sqlx::{Postgres, Transaction},
@@ -475,6 +476,21 @@ async fn load_discord(
         .await
         .map_err(|err| GQLError::new(err.to_string(), GQLErrorCode::SessionUserInfoError))?;
 
+    let cipher = ctx.data_unchecked::<Cipher>();
+    let encrypt = |secret, token: &str| {
+        cipher
+            .encrypt(secret, token)
+            .map_err(|err| GQLError::new(err, GQLErrorCode::SessionExchangeError))
+    };
+    let access_token = encrypt(
+        Secret::DiscordAccessToken(&profile.id),
+        &exchanged.access_token,
+    )?;
+    let refresh_token = exchanged
+        .refresh_token
+        .map(|token| encrypt(Secret::DiscordRefreshToken(&profile.id), &token))
+        .transpose()?;
+
     let expires_in = jiff::SignedDuration::from_secs(exchanged.expires_in as i64);
     let expires_at = jiff::Timestamp::now()
         .checked_add(expires_in)
@@ -483,8 +499,8 @@ async fn load_discord(
         id: profile.id.clone(),
         username: profile.username.clone(),
         avatar: profile.avatar.clone(),
-        access_token: Some(exchanged.access_token),
-        refresh_token: exchanged.refresh_token,
+        access_token: Some(access_token),
+        refresh_token,
         expires_at: Some(expires_at.as_second()),
     };
     Ok((profile, discord_user))

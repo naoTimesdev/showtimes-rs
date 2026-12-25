@@ -3,6 +3,7 @@ use showtimes_derive::EnumName;
 use showtimes_shared::ulid_serializer;
 
 use super::ImageMetadata;
+use crate::encryption::Encrypted;
 
 /// Enum to hold user kinds
 #[derive(
@@ -208,10 +209,10 @@ pub struct DiscordUser {
     ///
     /// Tokens are never serialized, so they cannot end up in events or answers.
     #[serde(skip)]
-    pub access_token: Option<String>,
+    pub access_token: Option<Encrypted>,
     /// The user refresh token
     #[serde(skip)]
-    pub refresh_token: Option<String>,
+    pub refresh_token: Option<Encrypted>,
     /// When the access token expires, as an UNIX timestamp
     #[serde(skip)]
     pub expires_at: Option<i64>,

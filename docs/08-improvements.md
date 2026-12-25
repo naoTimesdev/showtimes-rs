@@ -12,7 +12,7 @@
 - **Webhooks**: `showtimes_webhooks` and the webhook model exist, but nothing sends them.
 - **Several server instances**: live events stay inside one process. PostgreSQL `LISTEN/NOTIFY` or Valkey streams would
   allow more than one.
-- **Encrypt stored Discord tokens**, or stop storing them if nothing beyond login needs them.
+- **Change the encryption key without losing the Discord tokens**, with the old key next to the new one for a while.
 - **Accounts with only a passkey**: registering needs a password or Discord for now.
 - **Emails in Indonesian**: the two emails for accounts are only in English.
 - **Log changes of the email and password**: they are not in the event log, since events are shared with others.

@@ -3334,6 +3334,8 @@ dependencies = [
 name = "showtimes-db"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
  "jiff",
  "jiff-sqlx",
  "jsonwebtoken",
@@ -3447,6 +3449,7 @@ dependencies = [
  "showtimes-session",
  "showtimes-shared",
  "tokio",
+ "tracing",
  "url",
 ]
 

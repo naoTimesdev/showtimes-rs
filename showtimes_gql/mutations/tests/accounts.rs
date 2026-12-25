@@ -12,8 +12,9 @@ use aws_lc_rs::{
 };
 use axum::{Form, Json, Router, http::HeaderMap, routing};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
+use redis::AsyncCommands;
 use serde_json::{Value, json};
-use showtimes_db::{DatabaseShared, MIGRATOR, m::*, projects, servers, users};
+use showtimes_db::{DatabaseShared, MIGRATOR, encryption::Cipher, m::*, projects, servers, users};
 use showtimes_gql_common::{ClientIp, cookies::LoginCookies, data_loader::*};
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
@@ -120,12 +121,16 @@ async fn fake_mail_server(tokens: mpsc::UnboundedSender<String>) -> String {
     address
 }
 
+fn valkey() -> redis::Client {
+    let url = std::env::var("VALKEY_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
+    redis::Client::open(url).unwrap()
+}
+
 impl Api {
     async fn new(db: DatabaseShared) -> Self {
         let config: Config = toml::from_str(include_str!("../../../config.toml.example")).unwrap();
-        let valkey =
-            std::env::var("VALKEY_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
-        let client = Arc::new(redis::Client::open(valkey).unwrap());
+        let cipher = Cipher::new(&config.encryption_key).unwrap();
+        let client = Arc::new(valkey());
         let signer = Arc::new(Signer::from_secret(Algorithm::HS256, b"test").unwrap());
         let sessions = SessionManager::new(&client, &signer)
             .await
@@ -146,6 +151,7 @@ impl Api {
             .data(Arc::new(discord))
             .data(mailer)
             .data(Passkeys::new(SITE).unwrap())
+            .data(cipher)
             .data(start(UserDataLoader::new(&db)))
             .data(start(ServerDataLoader::new(&db)))
             .data(start(ProjectDataLoader::new(&db)))
@@ -581,6 +587,18 @@ async fn the_ui_only_has_cookies(db: DatabaseShared) {
     let (session, refresh) = api.login_ui("alice").await;
     assert!(api.session(&session).await.is_some());
     assert!(api.sessions.get_refresh_session(&refresh).await.is_ok());
+
+    // Whoever reads Valkey must not be able to log in with what is there
+    let mut valkey = valkey().get_multiplexed_async_connection().await.unwrap();
+    for key in [
+        "showtimes:session:hashed",
+        "showtimes:session:refresh:hashed",
+    ] {
+        let saved: HashMap<String, String> = valkey.hgetall(key).await.unwrap();
+        assert!(!saved.is_empty());
+        let saved = format!("{saved:?}");
+        assert!(!saved.contains(&session) && !saved.contains(&refresh));
+    }
 
     let header = format!("__Host-naotimes-session={session}; __Host-naotimes-refresh={refresh}");
     let cookies = || LoginCookies::new([header.as_str()], true);
@@ -1030,6 +1048,18 @@ async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
         server["id"]
     );
     assert_eq!(api.run(Some(&on_discord), &update).await, Err(1028));
+
+    // The token is not readable in the database, and with another key signing in again helps
+    let tokens = "SELECT count(*) FROM users WHERE discord_access_token LIKE 'enc:v1:%'";
+    let count: i64 = sqlx::query_scalar(tokens).fetch_one(&api.db).await.unwrap();
+    assert_eq!(count, 1);
+    sqlx::query("UPDATE users SET discord_access_token = 'enc:v1:AAAA' WHERE discord_id = '100'")
+        .execute(&api.db)
+        .await
+        .unwrap();
+    assert_eq!(api.run(Some(&on_discord), list).await, Err(1027));
+    let (_, on_discord) = api.login_discord("100").await.unwrap();
+    assert_eq!(api.run(Some(&on_discord), list).await, guilds(true));
 
     // Without Discord there is nobody to ask
     let (_, with_email) = api.register("someone").await;

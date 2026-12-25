@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 const DEFAULT_SECRET: &str = "super-duper-secret-jwt-key";
 const DEFAULT_MASTER_KEY: &str = "masterkey";
+const DEFAULT_ENCRYPTION_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const EXPIRY_DEFAULT: u64 = 7 * 24 * 60 * 60;
 
 /// JWT mode
@@ -230,6 +231,8 @@ pub struct Config {
     pub trusted_proxy: bool,
     /// The master key for the server
     pub master_key: String,
+    /// The key for the secrets in the database, 32 bytes in base64
+    pub encryption_key: String,
     /// The log directory for the server
     #[serde(rename = "log-directory", default)]
     pub log_directory: Option<String>,
@@ -320,6 +323,13 @@ impl Config {
         }
         if self.master_key == DEFAULT_MASTER_KEY {
             bail_verify!(NoDefault, "Master key")
+        }
+
+        if self.encryption_key.is_empty() {
+            bail_verify!(Required, "Encryption key (encryption_key)")
+        }
+        if self.encryption_key == DEFAULT_ENCRYPTION_KEY {
+            bail_verify!(NoDefault, "Encryption key (encryption_key)")
         }
 
         // Verify JWT

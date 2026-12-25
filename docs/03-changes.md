@@ -51,7 +51,10 @@ What changed, was replaced or was removed. Newest phase last.
 - Accounts with an email and password, and connecting, merging and disconnecting Discord. See
   [09](09-accounts-and-login.md).
 - Passkeys, as another way to log in.
-- New settings: `ui_url` for logins, passkeys and the links in emails, and the optional `trusted_proxy` and `[email]`.
+- Discord tokens are encrypted in PostgreSQL, and Valkey only has hashes of session tokens. See
+  [02](02-database.md#secrets).
+- New settings: `encryption_key` for that, `ui_url` for logins, passkeys and the links in emails, and the optional
+  `trusted_proxy` and `[email]`.
 - Two new crates: `argon2` for passwords and `lettre` for emails. Passkeys are checked in
   `showtimes_session/src/passkey.rs` with AWS-LC, which is there already: `webauthn-rs` brings 93 crates, mostly a second
   crypto stack to check the brand of a device.
