@@ -14,7 +14,7 @@ use axum::{Form, Json, Router, http::HeaderMap, routing};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
 use serde_json::{Value, json};
 use showtimes_db::{DatabaseShared, MIGRATOR, m::*, projects, servers, users};
-use showtimes_gql_common::{ClientIp, data_loader::*};
+use showtimes_gql_common::{ClientIp, cookies::LoginCookies, data_loader::*};
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
 use showtimes_session::{
@@ -227,10 +227,43 @@ impl Api {
     async fn login(&self, email: &str, password: &str) -> Result<Value, i64> {
         let query = format!(
             r#"mutation {{ loginWithPassword(email: "{email}", password: "{password}") {{
-                token refreshToken user {{ id email emailVerified hasPassword }}
+                token user {{ id email emailVerified hasPassword }}
             }} }}"#
         );
         self.run(None, &query).await
+    }
+
+    /// Run something like the UI does, returns the first field and the new value of each cookie
+    async fn run_ui(&self, cookies: LoginCookies, query: String) -> (Value, Vec<String>) {
+        let mut request = Request::new(query).data(ClientIp(self.name.clone()));
+        if let Some(token) = &cookies.session {
+            let session = self.session(token).await.expect("the session ended");
+            let id = Ulid::from_string(session.get_claims().get_metadata()).unwrap();
+            request = request.data(self.reload(id).await).data(session);
+        }
+        let response = self.schema.execute(request.data(cookies)).await;
+        assert!(response.is_ok(), "{:?}", response.errors);
+        let set = response.http_headers.get_all("set-cookie").iter();
+        let value = |cookie: &str| cookie.split(['=', ';']).nth(1).unwrap().to_string();
+        let set = set.map(|cookie| value(cookie.to_str().unwrap())).collect();
+        let data = response.data.into_json().unwrap();
+        (
+            data.as_object().unwrap().values().next().unwrap().clone(),
+            set,
+        )
+    }
+
+    /// Log in on the UI, returns the session and the refresh token from its cookies
+    async fn login_ui(&self, name: &str) -> (String, String) {
+        let query = format!(
+            r#"mutation {{ loginWithPassword(email: "{}", password: "{PASSWORD}") {{ token }} }}"#,
+            self.email(name)
+        );
+        let (result, set) = self.run_ui(LoginCookies::new([], true), query).await;
+        // A script on the page could read it here
+        assert_eq!(result["token"], Value::Null);
+        let [session, refresh] = set.try_into().unwrap();
+        (session, refresh)
     }
 
     async fn login_discord(&self, code: &str) -> Result<(Ulid, String), i64> {
@@ -474,7 +507,6 @@ async fn register_and_log_in(db: DatabaseShared) {
     let email = api.email("alice");
 
     let result = api.login(&email.to_uppercase(), PASSWORD).await.unwrap();
-    assert!(result["refreshToken"].is_string());
     let user = json!({
         "id": id.to_string(), "email": email, "emailVerified": false, "hasPassword": true
     });
@@ -543,11 +575,34 @@ async fn guessing_passwords_is_limited(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn the_ui_only_has_cookies(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    api.register("alice").await;
+    let (session, refresh) = api.login_ui("alice").await;
+    assert!(api.session(&session).await.is_some());
+    assert!(api.sessions.get_refresh_session(&refresh).await.is_ok());
+
+    let header = format!("__Host-naotimes-session={session}; __Host-naotimes-refresh={refresh}");
+    let cookies = || LoginCookies::new([header.as_str()], true);
+    let current = "{ current { token user { id } } }".to_string();
+    let (result, set) = api.run_ui(cookies(), current).await;
+    assert_eq!(result["token"], Value::Null);
+    assert!(result["user"]["id"].is_string());
+    assert!(set.is_empty());
+
+    // Neither of them works after logging out, even if someone kept a copy
+    let logout = "mutation { disconnect { success } }".to_string();
+    let (_, set) = api.run_ui(cookies(), logout).await;
+    assert_eq!(set, ["", ""]);
+    assert!(api.session(&session).await.is_none());
+    assert!(api.sessions.get_refresh_session(&refresh).await.is_err());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_new_password_ends_other_sessions(db: DatabaseShared) {
     let api = Api::new(db).await;
     let (id, old) = api.register("alice").await;
-    let refresh = api.login(&api.email("alice"), PASSWORD).await.unwrap();
-    let refresh = refresh["refreshToken"].as_str().unwrap().to_string();
+    let (_, refresh) = api.login_ui("alice").await;
     next_second().await;
 
     let set = |current: &str| {

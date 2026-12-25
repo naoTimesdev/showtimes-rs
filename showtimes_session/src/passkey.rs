@@ -85,6 +85,11 @@ impl Passkeys {
         })
     }
 
+    /// Where the UI is, in the form of the `Origin` header
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
     /// Start to create a passkey, `known` has the IDs of the passkeys that the user has already.
     ///
     /// Returns the options for the browser and the challenge in it.

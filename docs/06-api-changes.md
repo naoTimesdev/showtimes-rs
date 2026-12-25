@@ -9,8 +9,10 @@ What the bot and the UI will notice. The current schema is served at `/_/schema.
   refused. An unknown user is a user without any access.
 - A WebSocket connection is authenticated by `{"token": "…"}` in the payload of `connection_init`, or by the same headers
   as HTTP. The path is `/graphql/ws`. Guarded subscriptions work now.
-- A refreshed session (`X-Refresh-Token` in, `X-Refreshed-Token` out) can really be used now, also by a web page. Only a
-  request without errors refreshes it, so send `{ __typename }` once the old token has expired.
+- The UI is logged in with cookies, see [09](09-accounts-and-login.md). `UserSessionGQL.token` is `null` there. Anything
+  else that logs in still gets a `token` for the `Authorization` header.
+- `refreshToken`, `X-Refresh-Token` and `X-Refreshed-Token` are gone: the server renews the session of the UI by itself.
+- Web pages can only use the API from `ui_url`, which is required now.
 - Internal database errors are no longer part of the error message. Use `extensions.code`.
 - When a required field fails, `data` is `null` as a whole, also if other fields in the same request worked. This is what
   the GraphQL specification says. Check `errors` first.
@@ -22,7 +24,7 @@ The rules are in [09](09-accounts-and-login.md).
 | Mutation | What it does |
 |---|---|
 | `registerUser`, `loginWithPassword` | Return a session, like `auth` does |
-| `setPassword` | Sets or changes the password, and the email. Every other session ends, so use the returned one |
+| `setPassword` | Sets or changes the password, and the email. Every other session ends, and a new one starts |
 | `requestEmailVerification`, `verifyEmail` | Needs SMTP. The link in the email is `{ui_url}/verify-email?token=…` |
 | `requestPasswordReset`, `resetPassword` | Needs SMTP. The link in the email is `{ui_url}/reset-password?token=…` |
 | `discordConnectUrl` | The page of Discord to send a signed-in user to |

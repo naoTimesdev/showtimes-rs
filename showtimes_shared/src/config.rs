@@ -237,9 +237,8 @@ pub struct Config {
     pub database: Database,
     /// The Discord OAuth2 configuration
     pub discord: DiscordOAuth2,
-    /// The address of the UI, needed for passkeys and for the links in emails
-    #[serde(default)]
-    pub ui_url: Option<String>,
+    /// The address of the UI, for logins, passkeys and the links in emails
+    pub ui_url: String,
     /// Sending emails, optional
     #[serde(default)]
     pub email: Option<Email>,
@@ -378,6 +377,10 @@ impl Config {
                     bail_verify!(Required, "JWT private key")
                 }
             }
+        }
+
+        if self.ui_url.contains("your.naotimes.ui") {
+            bail_verify!(NoDefault, "UI address (ui_url)")
         }
 
         // --> Database will be verified when loading the connection

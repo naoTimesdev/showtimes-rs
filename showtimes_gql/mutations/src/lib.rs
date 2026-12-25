@@ -16,6 +16,7 @@ pub(crate) use common::*;
 use showtimes_db::m::APIKeyCapability;
 use showtimes_gql_common::{
     APIKeyCapabilityGQL, GQLErrorCode, GQLErrorExt, OkResponse, UserKindGQL,
+    cookies::LoginCookies,
     data_loader::UserDataLoader,
     errors::GQLError,
     guard::{APIKeyVerify, AuthUserAndAPIKeyGuard, AuthUserMinimumGuard},
@@ -311,6 +312,17 @@ impl MutationRoot {
                     .remove_session(jwt.get_token())
                     .await
                     .extend_error(GQLErrorCode::SessionDeleteError, |_| {})?;
+                if let Some(cookies) = ctx.data_opt::<LoginCookies>() {
+                    if let Some(refresh) = &cookies.refresh {
+                        sessions
+                            .remove_refresh_session(refresh)
+                            .await
+                            .extend_error(GQLErrorCode::SessionDeleteError, |_| {})?;
+                    }
+                    for cookie in cookies.clear() {
+                        ctx.append_http_header("set-cookie", cookie);
+                    }
+                }
 
                 Ok(OkResponse::ok("Successfully logged out"))
             }
@@ -735,7 +747,7 @@ impl MutationRoot {
         })?;
 
         // Whoever orchestrates this asks for a new one instead of refreshing it
-        accounts::start_session(ctx, &user, false).await
+        accounts::create_session(ctx, &user).await
     }
 
     /// Add premium time to a server, on top of what it has left.

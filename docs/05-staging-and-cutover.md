@@ -55,7 +55,7 @@ A full copy of the new stack that shares nothing with production.
 |---|---|
 | Server | PostgreSQL, Valkey, storage, master key, JWT secret |
 | Bot | Discord application and token, Redis database, `slash_test_guild`. Invited to test guilds only |
-| UI | URL, with its callback registered on the staging Discord application. Its `API_KEY` is the master key of the staging server |
+| UI | URL, with its callback registered on the staging Discord application. Its `API_KEY` is the master key of the staging server. The API needs an address on the same domain, and `ui_url` has to be exactly the address of the UI |
 
 1. Import the staging data, `naotimesdb_dev`, with the commands above. Do not fill PostgreSQL any other way: the
    import is part of what is being tested.

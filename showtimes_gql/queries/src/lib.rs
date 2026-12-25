@@ -11,6 +11,7 @@ use showtimes_db::{
 };
 use showtimes_gql_common::{
     GQLErrorCode, UserKindGQL,
+    cookies::LoginCookies,
     data_loader::{ServerAndOwnerId, ServerDataLoader},
     errors::GQLError,
     guard::{APIKeyVerify, AuthUserAndAPIKeyGuard, AuthUserMinimumGuard, visible_minimum_admin},
@@ -24,7 +25,7 @@ use showtimes_gql_models::{
     stats::StatsGQL,
     users::{UserGQL, UserSessionGQL},
 };
-use showtimes_session::{ShowtimesRefreshSession, ShowtimesUserSession};
+use showtimes_session::ShowtimesUserSession;
 
 /// The main Query Root type for the GraphQL schema. This is where all the queries are defined.
 pub struct QueryRoot;
@@ -38,11 +39,9 @@ impl QueryRoot {
         let user_session = ctx.data_unchecked::<ShowtimesUserSession>();
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        match ctx.data_opt::<ShowtimesRefreshSession>() {
-            Some(refresh_session) => Ok(UserSessionGQL::new(user, user_session.get_token())
-                .with_refresh_token(refresh_session.get_token())),
-            None => Ok(UserSessionGQL::new(user, user_session.get_token())),
-        }
+        let is_ui = ctx.data_opt::<LoginCookies>().is_some();
+        let token = (!is_ui).then(|| user_session.get_token());
+        Ok(UserSessionGQL::new(user, token))
     }
 
     /// The Discord servers that the authenticated user owns, these can be added here

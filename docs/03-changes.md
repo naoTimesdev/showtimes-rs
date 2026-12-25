@@ -51,7 +51,7 @@ What changed, was replaced or was removed. Newest phase last.
 - Accounts with an email and password, and connecting, merging and disconnecting Discord. See
   [09](09-accounts-and-login.md).
 - Passkeys, as another way to log in.
-- New settings, all optional: `trusted_proxy`, `ui_url` for passkeys and the links in emails, and `[email]`.
+- New settings: `ui_url` for logins, passkeys and the links in emails, and the optional `trusted_proxy` and `[email]`.
 - Two new crates: `argon2` for passwords and `lettre` for emails. Passkeys are checked in
   `showtimes_session/src/passkey.rs` with AWS-LC, which is there already: `webauthn-rs` brings 93 crates, mostly a second
   crypto stack to check the brand of a device.
@@ -98,6 +98,7 @@ In `../naoTimesUIV3`, on `refactor/postgresql`. What is still missing is in [07]
 
 - The dashboard opens on the projects, with the roles of the current episode and the release right there. A release can be
   undone from the notice that follows.
-- Sessions are refreshed when they expire, and a login of Discord only counts in the browser that started it.
+- The login is in cookies that no script can read, and the server renews it. A login of Discord only counts in the
+  browser that started it.
 - The server has the error codes `1027` and `1028` for linking a Discord server. The `reason` that was meant for this never
   arrived, because the name of the code replaced it.

@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use axum::{Router, response::IntoResponse, routing::get};
+use axum::{Router, http::HeaderValue, response::IntoResponse, routing::get};
 use color_eyre::eyre::{OptionExt, bail, eyre};
 use routes::graphql::{GRAPHQL_ROUTE, GRAPHQL_WS_ROUTE};
 use serde_json::json;
@@ -213,21 +213,18 @@ async fn main() -> color_eyre::Result<()> {
         &config.discord.client_secret,
     ));
 
+    let passkeys = showtimes_session::passkey::Passkeys::new(&config.ui_url)
+        .map_err(|err| eyre!("ui_url is wrong: {err}"))?;
+    let ui_origin = HeaderValue::from_str(passkeys.origin())?;
     let mut schema = routes::graphql::create_schema(&db)
+        .data(passkeys)
         .data(storage.clone())
         .data(config.clone())
         .data(session.clone())
         .data(discord.clone())
         .data(Arc::new(Mutex::new(anilist_provider)));
-    if let Some(ui_url) = &config.ui_url {
-        let passkeys = showtimes_session::passkey::Passkeys::new(ui_url)
-            .map_err(|err| eyre!("ui_url is wrong: {err}"))?;
-        schema = schema.data(passkeys);
-    }
     if let Some(email) = &config.email {
-        let ui_url = config.ui_url.as_ref();
-        let ui_url = ui_url.ok_or_eyre("Sending emails needs ui_url")?;
-        let mailer = showtimes_session::mail::Mailer::new(email, ui_url)
+        let mailer = showtimes_session::mail::Mailer::new(email, &config.ui_url)
             .map_err(|err| eyre!("The [email] configuration is wrong: {err}"))?;
         schema = schema.data(mailer);
     }
@@ -245,6 +242,7 @@ async fn main() -> color_eyre::Result<()> {
         config: config.clone(),
         schema: schema.finish(),
         session,
+        ui_origin: ui_origin.clone(),
         jwt: arc_jwt,
         discord,
         rss_manager: Arc::new(rss_manager),
@@ -279,7 +277,8 @@ async fn main() -> color_eyre::Result<()> {
         .layer(TraceLayer::new_for_http())
         .layer(
             CorsLayer::new()
-                .allow_origin(tower_http::cors::Any)
+                .allow_origin(ui_origin)
+                .allow_credentials(true)
                 .allow_methods(vec![
                     // GET/POST for GraphQL stuff
                     axum::http::Method::GET,
@@ -291,9 +290,7 @@ async fn main() -> color_eyre::Result<()> {
                     // CONNECT for other stuff
                     axum::http::Method::CONNECT,
                 ])
-                .allow_headers(tower_http::cors::Any)
-                // Browsers hide this one from the UI otherwise
-                .expose_headers([axum::http::HeaderName::from_static("x-refreshed-token")]),
+                .allow_headers([axum::http::header::CONTENT_TYPE]),
         )
         .with_state(Arc::clone(&shared_state));
 

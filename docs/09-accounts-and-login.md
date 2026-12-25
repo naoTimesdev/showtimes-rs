@@ -59,6 +59,18 @@ the old ID, and a `UserMerged` event records the mapping.
   `showtimes_session/src/passkey.rs` once enough devices have ML-DSA. People then have to add a new passkey.
 - A merge moves them to the account that stays.
 
+## Sessions of the UI
+
+- A login sets two cookies, for the session and for the token that renews it (90 days). They are `HttpOnly`, so a script
+  that gets into a page cannot steal them, and the UI never sees a token.
+- Browsers send cookies along with requests that other sites make. So they are `SameSite=Strict`, and the server only
+  reads them if the `Origin` is exactly `ui_url`. That also refuses other subdomains.
+- With HTTPS they are `Secure` and have the `__Host-` prefix, so no other subdomain can replace them.
+- The API has to be on the same domain as the UI, or on a subdomain of it. `localhost` and `127.0.0.1` are different.
+- Logging out ends the session and the token that renews it.
+- A script in a page can still act as the user while the page is open. Cookies only keep it from taking the login away.
+- WebSockets do not accept the cookies, because the UI has no subscriptions.
+
 ## Rules
 
 - The OAuth `state` is tied to the signed-in user, so nobody can attach their Discord to another person's account.

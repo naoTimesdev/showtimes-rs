@@ -10,18 +10,25 @@ use aws_lc_rs::{
 };
 use axum::{
     extract::{ConnectInfo, State, WebSocketUpgrade},
-    http::{HeaderMap, HeaderValue},
+    http::{
+        HeaderMap, HeaderValue,
+        header::{COOKIE, ORIGIN, SET_COOKIE},
+    },
     response::{Html, IntoResponse, Response},
 };
 use showtimes_db::{DatabaseShared, m::User, users};
 use showtimes_gql_common::{
     ALL_WEBSOCKET_PROTOCOLS, ClientIp, Data as GQLData, DbErrorExt, Error, GQLErrorCode,
-    GQLErrorExt, GQLResponse, Result as GQLResult, SchemaBuilder, data_loader, errors::GQLError,
+    GQLErrorExt, GQLResponse, Result as GQLResult, SchemaBuilder, cookies::LoginCookies,
+    data_loader, errors::GQLError,
 };
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
 use showtimes_gql_subscriptions::SubscriptionRoot;
-use showtimes_session::{ShowtimesAudience, ShowtimesUserSession, manager::SessionKind};
+use showtimes_session::{
+    ShowtimesAudience, ShowtimesUserSession,
+    manager::{SessionError, SessionKind},
+};
 use showtimes_shared::{Config, ulid::Ulid};
 
 use crate::state::{SharedShowtimesState, ShowtimesState};
@@ -218,6 +225,7 @@ pub async fn graphql_handler(
     let ip = client_ip(peer, &headers, state.config.trusted_proxy);
     let mut req = req.into_inner().data(ip);
 
+    let mut refreshed = None;
     if let Some((kind, token)) = get_token_or_bearer(&headers, &state.config) {
         match state.session.get_session(token, kind).await {
             Ok(session) => match load_request_user(&state, &session, &headers).await {
@@ -228,63 +236,82 @@ pub async fn graphql_handler(
                 tracing::error!("Error getting session: {err}");
             }
         }
-    };
-
-    // Check for x-refresh-token header
-    let mut active_refresh = None;
-    if let Some(refresh_token) = headers.get("x-refresh-token")
-        && let Ok(refresh_token) = refresh_token.to_str()
-    {
-        match state.session.get_refresh_session(refresh_token).await {
-            Ok((refresh_session, _)) => {
-                req = req.data(refresh_session.clone());
-                active_refresh = Some(refresh_session);
+    } else if let Some(cookies) = login_cookies(&headers, &state.ui_origin) {
+        let session = match &cookies.session {
+            Some(token) => state.session.get_session(token, SessionKind::Bearer).await,
+            None => Err(SessionError::SessionNotFound),
+        };
+        let session = match (session, &cookies.refresh) {
+            (Ok(session), _) => Some(session),
+            (Err(_), Some(refresh_token)) => {
+                let session = refresh_session(&state, refresh_token).await;
+                refreshed = session
+                    .as_ref()
+                    .map(|s| cookies.save_session(s.get_token()));
+                session
             }
-            Err(err) => {
-                tracing::error!("Error getting refresh session: {err}");
+            (Err(_), None) => None,
+        };
+        if let Some(session) = session {
+            match load_user(&state, &session).await {
+                Ok(user) => req = req.data(session).data(user),
+                // Nobody can remove these cookies by hand, so the user has to be able to log in again
+                Err(err) => tracing::warn!("Ignored a login cookie: {}", err.message),
             }
         }
+        req = req.data(cookies);
     }
 
     let mut resp = state.schema.execute(req).await;
-    if resp.is_ok()
-        && let Some(refresh_session) = active_refresh
+    // A login or logout in this request sets its own cookies
+    if let Some(cookie) = refreshed
+        && !resp.http_headers.contains_key(SET_COOKIE)
+        && let Ok(cookie) = HeaderValue::from_str(&cookie)
     {
-        match refresh_session_token(&state, refresh_session.get_token()).await {
-            Ok(token) => {
-                resp.http_headers.append("x-refreshed-token", token);
-            }
-            Err(err) => {
-                tracing::error!("Failed to refresh session: {err}");
-            }
-        }
+        resp.http_headers.append(SET_COOKIE, cookie);
     }
 
     resp.into()
 }
 
+/// The login cookies, if the UI made this request.
+///
+/// Browsers also send them along with requests of other sites, but they always tell where a POST
+/// request comes from.
+fn login_cookies(headers: &HeaderMap, ui_origin: &HeaderValue) -> Option<LoginCookies> {
+    let secure = ui_origin.as_bytes().starts_with(b"https:");
+    let cookies = headers.get_all(COOKIE).iter();
+    (headers.get(ORIGIN) == Some(ui_origin))
+        .then(|| LoginCookies::new(cookies.filter_map(|value| value.to_str().ok()), secure))
+}
+
 /// Replace the session that belongs to this refresh token with a new one
-async fn refresh_session_token(
+async fn refresh_session(
     state: &ShowtimesState,
     refresh_token: &str,
-) -> color_eyre::Result<HeaderValue> {
-    let session = showtimes_session::refresh_session(
-        refresh_token,
-        &state.jwt,
-        state.config.jwt.get_expiration() as i64,
-    )?;
-    let token = session.get_token();
-    let header = HeaderValue::from_str(token)?;
-
-    state
-        .session
-        .set_session(token, session.get_claims())
-        .await?;
-    state
-        .session
-        .set_refresh_session(refresh_token, token)
-        .await?;
-    Ok(header)
+) -> Option<ShowtimesUserSession> {
+    let refresh = async {
+        state.session.get_refresh_session(refresh_token).await?;
+        let session = showtimes_session::refresh_session(
+            refresh_token,
+            &state.jwt,
+            state.config.jwt.get_expiration() as i64,
+        )?;
+        let token = session.get_token();
+        state
+            .session
+            .set_session(token, session.get_claims())
+            .await?;
+        state
+            .session
+            .set_refresh_session(refresh_token, token)
+            .await?;
+        color_eyre::Result::<_>::Ok(session)
+    };
+    refresh
+        .await
+        .inspect_err(|err| tracing::warn!("A session was not refreshed: {err}"))
+        .ok()
 }
 
 /// Websocket handler for GraphQL
@@ -375,6 +402,28 @@ mod tests {
             kind("Bearer masterkey"),
             Some(SessionKind::Bearer)
         ));
+    }
+
+    #[test]
+    fn only_the_ui_can_use_the_login_cookies() {
+        let ui = HeaderValue::from_static("https://panel.example.com");
+        let mut headers = HeaderMap::new();
+        headers.insert(COOKIE, "__Host-naotimes-session=abc".parse().unwrap());
+        // Something that is not a browser, or an old one
+        assert!(login_cookies(&headers, &ui).is_none());
+        for other in [
+            "https://evil.example.com",
+            "https://panel.example.com.evil.test",
+            "http://panel.example.com",
+            "https://panel.example.com:8443",
+            "null",
+        ] {
+            headers.insert(ORIGIN, other.parse().unwrap());
+            assert!(login_cookies(&headers, &ui).is_none(), "{other}");
+        }
+        headers.insert(ORIGIN, ui.clone());
+        let cookies = login_cookies(&headers, &ui).unwrap();
+        assert_eq!(cookies.session.as_deref(), Some("abc"));
     }
 
     #[test]

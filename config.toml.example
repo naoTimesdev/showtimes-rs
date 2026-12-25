@@ -6,7 +6,8 @@ tokio-port = 5562
 # Set to true behind a reverse proxy (nginx, Caddy, ...) that sets X-Forwarded-For.
 # Login attempts are limited for each address, without this everyone shares the address of the proxy.
 trusted_proxy = false
-# The address of the UI, needed for passkeys and for the links in emails.
+# The address of the UI, exactly as people open it. Only pages from there can use a login, and it is also for passkeys
+# and the links in emails. The API has to be on the same domain or a subdomain of it, otherwise browsers refuse the login.
 # Changing the domain later makes every passkey useless: people have to log in another way and add a new one.
 ui_url = "https://your.naotimes.ui.instance"
 # Master key for the server

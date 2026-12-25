@@ -6,6 +6,7 @@ use std::ops::Deref;
 use async_graphql::{ComplexObject, Description, Enum, Scalar, ScalarType, SimpleObject};
 use showtimes_db::page::{Page, SortBy};
 
+pub mod cookies;
 pub mod data_loader;
 pub mod errors;
 pub mod guard;

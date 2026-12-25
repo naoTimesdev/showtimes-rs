@@ -13,13 +13,14 @@ use showtimes_events::m::{
     EventKind, UserCreatedEvent, UserMergedEvent, UserUpdatedDataEvent, UserUpdatedEvent,
 };
 use showtimes_gql_common::{
-    ClientIp, DbErrorExt, GQLErrorCode, GQLErrorExt, OkResponse, errors::GQLError,
+    ClientIp, DbErrorExt, GQLErrorCode, GQLErrorExt, OkResponse, cookies::LoginCookies,
+    errors::GQLError,
 };
 use showtimes_gql_models::users::{
     AccountMergeGQL, ConnectDiscordGQL, PasskeyChallengeGQL, PasskeyGQL, UserGQL, UserSessionGQL,
 };
 use showtimes_session::{
-    ShowtimesAudience, ShowtimesUserClaims,
+    ShowtimesAudience, ShowtimesUserClaims, ShowtimesUserSession,
     mail::{Mailer, parse_address},
     manager::{SharedSessionManager, TokenKind},
     oauth2::discord::{DiscordClient, DiscordUser as DiscordProfile},
@@ -138,40 +139,55 @@ fn send_verification(ctx: &Context<'_>, user: &User) {
     });
 }
 
-/// Log a user in
-pub async fn start_session(
+/// Create a session, and the token to refresh it with
+async fn new_session(
     ctx: &Context<'_>,
     user: &User,
-    with_refresh: bool,
-) -> async_graphql::Result<UserSessionGQL> {
+) -> async_graphql::Result<(ShowtimesUserSession, String)> {
     let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
     let manager = sessions(ctx);
     let signer = manager.get_signer();
 
-    let (session, refresh_token) =
+    let created =
         showtimes_session::create_session(user.id, config.jwt.get_expiration() as i64, signer)
             .extend_error(GQLErrorCode::SessionCreateError, |e| {
                 e.set("id", user.id.to_string())
             })?;
 
     manager
-        .set_session(session.get_token(), session.get_claims())
+        .set_session(created.0.get_token(), created.0.get_claims())
         .await
         .extend_error(GQLErrorCode::SessionStoreError, |e| {
             e.set("id", user.id.to_string())
         })?;
-    let session_gql = UserSessionGQL::new(user, session.get_token());
-    if !with_refresh {
-        return Ok(session_gql);
-    }
+    Ok(created)
+}
 
-    manager
+/// Create a session for someone else to use, this never changes who is logged in
+pub async fn create_session(
+    ctx: &Context<'_>,
+    user: &User,
+) -> async_graphql::Result<UserSessionGQL> {
+    let (session, _) = new_session(ctx, user).await?;
+    Ok(UserSessionGQL::new(user, Some(session.get_token())))
+}
+
+/// Log a user in
+async fn start_session(ctx: &Context<'_>, user: &User) -> async_graphql::Result<UserSessionGQL> {
+    let Some(cookies) = ctx.data_opt::<LoginCookies>() else {
+        return create_session(ctx, user).await;
+    };
+
+    let (session, refresh_token) = new_session(ctx, user).await?;
+    sessions(ctx)
         .set_refresh_session(&refresh_token, session.get_token())
         .await
         .extend_error(GQLErrorCode::SessionRefreshStoreError, |e| {
             e.set("id", user.id.to_string())
         })?;
-    Ok(session_gql.with_refresh_token(&refresh_token))
+    ctx.append_http_header("set-cookie", cookies.save_session(session.get_token()));
+    ctx.append_http_header("set-cookie", cookies.save_refresh(&refresh_token));
+    Ok(UserSessionGQL::new(user, None))
 }
 
 /// Log out everywhere, then log in again
@@ -180,7 +196,7 @@ async fn restart_session(ctx: &Context<'_>, user: &User) -> async_graphql::Resul
         .end_sessions(user.id)
         .await
         .extend_error(GQLErrorCode::SessionDeleteError, |_| {})?;
-    start_session(ctx, user, true).await
+    start_session(ctx, user).await
 }
 
 pub async fn register(
@@ -202,7 +218,7 @@ pub async fn register(
         .db_error(GQLErrorCode::UserCreateError)?;
 
     send_verification(ctx, &user);
-    start_session(ctx, &user, true).await
+    start_session(ctx, &user).await
 }
 
 pub async fn login(
@@ -220,7 +236,7 @@ pub async fn login(
         .db_error(GQLErrorCode::UserRequestFails)?;
     let hash = user.as_ref().and_then(|user| user.password_hash.clone());
     match (password::verify(password, hash).await, user) {
-        (true, Some(user)) => start_session(ctx, &user, true).await,
+        (true, Some(user)) => start_session(ctx, &user).await,
         _ => GQLError::new(
             "Wrong email or password",
             GQLErrorCode::UserWrongCredentials,
@@ -545,7 +561,7 @@ pub async fn login_discord(
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
 
-    start_session(ctx, &user, true).await
+    start_session(ctx, &user).await
 }
 
 pub fn discord_connect_url(ctx: &Context<'_>, requester: &User) -> async_graphql::Result<String> {
@@ -899,7 +915,7 @@ pub async fn login_passkey(
         .ok_or_else(passkey_refused)?;
     tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
 
-    start_session(ctx, &user, true).await
+    start_session(ctx, &user).await
 }
 
 pub async fn remove_passkey(

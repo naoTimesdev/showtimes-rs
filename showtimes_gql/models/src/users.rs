@@ -261,31 +261,20 @@ pub struct UserSessionGQL {
     /// The user object
     user: UserGQL,
     /// The user's session token
-    token: String,
-    /// Refresh token for the current user session
     ///
-    /// This will be available when you login or if you provide
-    /// `x-refresh-token` header when you are requesting user information.
-    #[graphql(name = "refreshToken")]
-    refresh_token: Option<String>,
+    /// The UI gets it as a cookie instead, so that no script can read it.
+    token: Option<String>,
 }
 
 impl UserSessionGQL {
     /// Create a new user session
-    pub fn new(user: &showtimes_db::m::User, token: impl Into<String>) -> Self {
+    pub fn new(user: &showtimes_db::m::User, token: Option<&str>) -> Self {
         let gql_user = UserGQL::from(user).with_requester(user.into());
 
         UserSessionGQL {
             user: gql_user,
-            token: token.into(),
-            refresh_token: None,
+            token: token.map(Into::into),
         }
-    }
-
-    /// Create a new user session with refresh token
-    pub fn with_refresh_token(mut self, token: impl Into<String>) -> Self {
-        self.refresh_token = Some(token.into());
-        self
     }
 }
 

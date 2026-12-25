@@ -14,6 +14,8 @@ pub struct ShowtimesState {
     pub schema: crate::routes::graphql::ShowtimesGQLSchema,
     /// The redis session handler
     pub session: showtimes_session::manager::SharedSessionManager,
+    /// Where the UI is, only it may use the login cookies
+    pub ui_origin: axum::http::HeaderValue,
     /// The JWT session key encoder/decoder
     pub jwt: showtimes_session::SharedSigner,
     /// The Discord client for logins
