@@ -365,6 +365,9 @@ async fn rss_feeds(db: DatabaseShared) {
         (&feed.etag, &feed.last_mod),
         (&Some("etag".to_string()), &None)
     );
+    assert_eq!(embed.author.as_deref(), Some(""));
+    // Without a message only the embed is sent
+    assert_eq!(new.display.message.as_deref(), Some(""));
     // It has to fetch everything once
     assert_eq!((&new.etag, new.display.embed.is_none()), (&None, true));
 

@@ -191,9 +191,11 @@ pub async fn import(
                     IntegrationType::DiscordChannel,
                 )],
                 display: RSSFeedDisplay {
-                    message: old
-                        .message
-                        .and_then(|text| convert_template(&text, &name, notes)),
+                    // Without a message the old bot only sent the embed, `None` is the default one
+                    message: match old.message.filter(|text| !text.is_empty()) {
+                        Some(text) => convert_template(&text, &name, notes),
+                        None => Some(String::new()),
+                    },
                     embed: old
                         .embed
                         .and_then(|embed| convert_embed(embed, &name, notes)),
@@ -304,8 +306,9 @@ fn convert_embed(
         image: convert(old.image),
         footer: convert(old.footer),
         footer_image: convert(old.footer_img),
-        author: None,
-        author_image: None,
+        // There was no author, `None` is the default one
+        author: Some(String::new()),
+        author_image: Some(String::new()),
         color: Some(old.color.map_or(0x525252, |color| color as u32)),
         timestamped: old.timestamp,
     })

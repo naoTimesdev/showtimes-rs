@@ -185,7 +185,7 @@ feed = {
     "lastEtag": "etag",
     "lastModified": "",
 }
-new_feed = {**feed, "id": 5222, "embed": {}, "feedUrl": "https://example.com/new"}
+new_feed = {**feed, "id": 5222, "message": None, "embed": {}, "feedUrl": "https://example.com/new"}
 broken_feed = {**feed, "id": "5333", "feedUrl": "nothing"}
 rss = {
     f"ntfsrss_{GUILD_A}": {
