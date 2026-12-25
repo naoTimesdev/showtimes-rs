@@ -51,7 +51,7 @@ async fn main() -> color_eyre::Result<()> {
     let cwd = std::env::current_dir().unwrap();
 
     let commit_hash = env!("GIT_COMMIT");
-    let commit_short = &commit_hash[..8];
+    let commit_short = commit_hash.get(..8).unwrap_or(commit_hash);
 
     // load the configuration file
     let config = match Config::async_load(cwd.join("config.toml")).await {

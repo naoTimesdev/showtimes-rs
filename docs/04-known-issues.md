@@ -111,6 +111,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 
 | Issue | Where | State |
 |---|---|---|
+| The server crashes at the start when it was built without the history of git, like in Docker | `showtimes/src/main.rs` | Fixed, after phase 5 |
 | The locked `aws-lc-fips-sys` 0.13.7 (through `jwt-lc-rs`) does not compile with current Apple clang | `Cargo.lock` | Fixed, phase 1 |
 | Two session tests checked the refresh token instead of the session token, so they always failed | `showtimes_session/src/lib.rs` | Fixed, phase 1 |
 | `config.toml.example` no longer matches the config structs | `config.toml.example` | Fixed, phase 1 |
