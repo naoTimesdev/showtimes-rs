@@ -3517,6 +3517,7 @@ dependencies = [
 name = "showtimes-metadata"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "gambaran",
  "jiff",
  "kmeans_colors",

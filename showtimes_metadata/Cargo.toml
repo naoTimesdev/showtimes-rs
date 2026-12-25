@@ -23,3 +23,6 @@ kmeans_colors.workspace = true
 palette.workspace = true
 
 showtimes-derive = { path = "../showtimes_derive" }
+
+[dev-dependencies]
+axum.workspace = true

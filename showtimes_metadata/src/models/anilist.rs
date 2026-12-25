@@ -281,6 +281,18 @@ pub struct AnilistPageInnerData {
     pub page_info: AnilistPageInfo,
 }
 
+impl From<AnilistPageInnerData> for AnilistAiringSchedulePaged {
+    fn from(page: AnilistPageInnerData) -> Self {
+        match page.nodes.airing_schedules() {
+            Some(schedules) => AnilistAiringSchedulePaged {
+                airing_schedules: schedules.to_vec(),
+                page_info: page.page_info,
+            },
+            None => AnilistAiringSchedulePaged::default(),
+        }
+    }
+}
+
 /// The inner data of the Anilist page result
 #[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct AnilistPagedData {
@@ -289,12 +301,15 @@ pub struct AnilistPagedData {
     pub page: AnilistPageInnerData,
 }
 
-/// The response of a single media query from the Anilist API
+/// The response of a single media query from the Anilist API, with something about it in a page
 #[derive(Deserialize, Serialize, Debug, Clone)]
-pub struct AnilistSingleMedia {
+pub struct AnilistMediaAndPage {
     /// The media result of the query
     #[serde(rename = "Media")]
     pub media: AnilistMedia,
+    /// The inner data of the page
+    #[serde(rename = "Page")]
+    pub page: AnilistPageInnerData,
 }
 
 /// The response from the Anilist API
@@ -393,10 +408,6 @@ pub enum AnilistError {
     Request(reqwest::Error),
     /// Error related to deserialization
     Serde(Box<DetailedSerdeError>),
-    /// Conversion to string failure from header
-    HeaderToString(String),
-    /// String conversion failure from header
-    StringToNumber(String),
 }
 
 impl From<DetailedSerdeError> for AnilistError {
@@ -423,12 +434,6 @@ impl std::fmt::Display for AnilistError {
             AnilistError::GraphQL(e) => write!(f, "{e}"),
             AnilistError::Request(e) => write!(f, "{e}"),
             AnilistError::Serde(e) => write!(f, "{e}"),
-            AnilistError::HeaderToString(c) => {
-                write!(f, "failed to convert `{c}` header value into string")
-            }
-            AnilistError::StringToNumber(c) => {
-                write!(f, "failed to convert `{c}` header value into number")
-            }
         }
     }
 }

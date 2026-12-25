@@ -103,7 +103,8 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Issue | Where | State |
 |---|---|---|
 | Sessions and RSS each sit behind one global lock, so requests queue | `showtimes/src/state.rs` | Fixed, phase 1 |
-| Anilist requests still share one lock, because its client tracks the rate limit | `showtimes/src/main.rs` | Open |
+| Anilist requests still share one lock, because its client tracks the rate limit | `showtimes/src/main.rs` | Fixed, after phase 5. Up to 5 run at the same time, and they wait together |
+| Once the limit of Anilist is used up, the next request runs into its block of one minute | `showtimes_metadata/src/providers/anilist.rs` | Fixed, after phase 5 |
 | Statistics load every project into memory to count them | `models/src/stats.rs` | Fixed, phase 1 |
 
 ## Other

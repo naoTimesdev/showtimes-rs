@@ -36,7 +36,6 @@ use showtimes_gql_models::{
 use showtimes_metadata::m::AnilistMediaFormat;
 use showtimes_session::oauth2::discord::DiscordClient;
 use showtimes_shared::{ulid::Ulid, ulid_serializer};
-use tokio::sync::Mutex;
 
 use crate::{
     IntegrationInputGQL, IntegrationValidator, ValidateLink, begin, events_by, is_string_set,
@@ -380,10 +379,9 @@ async fn fetch_metadata_via_anilist(
                 e.set("source", "anilist");
             })?;
 
-    let anilist_loader = ctx.data_unchecked::<Arc<Mutex<showtimes_metadata::AnilistProvider>>>();
-    let mut anilist = anilist_loader.lock().await;
+    let anilist = ctx.data_unchecked::<Arc<showtimes_metadata::AnilistProvider>>();
 
-    let anilist_info = anilist.get_media(id_fetch).await.map_err(|err| {
+    let (anilist_info, mut air_sched) = anilist.get_media(id_fetch).await.map_err(|err| {
         GQLError::new(err.to_string(), GQLErrorCode::MetadataAnilistRequestError).extend(|e| {
             e.set("id", id_fetch);
             e.set("source", "anilist");
@@ -426,10 +424,19 @@ async fn fetch_metadata_via_anilist(
     })?;
 
     let mut merged_episodes: Vec<ExternalMediaFetchProgressResult> = vec![];
-    let mut continue_fetch = true;
     let mut current_page = 1;
-    while continue_fetch {
-        let air_sched = anilist
+    loop {
+        let schedules = air_sched.airing_schedules.iter();
+        merged_episodes.extend(schedules.map(|sched| ExternalMediaFetchProgressResult {
+            number: sched.episode as u32,
+            aired_at: Some(unix_to_timestamp(sched.airing_at)),
+        }));
+        if !air_sched.page_info.has_next_page {
+            break;
+        }
+
+        current_page += 1;
+        air_sched = anilist
             .get_airing_schedules(id_fetch, Some(current_page))
             .await
             .map_err(|err| {
@@ -442,23 +449,6 @@ async fn fetch_metadata_via_anilist(
                     },
                 )
             })?;
-        let resultings: Vec<ExternalMediaFetchProgressResult> = air_sched
-            .airing_schedules
-            .iter()
-            .map(|sched| ExternalMediaFetchProgressResult {
-                number: sched.episode as u32,
-                aired_at: Some(unix_to_timestamp(sched.airing_at)),
-            })
-            .collect();
-
-        merged_episodes.extend(resultings);
-
-        if air_sched.page_info.has_next_page {
-            continue_fetch = true;
-            current_page += 1;
-        } else {
-            continue_fetch = false;
-        }
     }
 
     let est_episode = match anilist_info.kind {

@@ -9,7 +9,7 @@ use serde_json::json;
 use showtimes_fs::{FsFileKind, FsPool, s3::S3FsCredentials};
 use showtimes_session::oauth2::discord::DiscordClient;
 use showtimes_shared::Config;
-use tokio::{net::TcpListener, sync::Mutex, task::JoinSet};
+use tokio::{net::TcpListener, task::JoinSet};
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -194,7 +194,7 @@ async fn main() -> color_eyre::Result<()> {
     }
 
     tracing::info!("🔌🐍 Loading external metadata services...");
-    let anilist_provider = showtimes_metadata::AnilistProvider::new(true);
+    let anilist_provider = showtimes_metadata::AnilistProvider::new();
     let tmdb_provider = config
         .external
         .tmdb
@@ -224,7 +224,7 @@ async fn main() -> color_eyre::Result<()> {
         .data(config.clone())
         .data(session.clone())
         .data(discord.clone())
-        .data(Arc::new(Mutex::new(anilist_provider)));
+        .data(Arc::new(anilist_provider));
     if let Some(email) = &config.email {
         let mailer = showtimes_session::mail::Mailer::new(email, &config.ui_url)
             .map_err(|err| eyre!("The [email] configuration is wrong: {err}"))?;

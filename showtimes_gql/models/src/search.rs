@@ -2,7 +2,6 @@
 
 use showtimes_derive::EnumName;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 use async_graphql::{Enum, Object, SimpleObject};
 use showtimes_gql_common::{GQLErrorCode, ProjectKindGQL, errors::GQLError};
@@ -13,7 +12,7 @@ use showtimes_metadata::{
 
 use super::projects::{ProjectTypeGQL, RoleGQL};
 
-type AnilistProviderShared = Arc<Mutex<AnilistProvider>>;
+type AnilistProviderShared = Arc<AnilistProvider>;
 type TMDbProviderShared = Arc<TMDbProvider>;
 type VNDBProviderShared = Arc<VndbProvider>;
 
@@ -305,8 +304,7 @@ impl QuerySearchRoot {
     ) -> async_graphql::Result<ExternalSearchResults> {
         let prefer_title = prefer_title.unwrap_or(ExternalSearchTitlePrefer::English);
         let provider = ctx.data_unchecked::<AnilistProviderShared>();
-        let mut query_server = provider.lock().await;
-        let results = query_server.search(&query).await.map_err(|err| {
+        let results = provider.search(&query).await.map_err(|err| {
             GQLError::new(err.to_string(), GQLErrorCode::MetadataAnilistRequestError).extend(|e| {
                 e.set("query", &query);
                 e.set("source", "anilist");
