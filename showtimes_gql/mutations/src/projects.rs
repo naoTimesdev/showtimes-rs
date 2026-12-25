@@ -1113,14 +1113,7 @@ pub async fn mutate_projects_create(
         (None, None) => None,
     };
     let (image, color) = match uploaded {
-        Some((image, content)) => {
-            // A cover without a color is still fine
-            let colors = tokio::task::spawn_blocking(move || {
-                showtimes_metadata::image::get_dominant_colors(&content)
-            })
-            .await?;
-            (image, colors.ok().and_then(|c| c.first().copied()))
-        }
+        Some((image, content)) => (image, dominant_color(content).await?),
         None => (
             ImageMetadata::new(
                 FsFileKind::Invalids.to_name(),
@@ -1304,6 +1297,15 @@ pub async fn mutate_projects_delete(
     Ok(OkResponse::ok("Project deleted"))
 }
 
+/// The main color of a poster. One without a color is still fine
+async fn dominant_color(content: Vec<u8>) -> async_graphql::Result<Option<u32>> {
+    let colors = tokio::task::spawn_blocking(move || {
+        showtimes_metadata::image::get_dominant_colors(&content)
+    })
+    .await?;
+    Ok(colors.ok().and_then(|colors| colors.first().copied()))
+}
+
 /// Update a single project
 ///
 /// This will mutate the project in-place so it can be saved later.
@@ -1313,7 +1315,7 @@ fn update_single_project(
     input: &ProjectUpdateInputGQL,
     metadata: Option<&ExternalMediaFetchResult>,
     loaded_users: &std::collections::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User>,
-    poster: Option<&ImageMetadata>,
+    poster: Option<&showtimes_db::m::Poster>,
     is_main: bool,
 ) -> async_graphql::Result<()> {
     let prj_id = project.id;
@@ -1490,7 +1492,7 @@ fn update_single_project(
 
     // Update poster
     if let Some(poster) = poster {
-        project.poster.image = poster.clone();
+        project.poster = poster.clone();
     }
     if is_main && let Some(poster_color) = input.poster_color {
         project.poster.color = Some(poster_color);
@@ -1631,11 +1633,14 @@ pub async fn mutate_projects_update(
     }
 
     let poster = match input.poster {
-        Some(upload) => Some(
-            store_image(ctx, upload, prj_info.id, "cover", Some(prj_info.creator))
-                .await?
-                .0,
-        ),
+        Some(upload) => {
+            let (image, content) =
+                store_image(ctx, upload, prj_info.id, "cover", Some(prj_info.creator)).await?;
+            Some(showtimes_db::m::Poster {
+                image,
+                color: dominant_color(content).await?,
+            })
+        }
         None => None,
     };
 

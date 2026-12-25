@@ -18,6 +18,7 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Add, edit or delete a project | Yes | |
 | Add, name, remove or reschedule episodes, update them from Anilist | Yes | |
 | Titles of episodes in the messages of the bot | Yes | |
+| Change many episodes at once | Yes, on the page of a project. The bot announces it in one message | |
 | Confirm a release, and give it a link | Yes, the bot announces the link | |
 | Make a change without an announcement | Yes, on the page of a project | |
 | Collaboration: invite, accept, cancel, leave | Yes | |

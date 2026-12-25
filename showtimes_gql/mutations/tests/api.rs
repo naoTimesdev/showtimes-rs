@@ -1278,35 +1278,63 @@ async fn people_of_a_server_and_search(db: DatabaseShared) {
     assert_eq!(api.run(&owner, &search("dave")).await, Err(1005));
 }
 
+/// Runs a mutation with a picture as its `$image`
+async fn upload_cover(api: &Api, user: &User, query: &str) -> Value {
+    let image = "../../showtimes_metadata/tests/images/cover.png";
+    let claims = ShowtimesUserClaims::new_api(user.id.to_string(), ShowtimesAudience::User);
+    let mut request = Request::new(query)
+        .variables(Variables::from_json(json!({ "image": null })))
+        .data(user.clone())
+        .data(ShowtimesUserSession::new("", claims));
+    request.set_upload(
+        "variables.image",
+        UploadValue {
+            filename: "cover.png".into(),
+            content_type: None,
+            content: std::fs::File::open(image).unwrap(),
+        },
+    );
+    let response = api.schema.execute(request).await;
+    assert!(response.is_ok(), "{:?}", response.errors);
+    response.data.into_json().unwrap()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_new_poster_has_its_own_color(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    let query = |more: &str| {
+        format!(
+            r#"mutation($image: Upload) {{ updateProject(id: "{}", input: {{ poster: $image {more} }}) {{ poster {{ color }} }} }}"#,
+            project.id
+        )
+    };
+
+    let image = std::fs::read("../../showtimes_metadata/tests/images/cover.png").unwrap();
+    let color = showtimes_metadata::image::get_dominant_colors(&image).unwrap()[0];
+    let color_of = |data: Value| data["updateProject"]["poster"]["color"].clone();
+    // A chosen color wins, but only for that poster
+    let chosen = upload_cover(&api, &owner, &query(", posterColor: 1")).await;
+    assert_eq!(color_of(chosen), json!(1));
+    let calculated = upload_cover(&api, &owner, &query("")).await;
+    assert_eq!(color_of(calculated), json!(color));
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn a_new_picture_has_a_new_address(db: DatabaseShared) {
     let api = Api::new(db);
     let owner = api.user("owner").await;
     let server = api.server(&owner).await;
     let query = format!(
-        r#"mutation($avatar: Upload) {{ updateServer(id: "{}", input: {{ avatar: $avatar }}) {{ avatar {{ url }} }} }}"#,
+        r#"mutation($image: Upload) {{ updateServer(id: "{}", input: {{ avatar: $image }}) {{ avatar {{ url }} }} }}"#,
         server.id
     );
 
     let mut urls = HashSet::new();
     for _ in 0..2 {
-        let image = "../../showtimes_metadata/tests/images/cover.png";
-        let claims = ShowtimesUserClaims::new_api(owner.id.to_string(), ShowtimesAudience::User);
-        let mut request = Request::new(&query)
-            .variables(Variables::from_json(json!({ "avatar": null })))
-            .data(owner.clone())
-            .data(ShowtimesUserSession::new("", claims));
-        request.set_upload(
-            "variables.avatar",
-            UploadValue {
-                filename: "cover.png".into(),
-                content_type: None,
-                content: std::fs::File::open(image).unwrap(),
-            },
-        );
-        let response = api.schema.execute(request).await;
-        assert!(response.is_ok(), "{:?}", response.errors);
-        let data = response.data.into_json().unwrap();
+        let data = upload_cover(&api, &owner, &query).await;
         urls.insert(data["updateServer"]["avatar"]["url"].to_string());
     }
     // Browsers keep images for days
