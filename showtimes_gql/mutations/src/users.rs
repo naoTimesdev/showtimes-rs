@@ -16,6 +16,7 @@ use crate::{begin, events_by, is_string_set, store_image};
 
 /// The input information of an API key
 #[derive(InputObject)]
+#[graphql(name = "UserAPIKeyInputGQL")]
 pub struct UserAPIKeyInputGQL {
     /// The current API key to be reset or match with
     ///
@@ -54,6 +55,7 @@ impl UserAPIKeyInputGQL {
 ///
 /// All fields are optional
 #[derive(InputObject)]
+#[graphql(name = "UserInputGQL")]
 pub struct UserInputGQL {
     /// The user's username
     #[graphql(validator(min_length = 3, max_length = 128))]

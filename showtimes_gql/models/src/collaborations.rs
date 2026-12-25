@@ -63,7 +63,7 @@ impl CollaborationSyncGQL {
     }
 }
 
-#[Object]
+#[Object(name = "CollaborationSyncGQL")]
 impl CollaborationSyncGQL {
     /// The collaboration ID
     async fn id(&self) -> UlidGQL {
@@ -165,7 +165,7 @@ pub struct CollaborationInviteSourceGQL {
     project_id: showtimes_shared::ulid::Ulid,
 }
 
-#[Object]
+#[Object(name = "CollaborationInviteSourceGQL")]
 impl CollaborationInviteSourceGQL {
     /// The server information
     async fn server(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<ServerGQL> {
@@ -204,7 +204,7 @@ pub struct CollaborationInviteTargetGQL {
     project_id: Option<showtimes_shared::ulid::Ulid>,
 }
 
-#[Object]
+#[Object(name = "CollaborationInviteTargetGQL")]
 impl CollaborationInviteTargetGQL {
     /// The server information
     async fn server(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<ServerGQL> {
@@ -262,7 +262,7 @@ pub struct CollaborationInviteGQL {
     updated: jiff::Timestamp,
 }
 
-#[Object]
+#[Object(name = "CollaborationInviteGQL")]
 impl CollaborationInviteGQL {
     /// The invite ID
     async fn id(&self) -> UlidGQL {

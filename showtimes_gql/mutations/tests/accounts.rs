@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use async_graphql::{EmptySubscription, Request, Schema, Variables, dataloader::DataLoader};
+use async_graphql::{EmptySubscription, Request, Schema, Variables};
 use aws_lc_rs::{
     digest::{SHA256, digest},
     encoding::AsDer,
@@ -139,9 +139,9 @@ impl Api {
             .data(Arc::new(discord))
             .data(mailer)
             .data(Passkeys::new(SITE).unwrap())
-            .data(DataLoader::new(UserDataLoader::new(&db), tokio::spawn))
-            .data(DataLoader::new(ServerDataLoader::new(&db), tokio::spawn))
-            .data(DataLoader::new(ProjectDataLoader::new(&db), tokio::spawn))
+            .data(start(UserDataLoader::new(&db)))
+            .data(start(ServerDataLoader::new(&db)))
+            .data(start(ProjectDataLoader::new(&db)))
             .finish();
         Self {
             db,

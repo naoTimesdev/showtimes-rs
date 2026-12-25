@@ -18,7 +18,7 @@ pub struct ProjectCreatedEventDataGQL {
     title: String,
 }
 
-#[Object]
+#[Object(name = "ProjectCreatedEventDataGQL")]
 impl ProjectCreatedEventDataGQL {
     /// The project ID
     async fn id(&self) -> UlidGQL {
@@ -49,6 +49,7 @@ impl ProjectCreatedEventDataGQL {
 /// A project updated episode status
 #[derive(Enum, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[graphql(
+    name = "ProjectUpdatedEpisodeStatusGQL",
     remote = "showtimes_events::m::ProjectUpdatedEpisodeStatus",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -66,6 +67,7 @@ pub enum ProjectUpdatedEpisodeStatusGQL {
 ///
 /// Used in conjuction with the [`ProjectUpdatedEpisodeStatusGQL`]
 #[derive(SimpleObject)]
+#[graphql(name = "ProjectUpdatedEpisodeDataEventGQL")]
 pub struct ProjectUpdatedEpisodeDataEventGQL {
     /// Episode number in the project
     number: u64,
@@ -87,7 +89,7 @@ pub struct ProjectUpdatedEventDataRoleAssigneeGQL {
     user: Option<showtimes_shared::ulid::Ulid>,
 }
 
-#[Object]
+#[Object(name = "ProjectUpdatedEventDataRoleAssigneeGQL")]
 impl ProjectUpdatedEventDataRoleAssigneeGQL {
     /// The role key
     async fn key(&self) -> &str {
@@ -124,6 +126,7 @@ impl ProjectUpdatedEventDataRoleAssigneeGQL {
 ///
 /// Not all fields will be present, only the fields that have been updated
 #[derive(SimpleObject)]
+#[graphql(name = "ProjectUpdatedEventDataContentGQL")]
 pub struct ProjectUpdatedEventDataContentGQL {
     /// The change in the project title
     title: Option<String>,
@@ -150,7 +153,7 @@ pub struct ProjectUpdatedEventDataGQL {
     after: showtimes_events::m::ProjectUpdatedDataEvent,
 }
 
-#[Object]
+#[Object(name = "ProjectUpdatedEventDataGQL")]
 impl ProjectUpdatedEventDataGQL {
     /// The project ID
     async fn id(&self) -> UlidGQL {
@@ -185,6 +188,7 @@ impl ProjectUpdatedEventDataGQL {
 
 /// The status of an episode for a role on the project
 #[derive(SimpleObject)]
+#[graphql(name = "ProjectEpisodeEventDataRoleStatusGQL")]
 pub struct ProjectEpisodeEventDataRoleStatusGQL {
     /// The role key
     key: String,
@@ -202,7 +206,7 @@ pub struct ProjectEpisodeUpdatedEventDataGQL {
     silent: bool,
 }
 
-#[Object]
+#[Object(name = "ProjectEpisodeUpdatedEventDataGQL")]
 impl ProjectEpisodeUpdatedEventDataGQL {
     /// The project ID
     async fn id(&self) -> UlidGQL {
@@ -253,6 +257,7 @@ impl ProjectEpisodeUpdatedEventDataGQL {
 
 /// A project deleted event
 #[derive(SimpleObject)]
+#[graphql(name = "ProjectDeletedEventDataGQL")]
 pub struct ProjectDeletedEventDataGQL {
     /// The project ID that was deleted
     id: UlidGQL,

@@ -28,6 +28,7 @@ pub trait QueryNew<O> {
 /// Represents the kind of event that can be published
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord)]
 #[graphql(
+    name = "EventKindGQL",
     remote = "showtimes_events::m::EventKind",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]

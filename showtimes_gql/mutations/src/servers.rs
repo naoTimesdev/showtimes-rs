@@ -26,6 +26,7 @@ use crate::{
 
 /// The server input object for creating a new server
 #[derive(InputObject)]
+#[graphql(name = "ServerCreateInputGQL")]
 pub struct ServerCreateInputGQL {
     /// The server name
     #[graphql(validator(min_length = 5, max_length = 128))]
@@ -43,6 +44,7 @@ pub struct ServerCreateInputGQL {
 ///
 /// All fields are optional
 #[derive(InputObject)]
+#[graphql(name = "ServerUpdateInputGQL")]
 pub struct ServerUpdateInputGQL {
     /// The server name
     #[graphql(validator(min_length = 3, max_length = 128))]

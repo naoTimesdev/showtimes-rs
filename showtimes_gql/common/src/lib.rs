@@ -14,7 +14,7 @@ pub mod queries;
 
 pub use async_graphql::Response as GQLResponse;
 /// Re-exports of the async_graphql crate
-pub use async_graphql::http::{ALL_WEBSOCKET_PROTOCOLS, GraphiQLSource, graphiql_plugin_explorer};
+pub use async_graphql::http::{ALL_WEBSOCKET_PROTOCOLS, GraphiQLSource};
 pub use async_graphql::{Data, Error, Result, Schema, SchemaBuilder, dataloader::DataLoader};
 /// Re-exports of the errors enums
 pub use errors::{DbErrorExt, GQLErrorCode, GQLErrorExt};
@@ -39,7 +39,7 @@ impl Description for UlidGQL {
     }
 }
 
-#[Scalar(use_type_description = true)]
+#[Scalar(name = "UlidGQL", use_type_description = true)]
 impl ScalarType for UlidGQL {
     fn parse(value: async_graphql::Value) -> async_graphql::InputValueResult<Self> {
         match value {
@@ -196,7 +196,7 @@ impl Deref for DateTimeGQL {
     }
 }
 
-#[Scalar(use_type_description = true)]
+#[Scalar(name = "DateTimeGQL", use_type_description = true)]
 impl ScalarType for DateTimeGQL {
     fn parse(value: async_graphql::Value) -> async_graphql::InputValueResult<Self> {
         match value {
@@ -303,7 +303,7 @@ impl From<&jiff::ZonedDateTime> for DateTimeTZGQL {
 
 /// Information about an image
 #[derive(SimpleObject)]
-#[graphql(complex)]
+#[graphql(name = "ImageMetadataGQL", complex)]
 pub struct ImageMetadataGQL {
     /// The type of the image
     kind: String,
@@ -355,6 +355,7 @@ impl From<&showtimes_db::m::ImageMetadata> for ImageMetadataGQL {
 /// The list of possible integrations types.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
 #[graphql(
+    name = "IntegrationTypeGQL",
     remote = "showtimes_db::m::IntegrationType",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -462,6 +463,7 @@ pub enum APIKeyCapabilityGQL {
 
 /// A metadata collection to hold integration information with other platform
 #[derive(SimpleObject)]
+#[graphql(name = "IntegrationIdGQL")]
 pub struct IntegrationIdGQL {
     /// The ID of the integration
     id: String,
@@ -492,6 +494,7 @@ pub const DEFAULT_PER_PAGE: u32 = 20;
 
 /// A page information for pagination
 #[derive(SimpleObject, Clone, Copy)]
+#[graphql(name = "PageInfoGQL")]
 pub struct PageInfoGQL {
     /// The total number of pages
     total: u64,
@@ -532,6 +535,7 @@ impl Default for PageInfoGQL {
 /// Global sort order for the list
 #[derive(Enum, Debug, Default, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
 #[enum_name(rename_all = "kebab-case")]
+#[graphql(name = "SortOrderGQL")]
 pub enum SortOrderGQL {
     /// Sort by ID (Ascending)
     #[default]
@@ -611,6 +615,7 @@ impl OkResponse {
 /// The default roles for each project kind
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord)]
 #[graphql(
+    name = "ProjectKindGQL",
     remote = "showtimes_db::m::ProjectKind",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -631,7 +636,7 @@ pub enum ProjectKindGQL {
 #[derive(
     Enum, Default, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, showtimes_derive::EnumName,
 )]
-#[graphql(remote = "showtimes_db::m::UserKind")]
+#[graphql(name = "UserKindGQL", remote = "showtimes_db::m::UserKind")]
 pub enum UserKindGQL {
     /// A normal user
     #[default]
@@ -644,6 +649,7 @@ pub enum UserKindGQL {
 
 /// An integration to search for
 #[derive(async_graphql::InputObject)]
+#[graphql(name = "IntegrationFilterGQL")]
 pub struct IntegrationFilterGQL {
     /// The ID of the integration, like the ID of a Discord server
     pub id: String,

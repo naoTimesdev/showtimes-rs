@@ -11,9 +11,9 @@ use axum::{
 };
 use showtimes_db::{DatabaseShared, m::User, users};
 use showtimes_gql_common::{
-    ALL_WEBSOCKET_PROTOCOLS, ClientIp, Data as GQLData, DataLoader, DbErrorExt, Error,
-    GQLErrorCode, GQLErrorExt, GQLResponse, GraphiQLSource, Result as GQLResult, SchemaBuilder,
-    data_loader, errors::GQLError, graphiql_plugin_explorer,
+    ALL_WEBSOCKET_PROTOCOLS, ClientIp, Data as GQLData, DbErrorExt, Error, GQLErrorCode,
+    GQLErrorExt, GQLResponse, GraphiQLSource, Result as GQLResult, SchemaBuilder, data_loader,
+    errors::GQLError,
 };
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
@@ -42,34 +42,25 @@ pub fn create_schema(
 ) -> SchemaBuilder<QueryRoot, MutationRoot, SubscriptionRoot> {
     showtimes_gql_common::Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
         .data(db_pool.clone())
-        .data(DataLoader::new(
-            data_loader::UserDataLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(DataLoader::new(
-            data_loader::ProjectDataLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(DataLoader::new(
-            data_loader::ServerDataLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(DataLoader::new(
-            data_loader::ServerSyncLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(DataLoader::new(
-            data_loader::ServerInviteLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(DataLoader::new(
-            data_loader::RSSFeedLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(DataLoader::new(
-            data_loader::ServerPremiumLoader::new(db_pool),
-            tokio::spawn,
-        ))
+        .data(data_loader::start(data_loader::UserDataLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::ProjectDataLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::ServerDataLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::ServerSyncLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::ServerInviteLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::RSSFeedLoader::new(db_pool)))
+        .data(data_loader::start(data_loader::ServerPremiumLoader::new(
+            db_pool,
+        )))
 }
 
 pub async fn graphql_sdl(State(state): State<SharedShowtimesState>) -> impl IntoResponse {
@@ -83,11 +74,9 @@ pub async fn graphql_sdl(State(state): State<SharedShowtimesState>) -> impl Into
 }
 
 pub async fn graphql_playground() -> impl IntoResponse {
-    let plugins = vec![graphiql_plugin_explorer()];
     let source = GraphiQLSource::build()
         .endpoint(GRAPHQL_ROUTE)
         .subscription_endpoint(GRAPHQL_WS_ROUTE)
-        .plugins(&plugins)
         .title("GraphiQL Playground")
         .finish();
 
@@ -372,5 +361,15 @@ mod tests {
         assert_eq!(client_ip(peer, &headers, true).0, "2001:db8::");
         headers.append("x-forwarded-for", "nonsense".parse().unwrap());
         assert_eq!(client_ip(peer, &headers, true).0, "10.0.0.1");
+    }
+
+    #[tokio::test]
+    async fn type_names_are_written_out() {
+        let db = showtimes_db::sqlx::PgPool::connect_lazy("postgres://localhost").unwrap();
+        let schema = super::create_schema(&db).finish().sdl();
+        assert!(schema.contains("scalar UlidGQL"));
+        // The library makes this from a name with GQL, so the type needs `name = "..."`
+        let wrong: Vec<_> = schema.lines().filter(|l| l.contains("Gql")).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

@@ -17,6 +17,7 @@ use super::{
 /// Enum to hold project types or kinds.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord)]
 #[graphql(
+    name = "ProjectTypeGQL",
     remote = "showtimes_db::m::ProjectType",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -45,6 +46,7 @@ pub enum ProjectTypeGQL {
 /// Enum to hold project status.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
 #[graphql(
+    name = "ProjectStatusGQL",
     remote = "showtimes_db::m::ProjectStatus",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -70,6 +72,7 @@ pub enum ProjectStatusGQL {
 
 /// The project poster information
 #[derive(SimpleObject)]
+#[graphql(name = "PosterGQL")]
 pub struct PosterGQL {
     /// The poster metadata information
     image: ImageMetadataGQL,
@@ -79,6 +82,7 @@ pub struct PosterGQL {
 
 /// The role information on the project
 #[derive(SimpleObject, Clone)]
+#[graphql(name = "RoleGQL")]
 pub struct RoleGQL {
     /// The order of the role, used for sorting
     order: i32,
@@ -110,6 +114,7 @@ impl Ord for RoleGQL {
 
 /// The status of an episode for a role on the project
 #[derive(SimpleObject, Clone)]
+#[graphql(name = "RoleStatusGQL")]
 pub struct RoleStatusGQL {
     /// The role information
     role: RoleGQL,
@@ -136,7 +141,7 @@ pub struct RoleAssigneeGQL {
     user: Option<showtimes_shared::ulid::Ulid>,
 }
 
-#[Object]
+#[Object(name = "RoleAssigneeGQL")]
 impl RoleAssigneeGQL {
     /// The role information
     async fn role(&self) -> RoleGQL {
@@ -169,7 +174,7 @@ impl RoleAssigneeGQL {
 
 /// An episode or chapter or progress in a project
 #[derive(SimpleObject, Clone)]
-#[graphql(rename_fields = "camelCase")]
+#[graphql(name = "ProjectProgressGQL", rename_fields = "camelCase")]
 pub struct ProjectProgressGQL {
     /// The episode or chapter number.
     ///
@@ -204,7 +209,7 @@ pub struct ProjectGQL {
     disable_collaboration_fetch: bool,
 }
 
-#[Object]
+#[Object(name = "ProjectGQL")]
 impl ProjectGQL {
     /// The project ID
     async fn id(&self) -> UlidGQL {

@@ -14,7 +14,7 @@ pub struct UserCreatedEventDataGQL {
     requester: ServerQueryUser,
 }
 
-#[Object]
+#[Object(name = "UserCreatedEventDataGQL")]
 impl UserCreatedEventDataGQL {
     /// The user's ID
     async fn id(&self) -> UlidGQL {
@@ -43,6 +43,7 @@ impl UserCreatedEventDataGQL {
 ///
 /// Not all fields will be present, only the fields that have been updated
 #[derive(SimpleObject)]
+#[graphql(name = "UserUpdatedEventDataContentGQL")]
 pub struct UserUpdatedEventDataContentGQL {
     /// The change in the user's name
     name: Option<String>,
@@ -96,7 +97,7 @@ pub struct UserUpdatedEventDataGQL {
     requester: ServerQueryUser,
 }
 
-#[Object]
+#[Object(name = "UserUpdatedEventDataGQL")]
 impl UserUpdatedEventDataGQL {
     /// The user's ID
     async fn id(&self) -> UlidGQL {
@@ -131,6 +132,7 @@ impl UserUpdatedEventDataGQL {
 
 /// A user deleted event
 #[derive(SimpleObject)]
+#[graphql(name = "UserDeletedEventDataGQL")]
 pub struct UserDeletedEventDataGQL {
     /// The user ID that was deleted
     id: UlidGQL,
@@ -176,6 +178,7 @@ impl From<&showtimes_events::m::UserDeletedEvent> for UserDeletedEventDataGQL {
 ///
 /// Older events still have the ID of the account that is gone.
 #[derive(SimpleObject)]
+#[graphql(name = "UserMergedEventDataGQL")]
 pub struct UserMergedEventDataGQL {
     /// The user ID that stays
     id: UlidGQL,

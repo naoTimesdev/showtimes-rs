@@ -11,7 +11,7 @@ pub struct ServerCreatedEventDataGQL {
     id: showtimes_shared::ulid::Ulid,
 }
 
-#[Object]
+#[Object(name = "ServerCreatedEventDataGQL")]
 impl ServerCreatedEventDataGQL {
     /// The server's ID
     async fn id(&self) -> UlidGQL {
@@ -38,6 +38,7 @@ impl ServerCreatedEventDataGQL {
 ///
 /// Not all fields will be present, only the fields that have been updated
 #[derive(SimpleObject)]
+#[graphql(name = "ServerUpdatedEventDataContentGQL")]
 pub struct ServerUpdatedEventDataContentGQL {
     /// The change in the server name
     name: Option<String>,
@@ -76,7 +77,7 @@ pub struct ServerUpdatedEventDataGQL {
     after: showtimes_events::m::ServerUpdatedDataEvent,
 }
 
-#[Object]
+#[Object(name = "ServerUpdatedEventDataGQL")]
 impl ServerUpdatedEventDataGQL {
     /// The server's ID
     async fn id(&self) -> UlidGQL {
@@ -109,6 +110,7 @@ impl ServerUpdatedEventDataGQL {
 
 /// A server deleted event
 #[derive(SimpleObject)]
+#[graphql(name = "ServerDeletedEventDataGQL")]
 pub struct ServerDeletedEventDataGQL {
     /// The server ID that was deleted
     id: UlidGQL,

@@ -41,6 +41,7 @@ static JST_TZ: LazyLock<jiff::tz::TimeZone> =
 
 /// The input information of an external metadata source
 #[derive(InputObject)]
+#[graphql(name = "ProjectCreateMetadataInputGQL")]
 pub struct ProjectCreateMetadataInputGQL {
     /// The ID of the external metadata source
     id: String,
@@ -93,6 +94,7 @@ impl CustomValidator<String> for ValidateRole {
 
 /// The input for roles information
 #[derive(InputObject)]
+#[graphql(name = "ProjectRoleInputGQL")]
 pub struct ProjectRoleInputGQL {
     /// The role key
     #[graphql(validator(custom = "ValidateRole"))]
@@ -117,6 +119,7 @@ pub enum ProjectRoleUpdateAction {
 
 /// The update information for a role
 #[derive(InputObject)]
+#[graphql(name = "ProjectRoleUpdateInputGQL")]
 pub struct ProjectRoleUpdateInputGQL {
     /// The role itself
     role: ProjectRoleInputGQL,
@@ -126,6 +129,7 @@ pub struct ProjectRoleUpdateInputGQL {
 
 /// The input assignees for a project
 #[derive(InputObject)]
+#[graphql(name = "ProjectAssigneeInputGQL")]
 pub struct ProjectAssigneeInputGQL {
     /// The user ID
     id: UlidGQL,
@@ -136,6 +140,7 @@ pub struct ProjectAssigneeInputGQL {
 
 /// The update information for a assignee for a project
 #[derive(InputObject)]
+#[graphql(name = "ProjectAssigneeUpdateInputGQL")]
 pub struct ProjectAssigneeUpdateInputGQL {
     /// The person itself
     ///
@@ -148,6 +153,7 @@ pub struct ProjectAssigneeUpdateInputGQL {
 
 /// The update information of a status on each role of a progress
 #[derive(InputObject)]
+#[graphql(name = "ProjectProgressStatusUpdateInputGQL")]
 pub struct ProjectProgressStatusUpdateInputGQL {
     /// The role key
     #[graphql(validator(custom = "ValidateRole"))]
@@ -164,6 +170,7 @@ pub struct ProjectProgressStatusUpdateInputGQL {
 /// This is only used in `projectUpdate` mutation, if you want to
 /// remove or add episode manually use `projectProgressUpdate` mutation
 #[derive(InputObject)]
+#[graphql(name = "ProjectProgressUpdateInputGQL")]
 pub struct ProjectProgressUpdateInputGQL {
     /// The episode number
     number: u64,
@@ -208,6 +215,7 @@ impl ProjectProgressUpdateInputGQL {
 
 /// The input object for creating a new project
 #[derive(InputObject)]
+#[graphql(name = "ProjectCreateInputGQL")]
 pub struct ProjectCreateInputGQL {
     /// The external metadata being used to create the project
     metadata: ProjectCreateMetadataInputGQL,
@@ -242,6 +250,7 @@ pub struct ProjectCreateInputGQL {
 /// 4. Update the progress
 /// 5. Update the poster + poster color
 #[derive(InputObject)]
+#[graphql(name = "ProjectUpdateInputGQL")]
 pub struct ProjectUpdateInputGQL {
     /// The title of the project
     #[graphql(validator(min_length = 1))]
@@ -309,6 +318,7 @@ impl ProjectUpdateInputGQL {
 ///
 /// Note: This can make the system out of sync with the external metadata.
 #[derive(InputObject)]
+#[graphql(name = "ProgressCreateInputGQL")]
 pub struct ProgressCreateInputGQL {
     /// The episode title
     number: u64,

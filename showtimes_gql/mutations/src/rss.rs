@@ -24,7 +24,6 @@ use crate::{
 #[graphql(name = "RSSFeedCreateInputGQL")]
 pub struct RSSFeedCreateInputGQL {
     /// The RSS URL
-    #[graphql(validator(url))]
     url: String,
     /// The attached server
     server: UlidGQL,
@@ -169,7 +168,6 @@ impl RSSFeedDisplayUpdateInputGQL {
 #[graphql(name = "RSSFeedUpdateInputGQL")]
 pub struct RSSFeedUpdateInputGQL {
     /// The RSS URL
-    #[graphql(validator(url))]
     url: Option<String>,
     /// The list of integration to add, update, or remove
     #[graphql(validator(custom = "IntegrationValidator::new()"))]

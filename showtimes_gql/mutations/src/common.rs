@@ -23,7 +23,7 @@ use showtimes_shared::ulid::Ulid;
 
 /// The list of possible integrations actions.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
-#[graphql(rename_items = "SCREAMING_SNAKE_CASE")]
+#[graphql(name = "IntegrationActionGQL", rename_items = "SCREAMING_SNAKE_CASE")]
 pub enum IntegrationActionGQL {
     /// Add
     Add,
@@ -40,6 +40,7 @@ pub enum IntegrationActionGQL {
 /// - When removing and no ID is found, it will be ignored
 /// - When adding, if the ID is found, it will be ignored
 #[derive(InputObject, Clone)]
+#[graphql(name = "IntegrationInputGQL")]
 pub struct IntegrationInputGQL {
     /// The integration ID or name
     pub(crate) id: String,

@@ -12,7 +12,7 @@ What changed, was replaced or was removed. Newest phase last.
 
 | Before | Now | Why |
 |---|---|---|
-| Own `async-graphql` fork | `async-graphql` 7.2 from crates.io | The fork only changed the hash map returned by data loaders |
+| Own `async-graphql` fork | Upstream `async-graphql` 8.0.0-rc.5, pinned to a commit | The fork only changed the hash map returned by data loaders. Types need a written out `name`: this version turns `UserGQL` into `UserGql` |
 | `jwt-lc-rs` | `jsonwebtoken` 12 with `aws-lc-rs` in FIPS mode | Maintained upstream, and it compiles with current toolchains |
 | `ahash` | The standard `HashMap` | Only needed because of the fork |
 

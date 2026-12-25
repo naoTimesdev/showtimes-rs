@@ -6,6 +6,7 @@ use showtimes_gql_common::{DbErrorExt, GQLErrorCode};
 
 /// The stats object for projects
 #[derive(SimpleObject)]
+#[graphql(name = "StatsProjectsGQL")]
 pub struct StatsProjectsGQL {
     /// The total projects
     total: u64,
@@ -24,7 +25,7 @@ pub struct StatsGQL {
     server: showtimes_db::m::Server,
 }
 
-#[Object]
+#[Object(name = "StatsGQL")]
 impl StatsGQL {
     /// Owners count in the server
     async fn owners(&self) -> u64 {

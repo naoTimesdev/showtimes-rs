@@ -11,7 +11,7 @@ pub struct CollabCreatedEventDataGQL {
     id: showtimes_shared::ulid::Ulid,
 }
 
-#[Object]
+#[Object(name = "CollabCreatedEventDataGQL")]
 impl CollabCreatedEventDataGQL {
     /// The collab's ID
     async fn id(&self) -> UlidGQL {
@@ -41,7 +41,7 @@ pub struct CollabAcceptedEventDataGQL {
     sync_id: showtimes_shared::ulid::Ulid,
 }
 
-#[Object]
+#[Object(name = "CollabAcceptedEventDataGQL")]
 impl CollabAcceptedEventDataGQL {
     /// The collab's ID
     async fn id(&self) -> UlidGQL {
@@ -73,6 +73,7 @@ impl CollabAcceptedEventDataGQL {
 
 /// A collab rejected event, this is done from the invitee side
 #[derive(SimpleObject)]
+#[graphql(name = "CollabRejectedEventDataGQL")]
 pub struct CollabRejectedEventDataGQL {
     /// The collab/invite ID that was rejected
     id: UlidGQL,
@@ -80,6 +81,7 @@ pub struct CollabRejectedEventDataGQL {
 
 /// A collab retracted event, this is done from the inviter side
 #[derive(SimpleObject)]
+#[graphql(name = "CollabRetractedEventDataGQL")]
 pub struct CollabRetractedEventDataGQL {
     /// The collab/invite ID that was retracted
     id: UlidGQL,
@@ -88,6 +90,7 @@ pub struct CollabRetractedEventDataGQL {
 /// The sync target that was deleted, this is just a mini information
 /// without the full server and project information.
 #[derive(SimpleObject)]
+#[graphql(name = "CollabDeletedEventDataSyncTargetGQL")]
 pub struct CollabDeletedEventDataSyncTargetGQL {
     server: UlidGQL,
     project: UlidGQL,
@@ -100,7 +103,7 @@ pub struct CollabDeletedEventDataGQL {
     is_deleted: bool,
 }
 
-#[Object]
+#[Object(name = "CollabDeletedEventDataGQL")]
 impl CollabDeletedEventDataGQL {
     /// The collab's ID
     async fn id(&self) -> UlidGQL {

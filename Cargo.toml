@@ -93,13 +93,13 @@ axum = { version = "0.8", default-features = false, features = [
     "tracing",
     "ws",
 ] }
-async-graphql = { version = "7.2", default-features = false, features = [
-    "unblock",
+async-graphql = { git = "https://github.com/async-graphql/async-graphql", rev = "82cd1f15c2a66c6134be6b93e3ac6331847934c6", default-features = false, features = [
     "dataloader",
     "graphiql",
     "tempfile",
+    "tokio",
 ] }
-async-graphql-axum = "7.2"
+async-graphql-axum = { git = "https://github.com/async-graphql/async-graphql", rev = "82cd1f15c2a66c6134be6b93e3ac6331847934c6" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"

@@ -11,6 +11,8 @@ What the bot and the UI will notice. The current schema is served at `/_/schema.
   as HTTP. The path is `/graphql/ws`. Guarded subscriptions work now.
 - A refreshed session (`X-Refresh-Token` in, `X-Refreshed-Token` out) can really be used now.
 - Internal database errors are no longer part of the error message. Use `extensions.code`.
+- When a required field fails, `data` is `null` as a whole, also if other fields in the same request worked. This is what
+  the GraphQL specification says. Check `errors` first.
 
 ## Accounts
 

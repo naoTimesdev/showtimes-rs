@@ -2,11 +2,20 @@
 
 use std::{collections::HashMap, ops::Deref};
 
-use async_graphql::{FieldError, dataloader::Loader};
+use async_graphql::{
+    FieldError,
+    dataloader::{DataLoader, Loader},
+    runtime::{TokioSpawner, TokioTimer},
+};
 use showtimes_db::{DatabaseShared, collabs, m, premiums, projects, rss, servers, users};
 use showtimes_shared::ulid::Ulid;
 
 use crate::{DbErrorExt, GQLErrorCode};
+
+/// Make a loader ready to use, this has to be called on the Tokio runtime
+pub fn start<T>(loader: T) -> DataLoader<T> {
+    DataLoader::new(loader, TokioSpawner::current(), TokioTimer::default())
+}
 
 macro_rules! data_loaders {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(

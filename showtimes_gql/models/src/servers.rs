@@ -19,7 +19,7 @@ use super::{projects::ProjectGQL, users::UserGQL};
 ///
 /// There is no "normal" user, as all users are considered normal.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord)]
-#[graphql(remote = "showtimes_db::m::UserPrivilege")]
+#[graphql(name = "UserPrivilegeGQL", remote = "showtimes_db::m::UserPrivilege")]
 pub enum UserPrivilegeGQL {
     /// A project manager on a server
     ///
@@ -61,7 +61,7 @@ pub struct ServerUserGQL {
     top_server: showtimes_shared::ulid::Ulid,
 }
 
-#[Object]
+#[Object(name = "ServerUserGQL")]
 impl ServerUserGQL {
     /// The complete user information
     async fn user(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<UserGQL> {
@@ -122,7 +122,7 @@ pub struct ServerGQL {
     disable_projects: bool,
 }
 
-#[Object]
+#[Object(name = "ServerGQL")]
 impl ServerGQL {
     /// The server's ID
     async fn id(&self) -> UlidGQL {
@@ -251,7 +251,7 @@ pub struct ServerPremiumGQL {
     current_user: Option<showtimes_shared::ulid::Ulid>,
 }
 
-#[Object]
+#[Object(name = "ServerPremiumGQL")]
 impl ServerPremiumGQL {
     /// The server premium ID instance
     async fn id(&self) -> UlidGQL {

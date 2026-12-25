@@ -40,7 +40,7 @@ pub struct APIKeyDataGQL {
     capabilities: Vec<APIKeyCapabilityGQL>,
 }
 
-#[Object]
+#[Object(name = "UserGQL")]
 impl UserGQL {
     /// The user's ID
     async fn id(&self) -> UlidGQL {
@@ -252,6 +252,7 @@ impl UserGQL {
 
 /// A user session object
 #[derive(SimpleObject)]
+#[graphql(name = "UserSessionGQL")]
 pub struct UserSessionGQL {
     /// The user object
     user: UserGQL,
@@ -286,6 +287,7 @@ impl UserSessionGQL {
 
 /// A Discord user that is connected to an account
 #[derive(SimpleObject)]
+#[graphql(name = "DiscordUserGQL")]
 pub struct DiscordUserGQL {
     /// The Discord ID
     id: String,
@@ -297,6 +299,7 @@ pub struct DiscordUserGQL {
 
 /// Another account that will be merged, once it is confirmed
 #[derive(SimpleObject)]
+#[graphql(name = "AccountMergeGQL")]
 pub struct AccountMergeGQL {
     /// The token for `confirmAccountMerge`, it works for 10 minutes
     token: String,
@@ -315,6 +318,7 @@ impl AccountMergeGQL {
 
 /// The result of connecting a Discord user
 #[derive(SimpleObject)]
+#[graphql(name = "ConnectDiscordGQL")]
 pub struct ConnectDiscordGQL {
     /// The current user
     user: UserGQL,
@@ -331,6 +335,7 @@ impl ConnectDiscordGQL {
 
 /// A passkey to log in with
 #[derive(SimpleObject)]
+#[graphql(name = "PasskeyGQL")]
 pub struct PasskeyGQL {
     /// The ID, to remove it
     id: UlidGQL,
@@ -356,6 +361,7 @@ impl From<showtimes_db::m::Passkey> for PasskeyGQL {
 
 /// A challenge for the passkey of a user
 #[derive(SimpleObject)]
+#[graphql(name = "PasskeyChallengeGQL")]
 pub struct PasskeyChallengeGQL {
     /// Send this back together with the answer of the browser, it works once and for 5 minutes
     pub token: String,

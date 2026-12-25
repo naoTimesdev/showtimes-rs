@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use async_graphql::{EmptySubscription, Request, Schema, dataloader::DataLoader};
+use async_graphql::{EmptySubscription, Request, Schema};
 use serde_json::{Value, json};
 use showtimes_db::{
     DatabaseShared, MIGRATOR, collabs, m::*, premiums, projects, rss, servers, users,
@@ -33,7 +33,7 @@ impl Api {
             .data(Arc::new(storage));
         macro_rules! loaders {
             ($($loader:ident),+) => {$(
-                schema = schema.data(DataLoader::new($loader::new(&db), tokio::spawn));
+                schema = schema.data(start($loader::new(&db)));
             )+};
         }
         loaders!(

@@ -265,6 +265,7 @@ impl From<AnilistFuzzyDate> for ExternalSearchFuzzyDate {
 
 /// The list of defualt roles that can be used
 #[derive(SimpleObject)]
+#[graphql(name = "DefaultRolesGQL")]
 struct DefaultRolesGQL {
     /// The list of default roles
     roles: Vec<RoleGQL>,

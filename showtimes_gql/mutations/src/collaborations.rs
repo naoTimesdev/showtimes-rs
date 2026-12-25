@@ -23,6 +23,7 @@ use crate::{begin, events_by, push_collab_left, server_with_privilege};
 
 /// The input to start a collaboration
 #[derive(InputObject)]
+#[graphql(name = "CollaborationRequestInputGQL")]
 pub struct CollaborationRequestInputGQL {
     /// The original project request
     project: UlidGQL,

@@ -35,6 +35,7 @@ const HOUR: i64 = 60 * MINUTE;
 
 /// The input to create an account
 #[derive(InputObject)]
+#[graphql(name = "UserRegisterInputGQL")]
 pub struct UserRegisterInputGQL {
     /// The name that others see
     #[graphql(validator(min_length = 3, max_length = 128))]
