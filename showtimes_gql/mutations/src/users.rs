@@ -1,18 +1,15 @@
-use std::sync::Arc;
-
 use async_graphql::{InputObject, Upload, dataloader::DataLoader};
 use showtimes_db::{
-    m::{APIKey, APIKeyCapability, APIKeyHashed, DiscordUser, User, UserKind},
+    m::{APIKey, APIKeyCapability, APIKeyHashed, User, UserKind},
     sqlx::PgConnection,
     users,
 };
-use showtimes_events::m::{EventKind, UserCreatedEvent, UserUpdatedDataEvent, UserUpdatedEvent};
+use showtimes_events::m::{EventKind, UserUpdatedDataEvent, UserUpdatedEvent};
 use showtimes_gql_common::{
-    APIKeyCapabilityGQL, APIKeyGQL, DbErrorExt, GQLErrorCode, GQLErrorExt, UserKindGQL,
+    APIKeyCapabilityGQL, APIKeyGQL, DbErrorExt, GQLErrorCode, UserKindGQL,
     data_loader::UserDataLoader, errors::GQLError,
 };
-use showtimes_gql_models::users::{APIKeyDataGQL, UserGQL, UserSessionGQL};
-use showtimes_session::{manager::SharedSessionManager, oauth2::discord::DiscordClient};
+use showtimes_gql_models::users::{APIKeyDataGQL, UserGQL};
 use showtimes_shared::ulid::Ulid;
 
 use crate::{begin, events_by, is_string_set, store_image};
@@ -130,7 +127,7 @@ async fn load_target(
     Ok(target)
 }
 
-async fn lock_user(tx: &mut PgConnection, id: Ulid) -> async_graphql::Result<User> {
+pub async fn lock_user(tx: &mut PgConnection, id: Ulid) -> async_graphql::Result<User> {
     Ok(users::find_for_update(tx, &[id])
         .await
         .db_error(GQLErrorCode::UserRequestFails)?
@@ -315,142 +312,4 @@ pub async fn mutate_users_create_api_key(
         .db_error(GQLErrorCode::UserUpdateError)?;
 
     Ok(APIKeyDataGQL::new(new_key, capabilities))
-}
-
-/// Log a user in
-pub async fn start_session(
-    ctx: &async_graphql::Context<'_>,
-    user: &User,
-    with_refresh: bool,
-) -> async_graphql::Result<UserSessionGQL> {
-    let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
-    let manager = ctx.data_unchecked::<SharedSessionManager>();
-    let signer = ctx.data_unchecked::<showtimes_session::SharedSigner>();
-
-    let (session, refresh_token) =
-        showtimes_session::create_session(user.id, config.jwt.get_expiration() as i64, signer)
-            .extend_error(GQLErrorCode::SessionCreateError, |e| {
-                e.set("id", user.id.to_string())
-            })?;
-
-    manager
-        .set_session(session.get_token(), session.get_claims())
-        .await
-        .extend_error(GQLErrorCode::SessionStoreError, |e| {
-            e.set("id", user.id.to_string())
-        })?;
-    let session_gql = UserSessionGQL::new(user, session.get_token());
-    if !with_refresh {
-        return Ok(session_gql);
-    }
-
-    manager
-        .set_refresh_session(&refresh_token, session.get_token())
-        .await
-        .extend_error(GQLErrorCode::SessionRefreshStoreError, |e| {
-            e.set("id", user.id.to_string())
-        })?;
-    Ok(session_gql.with_refresh_token(&refresh_token))
-}
-
-pub async fn mutate_users_authenticate(
-    ctx: &async_graphql::Context<'_>,
-    token: String,
-    state: String,
-) -> async_graphql::Result<UserSessionGQL> {
-    let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
-    let signer = ctx.data_unchecked::<showtimes_session::SharedSigner>();
-    let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
-
-    showtimes_session::verify_session(
-        &state,
-        signer,
-        showtimes_session::ShowtimesAudience::DiscordAuth,
-    )
-    .map_err(|err| {
-        let code = match err.kind() {
-            showtimes_session::SessionErrorKind::ExpiredSignature => GQLErrorCode::ExpiredToken,
-            showtimes_session::SessionErrorKind::InvalidAudience => {
-                GQLErrorCode::UserInvalidAudience
-            }
-            showtimes_session::SessionErrorKind::InvalidSignature => {
-                GQLErrorCode::UserInvalidSignature
-            }
-            _ => GQLErrorCode::InvalidToken,
-        };
-        GQLError::new(err.to_string(), code)
-    })?;
-
-    let exchanged = discord
-        .exchange_code(&token, &config.discord.redirect_url)
-        .await
-        .map_err(|err| GQLError::new(err.to_string(), GQLErrorCode::SessionExchangeError))?;
-    let profile = discord
-        .get_user(&exchanged.access_token)
-        .await
-        .map_err(|err| GQLError::new(err.to_string(), GQLErrorCode::SessionUserInfoError))?;
-
-    let expires_in = jiff::SignedDuration::from_secs(exchanged.expires_in as i64);
-    let expires_at = jiff::Timestamp::now()
-        .checked_add(expires_in)
-        .unwrap_or(jiff::Timestamp::MAX);
-    let discord_user = DiscordUser {
-        id: profile.id.clone(),
-        username: profile.username.clone(),
-        avatar: profile.avatar,
-        access_token: Some(exchanged.access_token),
-        refresh_token: exchanged.refresh_token,
-        expires_at: Some(expires_at.as_second()),
-    };
-
-    let mut tx = begin(ctx).await?;
-    let known = users::find_by_discord_ids(&mut *tx, &[profile.id])
-        .await
-        .db_error(GQLErrorCode::UserRequestFails)?
-        .pop();
-
-    let (user, events) = match known {
-        Some(known) => {
-            let mut user = lock_user(&mut tx, known.id).await?;
-            let mut before = UserUpdatedDataEvent::default();
-            let mut after = UserUpdatedDataEvent::default();
-
-            if let Some(old) = &user.discord_meta {
-                before.set_discord_meta(old);
-            }
-            after.set_discord_meta(&discord_user);
-            user.discord_meta = Some(discord_user);
-
-            // This account was made for them, until now
-            if !user.registered {
-                before.set_name(&user.username);
-                user.username = profile.username;
-                after.set_name(&user.username);
-                user.registered = true;
-            }
-
-            users::save(&mut tx, &mut user)
-                .await
-                .db_error(GQLErrorCode::UserUpdateError)?;
-            let event = UserUpdatedEvent::new(user.id, before, after);
-            let mut events = events_by(&user);
-            events.push(EventKind::UserUpdated, event);
-            (user, events)
-        }
-        None => {
-            let mut user = User::new(profile.username, Some(discord_user));
-            users::save(&mut tx, &mut user)
-                .await
-                .db_error(GQLErrorCode::UserCreateError)?;
-            let mut events = events_by(&user);
-            events.push(EventKind::UserCreated, UserCreatedEvent::from(&user));
-            (user, events)
-        }
-    };
-    events
-        .commit(tx)
-        .await
-        .db_error(GQLErrorCode::UserUpdateError)?;
-
-    start_session(ctx, &user, true).await
 }

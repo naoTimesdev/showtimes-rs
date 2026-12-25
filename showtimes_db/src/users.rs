@@ -39,6 +39,11 @@ impl FromRow<'_, PgRow> for User {
             api_key: row.json("api_keys")?,
             kind: row.enumeration("kind")?,
             discord_meta,
+            email: row.try_get("email")?,
+            email_verified_at: row
+                .try_get::<Option<jiff_sqlx::Timestamp>, _>("email_verified_at")?
+                .map(|at| at.to_jiff()),
+            password_hash: row.try_get("password_hash")?,
             registered: row.try_get("registered")?,
             created: row.timestamp("created")?,
             updated: row.timestamp("updated")?,
@@ -107,6 +112,17 @@ pub async fn find_by_discord_ids(
         .await
 }
 
+/// Find the user that logs in with this email
+pub async fn find_by_email(db: impl PgExecutor<'_>, email: &str) -> sqlx::Result<Option<User>> {
+    QueryBuilder::new(SELECT)
+        .push("lower(t.email) = lower(")
+        .push_bind(email)
+        .push(")")
+        .build_query_as()
+        .fetch_optional(db)
+        .await
+}
+
 pub async fn find_by_api_keys(
     db: impl PgExecutor<'_>,
     keys: &[showtimes_shared::APIKey],
@@ -143,8 +159,9 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO users (
             id, username, avatar, kind, registered, discord_id, discord_username, discord_avatar,
-            discord_access_token, discord_refresh_token, discord_expires_at, created, updated
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            discord_access_token, discord_refresh_token, discord_expires_at, created, updated,
+            email, email_verified_at, password_hash
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
         ON CONFLICT (id) DO UPDATE SET
             username = excluded.username,
             avatar = excluded.avatar,
@@ -156,6 +173,9 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
             discord_access_token = excluded.discord_access_token,
             discord_refresh_token = excluded.discord_refresh_token,
             discord_expires_at = excluded.discord_expires_at,
+            email = excluded.email,
+            email_verified_at = excluded.email_verified_at,
+            password_hash = excluded.password_hash,
             updated = excluded.updated",
     )
     .bind(ulid_to_uuid(user.id))
@@ -171,6 +191,9 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
     .bind(discord.and_then(|d| d.expires_at))
     .bind(jiff_sqlx::Timestamp::from(user.created))
     .bind(jiff_sqlx::Timestamp::from(user.updated))
+    .bind(&user.email)
+    .bind(user.email_verified_at.map(jiff_sqlx::Timestamp::from))
+    .bind(&user.password_hash)
     .execute(&mut *db)
     .await?;
 
@@ -188,6 +211,55 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
     .execute(db)
     .await?;
 
+    Ok(())
+}
+
+/// Move the memberships and roles of one user to another, then delete the first one.
+///
+/// The rest of the user (API keys, Discord, ...) is part of [`User`]: change and save `keep` after
+/// this. Both have to be locked with [`find_for_update`].
+pub async fn merge(db: &mut PgConnection, keep: Ulid, gone: Ulid) -> sqlx::Result<()> {
+    let (keep, gone) = (ulid_to_uuid(keep), ulid_to_uuid(gone));
+
+    // Someone who changes these at the same time would save the old members or roles again
+    for table in [
+        "servers t WHERE EXISTS (SELECT 1 FROM server_members m WHERE m.server_id = t.id AND m.user_id = $1)",
+        "projects t WHERE EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = $1)",
+    ] {
+        QueryBuilder::<Postgres>::new("SELECT 1 FROM ")
+            .push(table)
+            .push(" ORDER BY t.id FOR UPDATE")
+            .build()
+            .bind(gone)
+            .execute(&mut *db)
+            .await?;
+    }
+
+    // In both: the higher privilege, and the projects of both
+    sqlx::query(
+        "INSERT INTO server_members AS m (server_id, user_id, privilege, extras, position)
+        SELECT server_id, $1, privilege, extras, position FROM server_members WHERE user_id = $2
+        ON CONFLICT (server_id, user_id) DO UPDATE SET
+            privilege = (
+                SELECT p FROM unnest(ARRAY['Owner', 'Admin', 'Manager', 'ProjectManager'])
+                    WITH ORDINALITY AS ranked (p, rank)
+                WHERE p IN (m.privilege, excluded.privilege) ORDER BY rank LIMIT 1
+            ),
+            extras = ARRAY(SELECT unnest(m.extras) UNION SELECT unnest(excluded.extras))",
+    )
+    .bind(keep)
+    .bind(gone)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("UPDATE project_roles SET assignee_id = $1 WHERE assignee_id = $2")
+        .bind(keep)
+        .bind(gone)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(gone)
+        .execute(db)
+        .await?;
     Ok(())
 }
 

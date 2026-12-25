@@ -1,16 +1,19 @@
-use std::sync::{Arc, OnceLock};
+use std::{
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    sync::{Arc, OnceLock},
+};
 
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
 use axum::{
-    extract::{State, WebSocketUpgrade},
+    extract::{ConnectInfo, State, WebSocketUpgrade},
     http::{HeaderMap, HeaderValue},
     response::{Html, IntoResponse, Response},
 };
 use showtimes_db::{DatabaseShared, m::User, users};
 use showtimes_gql_common::{
-    ALL_WEBSOCKET_PROTOCOLS, Data as GQLData, DataLoader, DbErrorExt, Error, GQLErrorCode,
-    GQLErrorExt, GQLResponse, GraphiQLSource, Result as GQLResult, SchemaBuilder, data_loader,
-    errors::GQLError, graphiql_plugin_explorer,
+    ALL_WEBSOCKET_PROTOCOLS, ClientIp, Data as GQLData, DataLoader, DbErrorExt, Error,
+    GQLErrorCode, GQLErrorExt, GQLResponse, GraphiQLSource, Result as GQLResult, SchemaBuilder,
+    data_loader, errors::GQLError, graphiql_plugin_explorer,
 };
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
@@ -193,15 +196,34 @@ async fn load_request_user(
     }
 }
 
+/// The address to limit login attempts by
+fn client_ip(peer: SocketAddr, headers: &HeaderMap, trusted_proxy: bool) -> ClientIp {
+    // Clients can send this header too, only the last entry is from our proxy
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .filter(|_| trusted_proxy)
+        .and_then(|value| value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
+    let ip: IpAddr = forwarded.unwrap_or(peer.ip()).to_canonical();
+    ClientIp(match ip {
+        IpAddr::V4(ip) => ip.to_string(),
+        // One person has a whole /64 of these
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).to_string(),
+    })
+}
+
 /// The main GraphQL handler
 ///
 /// This handler will handle all GraphQL requests, it will also handle the authentication
 pub async fn graphql_handler(
     State(state): State<SharedShowtimesState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     req: GraphQLRequest,
 ) -> GraphQLResponse {
-    let mut req = req.into_inner();
+    let ip = client_ip(peer, &headers, state.config.trusted_proxy);
+    let mut req = req.into_inner().data(ip);
 
     if let Some((kind, token)) = get_token_or_bearer(&headers, &state.config) {
         match state.session.get_session(token, kind).await {
@@ -332,4 +354,23 @@ async fn on_ws_init(
 
 fn error_response(error: Error) -> GraphQLResponse {
     GQLResponse::from_errors(vec![error.into_server_error(Default::default())]).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_client_ip() {
+        let mut headers = HeaderMap::new();
+        let peer = "10.0.0.1:1234".parse().unwrap();
+        assert_eq!(client_ip(peer, &headers, true).0, "10.0.0.1");
+        headers.append("x-forwarded-for", "1.1.1.1, 2.2.2.2".parse().unwrap());
+        assert_eq!(client_ip(peer, &headers, true).0, "2.2.2.2");
+        assert_eq!(client_ip(peer, &headers, false).0, "10.0.0.1");
+        headers.append("x-forwarded-for", "2001:db8::1:2:3:4".parse().unwrap());
+        assert_eq!(client_ip(peer, &headers, true).0, "2001:db8::");
+        headers.append("x-forwarded-for", "nonsense".parse().unwrap());
+        assert_eq!(client_ip(peer, &headers, true).0, "10.0.0.1");
+    }
 }

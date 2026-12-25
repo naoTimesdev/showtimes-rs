@@ -12,6 +12,28 @@ What the bot and the UI will notice. The current schema is served at `/_/schema.
 - A refreshed session (`X-Refresh-Token` in, `X-Refreshed-Token` out) can really be used now.
 - Internal database errors are no longer part of the error message. Use `extensions.code`.
 
+## Accounts
+
+The rules are in [09](09-accounts-and-login.md).
+
+| Mutation | What it does |
+|---|---|
+| `registerUser`, `loginWithPassword` | Return a session, like `auth` does |
+| `setPassword` | Sets or changes the password, and the email. Every other session ends, so use the returned one |
+| `requestEmailVerification`, `verifyEmail` | Needs SMTP. The link in the email is `{ui_url}/verify-email?token=…` |
+| `requestPasswordReset`, `resetPassword` | Needs SMTP. The link in the email is `{ui_url}/reset-password?token=…` |
+| `discordConnectUrl` | The page of Discord to send a signed-in user to |
+| `connectDiscord` | Use this instead of `auth` when the user returns from there. If `merge` is set, show `merge.user` and ask first |
+| `confirmAccountMerge` | Merges, with `merge.token`. It works once and for 10 minutes |
+| `disconnectDiscord` | Needs a password |
+
+- Discord returns to the same page after a login and after connecting. The UI has to remember which one it started.
+- `User` has `email`, `emailVerified`, `hasPassword` and `discord`. They are `null` for other users.
+- New error codes: `105` too many attempts, `1020` wrong email or password, `1021` log in with the password and connect
+  Discord, `1022` another Discord user is connected, `1023` the Discord user belongs to an account with a password,
+  `1024` the server cannot send emails.
+- `userMerged` and `watchUserMerged` tell which user ID became which.
+
 ## Queries
 
 - `projects` has a `search` argument: part of the title or of an alias, ignoring case and full-width or half-width forms.

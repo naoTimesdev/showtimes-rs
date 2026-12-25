@@ -1,0 +1,678 @@
+//! Tests for logging in and connecting Discord, with a stand-in for Discord and the mail server.
+//!
+//! These need Valkey too, at `VALKEY_URL` or the default port.
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use async_graphql::{EmptySubscription, Request, Schema, dataloader::DataLoader};
+use axum::{Form, Json, Router, http::HeaderMap, routing};
+use serde_json::{Value, json};
+use showtimes_db::{DatabaseShared, MIGRATOR, m::*, projects, servers, users};
+use showtimes_gql_common::{ClientIp, data_loader::*};
+use showtimes_gql_mutations::MutationRoot;
+use showtimes_gql_queries::QueryRoot;
+use showtimes_session::{
+    Algorithm, ShowtimesUserSession,
+    mail::Mailer,
+    manager::{SessionKind, SessionManager, SharedSessionManager},
+    oauth2::discord::DiscordClient,
+    signer::Signer,
+};
+use showtimes_shared::{Config, config::Email, ulid::Ulid};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    sync::{Mutex, mpsc},
+};
+
+const PASSWORD: &str = "correct horse";
+
+struct Api {
+    db: DatabaseShared,
+    schema: Schema<QueryRoot, MutationRoot, EmptySubscription>,
+    sessions: SharedSessionManager,
+    mails: Mutex<mpsc::UnboundedReceiver<String>>,
+    /// Valkey is shared by all tests, so attempts are counted for this name
+    name: String,
+}
+
+/// The code is `<Discord ID>` or `<Discord ID>,<verified email>`, and becomes the access token
+async fn fake_discord() -> String {
+    let token = |Form(form): Form<HashMap<String, String>>| async move {
+        Json(json!({
+            "access_token": form["code"], "token_type": "Bearer", "expires_in": 3600, "scope": ""
+        }))
+    };
+    let me = |headers: HeaderMap| async move {
+        let token = headers["authorization"].to_str().unwrap();
+        let mut parts = token.trim_start_matches("Bearer ").split(',');
+        let id = parts.next().unwrap();
+        let email = parts.next();
+        Json(json!({
+            "id": id, "username": format!("discord {id}"), "discriminator": "0",
+            "email": email, "verified": email.is_some(),
+        }))
+    };
+    let app = Router::new()
+        .route("/oauth2/token", routing::post(token))
+        .route("/users/@me", routing::get(me));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    address
+}
+
+/// Accepts every email, and passes on the token in it
+async fn fake_mail_server(tokens: mpsc::UnboundedSender<String>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("smtp://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (read, mut write) = stream.split();
+            let mut lines = BufReader::new(read).lines();
+            write.write_all(b"220 test\r\n").await.unwrap();
+            let mut body = None::<String>;
+            while let Ok(Some(line)) = lines.next_line().await {
+                let answer: &[u8] = match line.as_str() {
+                    "DATA" => {
+                        body = Some(String::new());
+                        b"354 go on\r\n"
+                    }
+                    "." => {
+                        // Long lines are sent as quoted-printable
+                        let body = body.take().unwrap().replace("=\n", "").replace("=3D", "=");
+                        let (_, token) = body.split_once("?token=").unwrap();
+                        let token = token.lines().next().unwrap().to_string();
+                        tokens.send(token).unwrap();
+                        b"250 ok\r\n"
+                    }
+                    text => match &mut body {
+                        Some(body) => {
+                            *body += text;
+                            *body += "\n";
+                            continue;
+                        }
+                        None => b"250 ok\r\n",
+                    },
+                };
+                if write.write_all(answer).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    address
+}
+
+impl Api {
+    async fn new(db: DatabaseShared) -> Self {
+        let config: Config = toml::from_str(include_str!("../../../config.toml.example")).unwrap();
+        let valkey =
+            std::env::var("VALKEY_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
+        let client = Arc::new(redis::Client::open(valkey).unwrap());
+        let signer = Arc::new(Signer::from_secret(Algorithm::HS256, b"test").unwrap());
+        let sessions = SessionManager::new(&client, &signer)
+            .await
+            .expect("the tests need Valkey, set VALKEY_URL");
+        let sessions = Arc::new(sessions);
+        let discord = DiscordClient::new("id", "secret").with_base_url(fake_discord().await);
+        let (sender, mails) = mpsc::unbounded_channel();
+        let mailer = Mailer::new(&Email {
+            smtp_url: fake_mail_server(sender).await,
+            from: "Test <test@example.com>".into(),
+            ui_url: "https://example.com/".into(),
+        })
+        .unwrap();
+
+        let schema = Schema::build(QueryRoot, MutationRoot, EmptySubscription)
+            .data(db.clone())
+            .data(Arc::new(config))
+            .data(sessions.clone())
+            .data(Arc::new(discord))
+            .data(mailer)
+            .data(DataLoader::new(UserDataLoader::new(&db), tokio::spawn))
+            .data(DataLoader::new(ServerDataLoader::new(&db), tokio::spawn))
+            .data(DataLoader::new(ProjectDataLoader::new(&db), tokio::spawn))
+            .finish();
+        Self {
+            db,
+            schema,
+            sessions,
+            mails: Mutex::new(mails),
+            name: showtimes_shared::ulid_serializer::default().to_string(),
+        }
+    }
+
+    fn email(&self, name: &str) -> String {
+        format!("{name}@{}.example.com", self.name)
+    }
+
+    async fn session(&self, token: &str) -> Option<ShowtimesUserSession> {
+        self.sessions
+            .get_session(token, SessionKind::Bearer)
+            .await
+            .ok()
+    }
+
+    /// The first field of the answer, or the code of the first error (0 if it has none)
+    async fn run(&self, token: Option<&str>, query: &str) -> Result<Value, i64> {
+        let mut request = Request::new(query).data(ClientIp(self.name.clone()));
+        if let Some(token) = token {
+            let session = self.session(token).await.expect("the session ended");
+            let id = Ulid::from_string(session.get_claims().get_metadata()).unwrap();
+            request = request.data(self.reload(id).await).data(session);
+        }
+        let response = serde_json::to_value(self.schema.execute(request).await).unwrap();
+        match response.pointer("/errors/0") {
+            None => Ok(response["data"]
+                .as_object()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .clone()),
+            Some(error) => Err(error
+                .pointer("/extensions/code")
+                .and_then(|code| code.as_i64())
+                .unwrap_or_default()),
+        }
+    }
+
+    async fn reload(&self, id: Ulid) -> User {
+        users::find_by_ids(&self.db, &[id])
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+    }
+
+    /// Create an account, returns the ID and the session token
+    async fn register(&self, name: &str) -> (Ulid, String) {
+        let query = format!(
+            r#"mutation {{ registerUser(input: {{
+                username: "{name}", email: "{}", password: "{PASSWORD}"
+            }}) {{ token user {{ id }} }} }}"#,
+            self.email(name)
+        );
+        login_result(self.run(None, &query).await.unwrap())
+    }
+
+    async fn login(&self, email: &str, password: &str) -> Result<Value, i64> {
+        let query = format!(
+            r#"mutation {{ loginWithPassword(email: "{email}", password: "{password}") {{
+                token refreshToken user {{ id email emailVerified hasPassword }}
+            }} }}"#
+        );
+        self.run(None, &query).await
+    }
+
+    async fn login_discord(&self, code: &str) -> Result<(Ulid, String), i64> {
+        let state = showtimes_session::create_discord_session_state("", self.sessions.get_signer())
+            .unwrap();
+        let query = format!(
+            r#"mutation {{ auth(token: "{code}", state: "{state}") {{ token user {{ id }} }} }}"#
+        );
+        self.run(None, &query).await.map(login_result)
+    }
+
+    /// The state from the address that the user is sent to
+    async fn connect_state(&self, token: &str) -> String {
+        let url = self.run(Some(token), "mutation { discordConnectUrl }");
+        let url = url.await.unwrap();
+        let (_, state) = url.as_str().unwrap().split_once("&state=").unwrap();
+        state.split('&').next().unwrap().to_string()
+    }
+
+    async fn connect(&self, token: &str, code: &str) -> Result<Value, i64> {
+        let state = self.connect_state(token).await;
+        self.connect_with(token, code, &state).await
+    }
+
+    async fn connect_with(&self, token: &str, code: &str, state: &str) -> Result<Value, i64> {
+        let query = format!(
+            r#"mutation {{ connectDiscord(token: "{code}", state: "{state}") {{
+                user {{ discord {{ id }} }} merge {{ token user {{ id username }} }}
+            }} }}"#
+        );
+        self.run(Some(token), &query).await
+    }
+
+    async fn confirm(&self, token: &str, merge: &str) -> Result<Value, i64> {
+        let query = format!(
+            r#"mutation {{ confirmAccountMerge(token: "{merge}") {{ discord {{ id }} }} }}"#
+        );
+        self.run(Some(token), &query).await
+    }
+
+    /// The token in the next email
+    async fn mail(&self) -> String {
+        let mut mails = self.mails.lock().await;
+        tokio::time::timeout(Duration::from_secs(5), mails.recv())
+            .await
+            .expect("no email was sent")
+            .unwrap()
+    }
+
+    async fn no_mail(&self) {
+        let mut mails = self.mails.lock().await;
+        let mail = tokio::time::timeout(Duration::from_millis(500), mails.recv()).await;
+        assert!(mail.is_err(), "an email was sent");
+    }
+
+    async fn verify_email(&self, token: &str) -> Result<Value, i64> {
+        let query = format!(r#"mutation {{ verifyEmail(token: "{token}") {{ success }} }}"#);
+        self.run(None, &query).await
+    }
+
+    async fn request_reset(&self, email: &str) {
+        let query =
+            format!(r#"mutation {{ requestPasswordReset(email: "{email}") {{ success }} }}"#);
+        self.run(None, &query).await.unwrap();
+    }
+
+    async fn reset(&self, token: &str, password: &str) -> Result<Value, i64> {
+        let query = format!(
+            r#"mutation {{ resetPassword(token: "{token}", password: "{password}") {{ token }} }}"#
+        );
+        self.run(None, &query).await
+    }
+
+    async fn save(&self, user: &mut User) {
+        let mut conn = self.db.acquire().await.unwrap();
+        users::save(&mut conn, user).await.unwrap();
+    }
+
+    async fn server(&self, members: Vec<ServerUser>) -> Server {
+        let mut server = Server::new("A server", members);
+        let mut conn = self.db.acquire().await.unwrap();
+        servers::save(&mut conn, &mut server).await.unwrap();
+        server
+    }
+}
+
+fn login_result(result: Value) -> (Ulid, String) {
+    let id = Ulid::from_string(result["user"]["id"].as_str().unwrap()).unwrap();
+    (id, result["token"].as_str().unwrap().to_string())
+}
+
+/// Sessions know the second they started in, only older ones can be ended
+async fn next_second() {
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn register_and_log_in(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, _) = api.register("alice").await;
+    let email = api.email("alice");
+
+    let result = api.login(&email.to_uppercase(), PASSWORD).await.unwrap();
+    assert!(result["refreshToken"].is_string());
+    let user = json!({
+        "id": id.to_string(), "email": email, "emailVerified": false, "hasPassword": true
+    });
+    assert_eq!(result["user"], user);
+
+    // A wrong password looks the same as no account
+    assert_eq!(api.login(&email, "wrong horse").await, Err(1020));
+    assert_eq!(api.login(&api.email("bob"), PASSWORD).await, Err(1020));
+
+    let register = |email: &str, password: &str| {
+        format!(
+            r#"mutation {{ registerUser(input: {{
+                username: "alice", email: "{email}", password: "{password}"
+            }}) {{ token }} }}"#
+        )
+    };
+    let taken = register(&email.to_uppercase(), PASSWORD);
+    assert_eq!(api.run(None, &taken).await, Err(1002));
+    let not_an_email = register("alice", PASSWORD);
+    assert_eq!(api.run(None, &not_an_email).await, Err(102));
+    let short = register(&api.email("carol"), "short");
+    assert_eq!(api.run(None, &short).await, Err(0));
+
+    // Someone who only uses Discord has no password that could be guessed
+    let mut discord_only = User::new("dave".into(), Some(DiscordUser::new("1", "dave")));
+    discord_only.email = Some(api.email("dave"));
+    api.save(&mut discord_only).await;
+    assert_eq!(api.login(&api.email("dave"), "").await, Err(1020));
+    assert_eq!(
+        api.login(&api.email("dave"), "no password").await,
+        Err(1020)
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn others_do_not_see_the_login(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (alice, session) = api.register("alice").await;
+    let (bob, _) = api.register("bob").await;
+    let members = [alice, bob].map(|id| ServerUser::new(id, UserPrivilege::Admin));
+    api.server(members.to_vec()).await;
+
+    let query = "{ servers { nodes { owners { user {
+        username email emailVerified hasPassword discord { id }
+    } } } } }";
+    let seen = api.run(Some(&session), query).await.unwrap();
+    let seen = &seen["nodes"][0]["owners"][1]["user"];
+    let expected = json!({
+        "username": "bob", "email": null, "emailVerified": null, "hasPassword": null, "discord": null
+    });
+    assert_eq!(seen, &expected);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn guessing_passwords_is_limited(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    api.register("alice").await;
+    let email = api.email("alice");
+    for _ in 0..10 {
+        assert_eq!(api.login(&email, "wrong horse").await, Err(1020));
+    }
+    // Not even the right one works now, also with another spelling
+    assert_eq!(api.login(&email, PASSWORD).await, Err(105));
+    assert_eq!(api.login(&email.to_uppercase(), PASSWORD).await, Err(105));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_new_password_ends_other_sessions(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, old) = api.register("alice").await;
+    let refresh = api.login(&api.email("alice"), PASSWORD).await.unwrap();
+    let refresh = refresh["refreshToken"].as_str().unwrap().to_string();
+    next_second().await;
+
+    let set = |current: &str| {
+        format!(
+            r#"mutation {{ setPassword(password: "another horse", currentPassword: "{current}") {{ token }} }}"#
+        )
+    };
+    let without = r#"mutation { setPassword(password: "another horse") { token } }"#;
+    assert_eq!(api.run(Some(&old), without).await, Err(1020));
+    assert_eq!(api.run(Some(&old), &set("wrong horse")).await, Err(1020));
+    assert_eq!(api.run(None, &set(PASSWORD)).await, Err(101));
+    assert!(api.session(&old).await.is_some());
+
+    let new = api.run(Some(&old), &set(PASSWORD)).await.unwrap();
+    assert!(api.session(new["token"].as_str().unwrap()).await.is_some());
+    assert!(api.session(&old).await.is_none());
+    assert!(api.sessions.get_refresh_session(&refresh).await.is_err());
+    api.login(&api.email("alice"), "another horse")
+        .await
+        .unwrap();
+    assert_eq!(api.login(&api.email("alice"), PASSWORD).await, Err(1020));
+
+    // An API key is not enough
+    let mut user = api.reload(id).await;
+    let key = showtimes_shared::APIKey::new();
+    user.api_key
+        .push(APIKey::new(key, APIKeyCapability::all().to_vec()));
+    let session = api
+        .sessions
+        .get_session(key.to_string(), SessionKind::APIKey);
+    let request = Request::new(set("another horse"))
+        .data(session.await.unwrap())
+        .data(user);
+    assert!(api.schema.execute(request).await.is_err());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn emails_verify_and_reset(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, session) = api.register("alice").await;
+    let email = api.email("alice");
+
+    let verify = api.mail().await;
+    assert_eq!(api.verify_email("nonsense").await, Err(130));
+    assert_eq!(api.verify_email(&format!("{id}.00")).await, Err(130));
+    api.verify_email(&verify).await.unwrap();
+    assert!(api.reload(id).await.email_verified_at.is_some());
+    assert_eq!(api.verify_email(&verify).await, Err(130));
+
+    next_second().await;
+    api.request_reset(&api.email("nobody")).await;
+    api.no_mail().await;
+    api.request_reset(&email).await;
+    let reset = api.mail().await;
+    // A token is only good for one thing
+    assert_eq!(api.verify_email(&reset).await, Err(130));
+    api.reset(&reset, "another horse").await.unwrap();
+    assert_eq!(api.reset(&reset, "a third horse").await, Err(130));
+    assert!(api.session(&session).await.is_none());
+    api.login(&email, "another horse").await.unwrap();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_unverified_address_cannot_be_used_for_a_trap(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    // Someone registers with the address of another person, and connects their own Discord
+    let (_, session) = api.register("victim").await;
+    api.mail().await;
+    api.connect(&session, "666").await.unwrap();
+
+    // The owner of the address must not end up in an account that others can use too
+    let email = api.email("victim");
+    api.request_reset(&email).await;
+    api.no_mail().await;
+    // but can log in with Discord, that ignores the address
+    let (victim, _) = api.login_discord(&format!("1,{email}")).await.unwrap();
+    assert_eq!(api.reload(victim).await.email, None);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn log_in_with_discord(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, _) = api.login_discord("1").await.unwrap();
+    assert_eq!(api.login_discord("1").await.unwrap().0, id);
+
+    // A placeholder becomes the account
+    let placeholder = User::new("2".into(), Some(DiscordUser::new("2", "2")));
+    let mut placeholder = placeholder.with_unregistered();
+    api.save(&mut placeholder).await;
+    let (id, _) = api.login_discord("2").await.unwrap();
+    assert_eq!(id, placeholder.id);
+    let user = api.reload(id).await;
+    assert!(user.registered);
+    assert_eq!(user.username, "discord 2");
+
+    // The same verified address asks for the password instead of making a second account
+    api.register("alice").await;
+    let token = api.mail().await;
+    api.verify_email(&token).await.unwrap();
+    let code = format!("3,{}", api.email("alice"));
+    assert_eq!(api.login_discord(&code).await, Err(1021));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn connect_and_disconnect_discord(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, session) = api.register("alice").await;
+
+    let connected = json!({ "user": { "discord": { "id": "1" } }, "merge": null });
+    assert_eq!(api.connect(&session, "1").await.unwrap(), connected);
+    // Again only refreshes it
+    assert_eq!(api.connect(&session, "1").await.unwrap(), connected);
+    assert_eq!(api.login_discord("1").await.unwrap().0, id);
+    assert_eq!(api.reload(id).await.username, "alice");
+
+    // One at a time, and not the one of another account with a password
+    assert_eq!(api.connect(&session, "2").await, Err(1022));
+    let (_, other) = api.register("bob").await;
+    assert_eq!(api.connect(&other, "1").await, Err(1023));
+
+    let disconnect = "mutation { disconnectDiscord { discord { id } } }";
+    let result = api.run(Some(&session), disconnect).await.unwrap();
+    assert_eq!(result, json!({ "discord": null }));
+    api.connect(&other, "1").await.unwrap();
+
+    // Without a password there would be no way to log in
+    let (_, discord_only) = api.login_discord("3").await.unwrap();
+    assert_eq!(api.run(Some(&discord_only), disconnect).await, Err(103));
+    let password = r#"mutation { setPassword(password: "correct horse") { token } }"#;
+    assert_eq!(api.run(Some(&discord_only), password).await, Err(103));
+    let password = format!(
+        r#"mutation {{ setPassword(password: "{PASSWORD}", email: "{}") {{ token }} }}"#,
+        api.email("carol")
+    );
+    let result = api.run(Some(&discord_only), &password).await.unwrap();
+    let session = result["token"].as_str().unwrap();
+    api.run(Some(session), disconnect).await.unwrap();
+    api.login(&api.email("carol"), PASSWORD).await.unwrap();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_state_only_works_for_what_it_was_made_for(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (_, alice) = api.register("alice").await;
+    let (bob_id, bob) = api.register("bob").await;
+
+    // Alice makes Bob open the page that connects her Discord
+    let state = api.connect_state(&alice).await;
+    assert_eq!(api.connect_with(&bob, "1", &state).await, Err(1003));
+    assert!(api.reload(bob_id).await.discord_meta.is_none());
+
+    let login =
+        showtimes_session::create_discord_session_state("", api.sessions.get_signer()).unwrap();
+    assert!(api.connect_with(&bob, "1", &login).await.is_err());
+    let auth = format!(r#"mutation {{ auth(token: "1", state: "{state}") {{ token }} }}"#);
+    assert!(api.run(None, &auth).await.is_err());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_placeholder_is_merged_right_away(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, session) = api.register("alice").await;
+    let placeholder = User::new("1".into(), Some(DiscordUser::new("1", "1")));
+    let mut placeholder = placeholder.with_unregistered();
+    let key = showtimes_shared::APIKey::new();
+    placeholder
+        .api_key
+        .push(APIKey::new(key, APIKeyCapability::queries().to_vec()));
+    placeholder.kind = UserKind::Admin;
+    api.save(&mut placeholder).await;
+
+    // Both are in the first server, only the placeholder is in the second
+    let [first_project, second_project] =
+        [1, 2].map(|_| showtimes_shared::ulid_serializer::default());
+    let member = |id, privilege, extras: &[Ulid]| {
+        let mut member = ServerUser::new(id, privilege);
+        member.extras = extras.to_vec();
+        member
+    };
+    let both = api
+        .server(vec![
+            member(id, UserPrivilege::ProjectManager, &[first_project]),
+            member(
+                placeholder.id,
+                UserPrivilege::Admin,
+                &[first_project, second_project],
+            ),
+        ])
+        .await;
+    let only = api
+        .server(vec![member(placeholder.id, UserPrivilege::Owner, &[])])
+        .await;
+    let kind = ProjectType::Series;
+    let roles = kind.kind().default_roles();
+    let mut project =
+        Project::new_with_poster_roles("A project", kind, only.id, Poster::default(), roles)
+            .unwrap();
+    project.assignees[0].set_actor(Some(placeholder.id));
+    let mut conn = api.db.acquire().await.unwrap();
+    projects::save(&mut conn, &mut project).await.unwrap();
+    drop(conn);
+
+    let result = api.connect(&session, "1").await.unwrap();
+    assert_eq!(result["merge"], Value::Null);
+
+    let user = api.reload(id).await;
+    assert_eq!(user.username, "alice");
+    assert_eq!(user.kind, UserKind::Admin);
+    assert_eq!(user.discord_meta.unwrap().id, "1");
+    let by_key = users::find_by_api_keys(&api.db, &[key]).await.unwrap();
+    assert_eq!(by_key[0].id, id);
+    let gone = users::find_by_ids(&api.db, &[placeholder.id]).await;
+    assert!(gone.unwrap().is_empty());
+
+    let ids = [both.id, only.id];
+    for server in servers::find_by_ids(&api.db, &ids).await.unwrap() {
+        let [member] = server.owners.as_slice() else {
+            panic!("{:?}", server.owners);
+        };
+        assert_eq!(member.id, id);
+        if server.id == both.id {
+            assert_eq!(member.privilege, UserPrivilege::Admin);
+            let mut extras = member.extras.clone();
+            extras.sort_unstable();
+            let mut expected = [first_project, second_project];
+            expected.sort_unstable();
+            assert_eq!(extras, expected);
+        } else {
+            assert_eq!(member.privilege, UserPrivilege::Owner);
+        }
+    }
+    let saved = projects::find_by_ids(&api.db, &[project.id]).await.unwrap();
+    assert_eq!(saved[0].assignees[0].actor(), Some(id));
+
+    let (kind, data): (String, Value) =
+        sqlx::query_as("SELECT kind, data FROM events WHERE kind = 'user_merged'")
+            .fetch_one(&api.db)
+            .await
+            .unwrap();
+    assert_eq!(kind, "user_merged");
+    let expected = json!({ "id": id.to_string(), "merged": placeholder.id.to_string() });
+    assert_eq!(data, expected);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_real_account_is_merged_after_confirming(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (other_id, other) = api.login_discord("1").await.unwrap();
+    let server = api
+        .server(vec![ServerUser::new(other_id, UserPrivilege::Owner)])
+        .await;
+    let (id, session) = api.register("alice").await;
+    let (_, bob) = api.register("bob").await;
+
+    let result = api.connect(&session, "1").await.unwrap();
+    assert_eq!(result["user"]["discord"], Value::Null);
+    assert_eq!(result["merge"]["user"]["id"], json!(other_id.to_string()));
+    let token = result["merge"]["token"].as_str().unwrap();
+    // Nothing happened yet
+    assert!(api.reload(other_id).await.discord_meta.is_some());
+
+    // The token is for this user only, and trying it uses it up
+    assert_eq!(api.confirm(&bob, token).await, Err(130));
+    assert_eq!(api.confirm(&session, token).await, Err(130));
+
+    let result = api.connect(&session, "1").await.unwrap();
+    let token = result["merge"]["token"].as_str().unwrap();
+    let merged = api.confirm(&session, token).await.unwrap();
+    assert_eq!(merged["discord"]["id"], json!("1"));
+    let servers = servers::find_by_ids(&api.db, &[server.id]).await.unwrap();
+    assert_eq!(servers[0].owners[0].id, id);
+    assert_eq!(api.login_discord("1").await.unwrap().0, id);
+    // Their old session is for an account that is gone
+    let session = api.session(&other).await;
+    if let Some(session) = session {
+        let id = Ulid::from_string(session.get_claims().get_metadata()).unwrap();
+        assert!(users::find_by_ids(&api.db, &[id]).await.unwrap().is_empty());
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_merge_is_checked_again_when_confirmed(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (_, other) = api.login_discord("1").await.unwrap();
+    let (_, session) = api.register("alice").await;
+    let result = api.connect(&session, "1").await.unwrap();
+    let token = result["merge"]["token"].as_str().unwrap();
+
+    // The other account gets a password in the meantime
+    let password = format!(
+        r#"mutation {{ setPassword(password: "{PASSWORD}", email: "{}") {{ token }} }}"#,
+        api.email("other")
+    );
+    api.run(Some(&other), &password).await.unwrap();
+    assert_eq!(api.confirm(&session, token).await, Err(1023));
+}

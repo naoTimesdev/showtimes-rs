@@ -171,3 +171,29 @@ impl From<&showtimes_events::m::UserDeletedEvent> for UserDeletedEventDataGQL {
         }
     }
 }
+
+/// Two accounts of the same person became one
+///
+/// Older events still have the ID of the account that is gone.
+#[derive(SimpleObject)]
+pub struct UserMergedEventDataGQL {
+    /// The user ID that stays
+    id: UlidGQL,
+    /// The user ID that is gone
+    merged: UlidGQL,
+}
+
+impl From<&showtimes_events::m::UserMergedEvent> for UserMergedEventDataGQL {
+    fn from(value: &showtimes_events::m::UserMergedEvent) -> Self {
+        Self {
+            id: value.id().into(),
+            merged: value.merged().into(),
+        }
+    }
+}
+
+impl From<showtimes_events::m::UserMergedEvent> for UserMergedEventDataGQL {
+    fn from(value: showtimes_events::m::UserMergedEvent) -> Self {
+        Self::from(&value)
+    }
+}

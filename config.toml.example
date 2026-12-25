@@ -3,6 +3,9 @@ host = "127.0.0.1"
 port = 5560
 # Where to run the tokio-console monitoring, this will run only on localhost
 tokio-port = 5562
+# Set to true behind a reverse proxy (nginx, Caddy, ...) that sets X-Forwarded-For.
+# Login attempts are limited for each address, without this everyone shares the address of the proxy.
+trusted_proxy = false
 # Master key for the server
 master_key = "masterkey"
 log-directory = ""
@@ -36,6 +39,14 @@ redis = "redis://localhost:6379/0"
 client_id = "00000000000000000000"
 client_secret = "supersecretdiscordclientsecret"
 redirect_url = "https://your.naotimes.ui.instance/callback/discord"
+
+# Emails to verify addresses and reset passwords, optional. Without it a forgotten password can only
+# be replaced after logging in with Discord.
+# [email]
+# smtp_url = "smtps://username:password@smtp.example.com"
+# from = "naoTimes <no-reply@example.com>"
+# The links in the emails go to {ui_url}/verify-email?token=... and {ui_url}/reset-password?token=...
+# ui_url = "https://your.naotimes.ui.instance"
 
 # External or metadata services API key
 [external]

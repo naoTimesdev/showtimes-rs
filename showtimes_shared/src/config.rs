@@ -99,6 +99,27 @@ pub struct DiscordOAuth2 {
     pub redirect_url: String,
 }
 
+/// Sending emails, to verify addresses and to reset passwords
+#[derive(Clone, Deserialize)]
+pub struct Email {
+    /// The SMTP server with the login, this is `smtps://user:password@host`
+    pub smtp_url: String,
+    /// Who the emails are from
+    pub from: String,
+    /// The address of the UI, for the links in the emails
+    pub ui_url: String,
+}
+
+// The URL has a password
+impl std::fmt::Debug for Email {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Email")
+            .field("from", &self.from)
+            .field("ui_url", &self.ui_url)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The external or metadata services API key
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExternalServices {
@@ -205,6 +226,11 @@ pub struct Config {
     /// Default to `5562`
     #[serde(rename = "tokio-port", default)]
     pub tokio_port: Option<u16>,
+    /// Take the address of a client from the last entry of `X-Forwarded-For`
+    ///
+    /// Only for a server behind a reverse proxy, otherwise clients can make up their address.
+    #[serde(default)]
+    pub trusted_proxy: bool,
     /// The master key for the server
     pub master_key: String,
     /// The log directory for the server
@@ -214,6 +240,9 @@ pub struct Config {
     pub database: Database,
     /// The Discord OAuth2 configuration
     pub discord: DiscordOAuth2,
+    /// Sending emails, optional
+    #[serde(default)]
+    pub email: Option<Email>,
     /// The external or metadata services API key
     pub external: ExternalServices,
     /// The storage configuration

@@ -89,6 +89,8 @@ pub enum GQLErrorCode {
     MissingRequiredField = 103,
     /// No modification to be done because of missing field
     MissingModification = 104,
+    /// Too many attempts in a short time
+    TooManyRequests = 105,
     /// I/O error
     IOError = 110,
     /// Image upload error
@@ -181,6 +183,16 @@ pub enum GQLErrorCode {
     UserDeleteError = 1014,
     /// Failed to create event and store it to database
     UserEventCreateError = 1016,
+    /// The email or the password is wrong
+    UserWrongCredentials = 1020,
+    /// Discord login with the email of another account: log in there, then connect Discord
+    UserConnectDiscordFirst = 1021,
+    /// Another Discord user is connected to this account
+    UserDiscordConnected = 1022,
+    /// The Discord user belongs to an account with a password
+    UserDiscordTaken = 1023,
+    /// The server has no configuration to send emails
+    EmailNotAvailable = 1024,
 
     // --> Server related
     /// Failed when requesting server

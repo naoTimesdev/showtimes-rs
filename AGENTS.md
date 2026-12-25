@@ -43,7 +43,7 @@ All of them switch over at once, so the GraphQL API may change freely as long as
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets
 cargo fmt --all
-cargo test --workspace          # needs DATABASE_URL, see docs/02-database.md
+cargo test --workspace          # needs DATABASE_URL and Valkey, see docs/02-database.md
 cargo run --bin showtimes        # needs config.toml, see config.toml.example
 ```
 

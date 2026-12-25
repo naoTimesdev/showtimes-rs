@@ -18,21 +18,9 @@ pub async fn oauth2_discord_authorize(
     let state_jack =
         showtimes_session::create_discord_session_state(&redirect_url, &state.jwt).unwrap();
 
-    let scopes = ["identify", "email", "guilds", "guilds.members.read"];
-
-    let query_params = [
-        ("client_id", &state.config.discord.client_id),
-        ("redirect_uri", &state.config.discord.redirect_url),
-        ("response_type", &"code".to_string()),
-        ("scope", &scopes.join(" ")),
-        ("state", &state_jack),
-        ("prompt", &"consent".to_string()),
-    ];
-
-    let discord_authorize =
-        reqwest::Url::parse_with_params("https://discord.com/oauth2/authorize", query_params)
-            .unwrap()
-            .to_string();
+    let discord_authorize = state
+        .discord
+        .authorize_url(&state.config.discord.redirect_url, &state_jack);
 
     (
         axum::http::StatusCode::FOUND,

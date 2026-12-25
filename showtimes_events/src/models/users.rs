@@ -95,3 +95,25 @@ impl From<&showtimes_db::m::User> for UserDeletedEvent {
         Self { id: user.id }
     }
 }
+
+/// Two accounts of the same person became one
+///
+/// Older events still have the ID of the account that is gone.
+#[derive(Debug, Clone, Serialize, Deserialize, EventModel)]
+pub struct UserMergedEvent {
+    /// The account that stays
+    #[serde(with = "showtimes_shared::ulid_serializer")]
+    #[event_copy]
+    id: showtimes_shared::ulid::Ulid,
+    /// The account that is gone
+    #[serde(with = "showtimes_shared::ulid_serializer")]
+    #[event_copy]
+    merged: showtimes_shared::ulid::Ulid,
+}
+
+impl UserMergedEvent {
+    /// Create a new user merged event
+    pub fn new(id: showtimes_shared::ulid::Ulid, merged: showtimes_shared::ulid::Ulid) -> Self {
+        Self { id, merged }
+    }
+}

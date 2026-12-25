@@ -17,6 +17,10 @@ pub struct UserGQL {
     kind: showtimes_db::m::UserKind,
     api_key: Vec<showtimes_db::m::APIKey>,
     registered: bool,
+    email: Option<String>,
+    email_verified: bool,
+    has_password: bool,
+    discord: Option<showtimes_db::m::DiscordUser>,
     avatar: Option<showtimes_db::m::ImageMetadata>,
     created: jiff::Timestamp,
     updated: jiff::Timestamp,
@@ -55,14 +59,35 @@ impl UserGQL {
 
     /// The user's API key, this will be `null` if you're not *this* user.
     async fn api_key(&self) -> Option<Vec<APIKeyDataGQL>> {
-        // Only return the API key if the requester is the same user or the requester is not a user
-        if let Some(requester) = self.requester
-            && (requester.id() == self.id || requester.kind() != showtimes_db::m::UserKind::User)
-        {
-            Some(self.api_key.iter().map(APIKeyDataGQL::from).collect())
-        } else {
-            None
-        }
+        self.is_private_visible()
+            .then(|| self.api_key.iter().map(APIKeyDataGQL::from).collect())
+    }
+
+    /// The email address to log in with, this will be `null` if you're not *this* user.
+    async fn email(&self) -> Option<&str> {
+        self.email.as_deref().filter(|_| self.is_private_visible())
+    }
+
+    /// If the email address is verified, this will be `null` if you're not *this* user.
+    async fn email_verified(&self) -> Option<bool> {
+        self.is_private_visible().then_some(self.email_verified)
+    }
+
+    /// If there is a password to log in with, this will be `null` if you're not *this* user.
+    async fn has_password(&self) -> Option<bool> {
+        self.is_private_visible().then_some(self.has_password)
+    }
+
+    /// The connected Discord user, this will be `null` if you're not *this* user.
+    async fn discord(&self) -> Option<DiscordUserGQL> {
+        self.discord
+            .as_ref()
+            .filter(|_| self.is_private_visible())
+            .map(|discord| DiscordUserGQL {
+                id: discord.id.clone(),
+                username: discord.username.clone(),
+                avatar: discord.avatar.clone(),
+            })
     }
 
     /// Check if the user is registered
@@ -127,18 +152,7 @@ impl UserGQL {
 
 impl From<showtimes_db::m::User> for UserGQL {
     fn from(user: showtimes_db::m::User) -> Self {
-        UserGQL {
-            id: user.id,
-            username: user.username,
-            kind: user.kind,
-            api_key: user.api_key,
-            registered: user.registered,
-            avatar: user.avatar,
-            created: user.created,
-            updated: user.updated,
-            disallow_server_fetch: false,
-            requester: None,
-        }
+        Self::from(&user)
     }
 }
 
@@ -150,6 +164,10 @@ impl From<&showtimes_db::m::User> for UserGQL {
             kind: user.kind,
             api_key: user.api_key.clone(),
             registered: user.registered,
+            email: user.email.clone(),
+            email_verified: user.email_verified_at.is_some(),
+            has_password: user.password_hash.is_some(),
+            discord: user.discord_meta.clone(),
             avatar: user.avatar.clone(),
             created: user.created,
             updated: user.updated,
@@ -197,6 +215,13 @@ impl From<&showtimes_db::m::APIKey> for APIKeyDataGQL {
 }
 
 impl UserGQL {
+    /// Only the user, or someone who is more than a normal user
+    fn is_private_visible(&self) -> bool {
+        self.requester.is_some_and(|requester| {
+            requester.id() == self.id || requester.kind() != showtimes_db::m::UserKind::User
+        })
+    }
+
     /// A GQL context for user with server fetch disabled
     pub fn with_disable_server_fetch(mut self) -> Self {
         self.disallow_server_fetch = true;
@@ -241,5 +266,50 @@ impl UserSessionGQL {
     pub fn with_refresh_token(mut self, token: impl Into<String>) -> Self {
         self.refresh_token = Some(token.into());
         self
+    }
+}
+
+/// A Discord user that is connected to an account
+#[derive(SimpleObject)]
+pub struct DiscordUserGQL {
+    /// The Discord ID
+    id: String,
+    /// The username on Discord
+    username: String,
+    /// The hash of the avatar on Discord
+    avatar: Option<String>,
+}
+
+/// Another account that will be merged, once it is confirmed
+#[derive(SimpleObject)]
+pub struct AccountMergeGQL {
+    /// The token for `confirmAccountMerge`, it works for 10 minutes
+    token: String,
+    /// The account that will be deleted. Its servers, roles and API keys move to this one
+    user: UserGQL,
+}
+
+impl AccountMergeGQL {
+    /// Create a new merge that waits to be confirmed
+    pub fn new(token: String, user: &showtimes_db::m::User) -> Self {
+        // They just logged in to it with Discord
+        let user = UserGQL::from(user).with_requester(user.into());
+        Self { token, user }
+    }
+}
+
+/// The result of connecting a Discord user
+#[derive(SimpleObject)]
+pub struct ConnectDiscordGQL {
+    /// The current user
+    user: UserGQL,
+    /// Set if the Discord user has another account: nothing is connected until this is confirmed
+    merge: Option<AccountMergeGQL>,
+}
+
+impl ConnectDiscordGQL {
+    /// Create a new result
+    pub fn new(user: UserGQL, merge: Option<AccountMergeGQL>) -> Self {
+        Self { user, merge }
     }
 }

@@ -17,6 +17,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | New API keys are sent to everyone who listens to user events | `mutations/src/users.rs` | Fixed, phase 1 |
 | `previewRssFeed` has no permission check | `mutations/src/rss.rs` | Fixed, phase 1 |
 | Adding a feed makes the server fetch any address, also ones inside its own network | `showtimes_rss/src/lib.rs` | Open |
+| The state of a Discord login is not tied to the browser that started it, so someone can be logged in to the account of another person without noticing | `showtimes/src/routes/oauth2.rs` | Open |
 | A login reply from Discord that cannot be parsed is printed with its tokens | `showtimes_session/src/oauth2/discord.rs` | Fixed, phase 1 |
 | **With local storage, `/images/..%2F..%2F/config.toml` returns any file the server can read, without a login** | `showtimes_fs/src/lib.rs`, `make_file_path` | Fixed, phase 1 |
 
@@ -31,6 +32,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Staff cannot update their own role, only server owners and managers can | `mutations/src/projects.rs`, `check_permissions` | Open |
 | A refreshed session is never saved, so it is refused | `routes/graphql.rs` | Fixed, phase 1 |
 | No mutation can add or remove server members | `mutations/src/servers.rs` | Open |
+| Logging in twice within a second deletes the new session | `showtimes_session/src/manager.rs` | Fixed, phase 2 |
 | Restarting Valkey breaks every login until the server restarts too | `showtimes_session/src/manager.rs` | Fixed, phase 1 |
 
 ## Data

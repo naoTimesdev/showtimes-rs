@@ -18,7 +18,8 @@ use showtimes_gql_events_models::servers::{
     ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL,
 };
 use showtimes_gql_events_models::users::{
-    UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserUpdatedEventDataGQL,
+    UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserMergedEventDataGQL,
+    UserUpdatedEventDataGQL,
 };
 
 mod executor;
@@ -87,6 +88,24 @@ impl QueryEventsRoot {
             ctx,
             id,
             showtimes_events::m::EventKind::UserDeleted,
+        )
+        .await
+    }
+
+    /// The user merged event, use `watchUserMerged` to get a real-time stream instead.
+    #[graphql(
+        name = "userMerged",
+        guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::Specific(APIKeyCapability::ManageUsers))"
+    )]
+    async fn user_merged(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        #[graphql(desc = "The starting ID to query")] id: showtimes_gql_common::UlidGQL,
+    ) -> async_graphql::Result<Vec<EventGQL<UserMergedEventDataGQL>>> {
+        query_events::<showtimes_events::m::UserMergedEvent, UserMergedEventDataGQL>(
+            ctx,
+            id,
+            showtimes_events::m::EventKind::UserMerged,
         )
         .await
     }

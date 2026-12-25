@@ -641,3 +641,7 @@ pub enum UserKindGQL {
     /// "Owner" user, basically can do anything
     Owner,
 }
+
+/// The address that a request comes from, to limit attempts
+#[derive(Debug, Clone)]
+pub struct ClientIp(pub String);

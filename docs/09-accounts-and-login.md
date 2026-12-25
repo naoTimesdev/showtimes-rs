@@ -1,6 +1,6 @@
 # 09 - Accounts and login
 
-The agreed design. Built in phase 2.
+How it works. The code is in `showtimes_gql/mutations/src/accounts.rs`, and every row below has a test.
 
 ## Connecting Discord to a signed-in account
 
@@ -19,7 +19,7 @@ An account that already has a different Discord must disconnect it first.
 - A known Discord ID signs in, and activates a placeholder.
 - A new one whose email matches a **verified** account is asked to sign in with the password and connect. Matching emails
   never link accounts by themselves: that would allow account takeovers.
-- An unverified match is ignored, so nobody can reserve someone else's address.
+- An unverified match is ignored, so having someone else's address on an account does not keep them from signing in.
 
 ## Merging
 
@@ -33,6 +33,11 @@ the old ID, and a `UserMerged` event records the mapping.
 - Discord can be disconnected only once an email and password are set.
 - Passwords: Argon2id, 10 to 128 characters. An unknown email and a wrong password give the same error and take the same
   time. Attempts are limited per IP and per email. Changing or resetting a password ends the other sessions.
+- Attempts within 15 minutes: 10 for each email and 50 for each IP to log in, 10 registrations for each IP. **Behind a
+  reverse proxy set `trusted_proxy = true`**, otherwise everyone counts as the same IP.
+- A password can be reset with an unverified address only if the account has no Discord and no API keys. Otherwise someone
+  could register with the address of another person, connect their own Discord, and wait.
+- An address that is on an account cannot be registered again, also when it is not verified. An admin has to help then.
 - Email is optional (SMTP). Without it, registration and login work, but addresses stay unverified and a forgotten
   password can only be replaced after signing in with Discord.
 

@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use redis::AsyncCommands;
 use redis::RedisResult;
+use serde::{Serialize, de::DeserializeOwned};
+use showtimes_shared::ulid::Ulid;
 
 use super::{
     SessionErrorKind, ShowtimesAudience, ShowtimesRefreshSession, ShowtimesUserClaims,
@@ -16,6 +18,37 @@ use super::{
 pub type SharedSessionManager = Arc<SessionManager>;
 const SESSION_MANAGER: &str = "showtimes:session";
 const SESSION_REFRESH_MANAGER: &str = "showtimes:session:refresh";
+const SESSION_ENDED: &str = "showtimes:session:ended";
+
+/// What a single-use token is for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    /// Prove that an email address belongs to the user
+    VerifyEmail,
+    /// Choose a new password
+    ResetPassword,
+    /// Merge another account into this one
+    MergeAccount,
+}
+
+impl TokenKind {
+    fn key(&self, user: Ulid) -> String {
+        let name = match self {
+            Self::VerifyEmail => "verify-email",
+            Self::ResetPassword => "reset-password",
+            Self::MergeAccount => "merge-account",
+        };
+        format!("showtimes:token:{name}:{user}")
+    }
+
+    fn lifetime(&self) -> u64 {
+        match self {
+            Self::VerifyEmail => 24 * 60 * 60,
+            Self::ResetPassword => 60 * 60,
+            Self::MergeAccount => 10 * 60,
+        }
+    }
+}
 
 /// Redis-managed session state for the showtimes service.
 #[derive(Clone)]
@@ -97,6 +130,107 @@ impl SessionManager {
         &self.signer
     }
 
+    /// End every session that this user has until now.
+    ///
+    /// Sessions only know the second they started in, so one that started in this same second
+    /// stays. Otherwise a new session could not start right after this.
+    pub async fn end_sessions(&self, user: Ulid) -> RedisResult<()> {
+        let now = jiff::Timestamp::now().as_second();
+        self.connection
+            .clone()
+            .hset(SESSION_ENDED, user.to_string(), now)
+            .await
+    }
+
+    async fn is_ended(&self, user: &str, started: jiff::Timestamp) -> Result<bool, SessionError> {
+        let ended: Option<i64> = self
+            .connection
+            .clone()
+            .hget(SESSION_ENDED, user)
+            .await
+            .map_err(SessionError::RedisError)?;
+        Ok(ended.is_some_and(|ended| started.as_second() < ended))
+    }
+
+    /// Create a token that works once, to send to the user or to confirm something.
+    ///
+    /// A user has only one of each kind, a new one replaces it.
+    pub async fn create_token(
+        &self,
+        kind: TokenKind,
+        user: Ulid,
+        data: &impl Serialize,
+    ) -> RedisResult<String> {
+        let mut secret = [0; 32];
+        aws_lc_rs::rand::fill(&mut secret)
+            .map_err(|_| std::io::Error::other("no random numbers"))?;
+        let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+        let value = serde_json::to_string(&(&secret, data)).map_err(std::io::Error::other)?;
+
+        let () = self
+            .connection
+            .clone()
+            .set_ex(kind.key(user), value, kind.lifetime())
+            .await?;
+        Ok(format!("{user}.{secret}"))
+    }
+
+    /// Use a token, this returns the user and the data it was created with.
+    ///
+    /// It is `None` for a token that is wrong, expired or used already.
+    pub async fn take_token<T: DeserializeOwned>(
+        &self,
+        kind: TokenKind,
+        token: &str,
+    ) -> RedisResult<Option<(Ulid, T)>> {
+        let Some((user, secret)) = token.split_once('.') else {
+            return Ok(None);
+        };
+        let Ok(user) = Ulid::from_string(user) else {
+            return Ok(None);
+        };
+
+        let mut connection = self.connection.clone();
+        let saved: Option<String> = connection.get(kind.key(user)).await?;
+        let Some((expected, data)) =
+            saved.and_then(|saved| serde_json::from_str::<(String, T)>(&saved).ok())
+        else {
+            return Ok(None);
+        };
+        let is_same = aws_lc_rs::constant_time::verify_slices_are_equal(
+            expected.as_bytes(),
+            secret.as_bytes(),
+        );
+        if is_same.is_err() {
+            return Ok(None);
+        }
+
+        // Of two requests at the same time, only one deletes it
+        let deleted: u32 = connection.del(kind.key(user)).await?;
+        Ok((deleted == 1).then_some((user, data)))
+    }
+
+    /// Count an attempt, and check if there were too many within this many seconds.
+    pub async fn is_limited(
+        &self,
+        action: &str,
+        who: &str,
+        max: u32,
+        seconds: i64,
+    ) -> RedisResult<bool> {
+        let key = format!("showtimes:limit:{action}:{who}");
+        // Both or nothing, a counter without an end would lock someone out forever
+        let (count,): (u32,) = redis::pipe()
+            .atomic()
+            .incr(&key, 1)
+            .expire(&key, seconds)
+            .arg("NX")
+            .ignore()
+            .query_async(&mut self.connection.clone())
+            .await?;
+        Ok(count > max)
+    }
+
     /// Delete a session from the session manager.
     pub async fn remove_session(&self, token: impl Into<String>) -> RedisResult<()> {
         self.connection
@@ -168,6 +302,13 @@ impl SessionManager {
                             });
 
                         match session_res {
+                            Ok(session)
+                                if self
+                                    .is_ended(session.get_metadata(), session.get_issued_at())
+                                    .await? =>
+                            {
+                                Err(SessionError::ExpiredSession)
+                            }
                             Ok(session) => Ok(ShowtimesUserSession::new(token, session)),
                             Err(SessionError::ExpiredSession) => {
                                 // Delete the session
@@ -232,6 +373,13 @@ impl SessionManager {
                 });
 
                 match refresh_res {
+                    Ok(session)
+                        if self
+                            .is_ended(&session.get_user().to_string(), session.get_issued_at())
+                            .await? =>
+                    {
+                        Err(SessionError::ExpiredSession)
+                    }
                     Ok(refresh_res) => Ok((
                         ShowtimesRefreshSession::new(&token, refresh_res),
                         token_session,
@@ -265,8 +413,10 @@ impl SessionManager {
             .hget(SESSION_REFRESH_MANAGER, &refresh_token)
             .await?;
 
-        if let Some(token_session) = token_session {
-            // Remove old session
+        // Logging in twice within a second gives the same tokens, that one has to stay
+        if let Some(token_session) = token_session
+            && token_session != session_token
+        {
             self.remove_session(&token_session).await?;
         }
 

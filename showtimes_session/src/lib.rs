@@ -6,8 +6,10 @@ use std::sync::Arc;
 use jiff::ToSpan;
 use serde::{Deserialize, Serialize};
 
+pub mod mail;
 pub mod manager;
 pub mod oauth2;
+pub mod password;
 pub mod signer;
 
 /// Re-export of the algorithms a [`signer::Signer`] can use
@@ -34,6 +36,8 @@ pub enum ShowtimesAudience {
     MasterKey,
     /// Token is for state jacking protection of Discord OAuth2
     DiscordAuth,
+    /// Same, but to connect Discord to the user in the metadata
+    DiscordConnect,
 }
 
 impl std::fmt::Display for ShowtimesAudience {
@@ -41,6 +45,7 @@ impl std::fmt::Display for ShowtimesAudience {
         match self {
             ShowtimesAudience::User => write!(f, "user"),
             ShowtimesAudience::DiscordAuth => write!(f, "discord-auth"),
+            ShowtimesAudience::DiscordConnect => write!(f, "discord-connect"),
             ShowtimesAudience::APIKey => write!(f, "api-key"),
             ShowtimesAudience::MasterKey => write!(f, "master-key"),
         }
@@ -114,7 +119,7 @@ impl ShowtimesUserClaims {
         }
     }
 
-    fn new_state(redirect_url: impl Into<String>) -> Self {
+    fn new_state(aud: ShowtimesAudience, metadata: String) -> Self {
         let iat = jiff::Timestamp::now();
         // Discord OAuth2 request last 5 minutes
         let exp = iat
@@ -125,8 +130,8 @@ impl ShowtimesUserClaims {
             exp: exp.as_second(),
             iat,
             iss: ISSUER.to_string(),
-            aud: ShowtimesAudience::DiscordAuth,
-            metadata: redirect_url.into(),
+            aud,
+            metadata,
         }
     }
 
@@ -270,7 +275,20 @@ pub fn create_discord_session_state(
     redirect_url: impl Into<String>,
     secret: &signer::Signer,
 ) -> Result<String, SessionError> {
-    let user = ShowtimesUserClaims::new_state(redirect_url);
+    let user = ShowtimesUserClaims::new_state(ShowtimesAudience::DiscordAuth, redirect_url.into());
+
+    secret.encode(&user)
+}
+
+/// Create a state to connect Discord to this user.
+///
+/// It is only for this user, so nobody can connect their Discord to the account of someone else.
+pub fn create_discord_connect_state(
+    user_id: showtimes_shared::ulid::Ulid,
+    secret: &signer::Signer,
+) -> Result<String, SessionError> {
+    let user =
+        ShowtimesUserClaims::new_state(ShowtimesAudience::DiscordConnect, user_id.to_string());
 
     secret.encode(&user)
 }

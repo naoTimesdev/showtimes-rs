@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 const BASE_URL: &str = "https://discord.com/api/v10";
+const SCOPES: &str = "identify email guilds guilds.members.read";
 
 /// The Discord token received when exchanging code
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +77,7 @@ pub struct DiscordPartialGuild {
 pub struct DiscordClient {
     client_id: String,
     client_secret: String,
+    base_url: String,
     client: Arc<reqwest::Client>,
 }
 
@@ -121,7 +123,29 @@ impl DiscordClient {
             client: Arc::new(client),
             client_id: client_id.into(),
             client_secret: client_secret.into(),
+            base_url: BASE_URL.to_string(),
         }
+    }
+
+    /// Use another server instead of Discord, for tests
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// The page of Discord where a user allows us to know who they are
+    pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> String {
+        let query = [
+            ("client_id", self.client_id.as_str()),
+            ("redirect_uri", redirect_uri),
+            ("response_type", "code"),
+            ("scope", SCOPES),
+            ("state", state),
+            ("prompt", "consent"),
+        ];
+        reqwest::Url::parse_with_params("https://discord.com/oauth2/authorize", query)
+            .expect("the address is valid")
+            .into()
     }
 
     /// Exchange code received from callback with proper OAuth2 token
@@ -132,7 +156,7 @@ impl DiscordClient {
     ) -> Result<DiscordToken, DiscordClientError> {
         let res = self
             .client
-            .post(format!("{BASE_URL}/oauth2/token"))
+            .post(format!("{}/oauth2/token", self.base_url))
             .header("Content-Type", "application/x-www-form-urlencoded")
             .form(&[
                 ("client_id", &self.client_id),
@@ -157,7 +181,7 @@ impl DiscordClient {
     ) -> Result<DiscordToken, reqwest::Error> {
         let res = self
             .client
-            .post(format!("{BASE_URL}/oauth2/token"))
+            .post(format!("{}/oauth2/token", self.base_url))
             .header("Content-Type", "application/x-www-form-urlencoded")
             .form(&[
                 ("client_id", &self.client_id),
@@ -175,7 +199,7 @@ impl DiscordClient {
     pub async fn get_user(&self, token: impl Into<String>) -> Result<DiscordUser, reqwest::Error> {
         let res = self
             .client
-            .get(format!("{BASE_URL}/users/@me"))
+            .get(format!("{}/users/@me", self.base_url))
             .header("Authorization", format!("Bearer {}", token.into()))
             .send()
             .await?;
@@ -190,7 +214,7 @@ impl DiscordClient {
     ) -> Result<Vec<DiscordPartialGuild>, reqwest::Error> {
         let res = self
             .client
-            .get(format!("{BASE_URL}/users/@me/guilds"))
+            .get(format!("{}/users/@me/guilds", self.base_url))
             .header("Authorization", format!("Bearer {}", token.into()))
             .send()
             .await?;

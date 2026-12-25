@@ -46,3 +46,10 @@ What changed, was replaced or was removed. Newest phase last.
 - `compose.yaml` starts PostgreSQL, Valkey and the server, and keeps their data.
 - The old `showtimes_migrate` is not built anymore. It becomes the importer in phase 3.
 - `showtimes_gql/mutations/tests/api.rs` tests permissions, collaborations and deletes through the API.
+
+## Phase 2: accounts
+
+- Accounts with an email and password, and connecting, merging and disconnecting Discord. See
+  [09](09-accounts-and-login.md).
+- New settings: `trusted_proxy`, and `[email]` to send emails. Both are optional.
+- Two new crates: `argon2` for passwords and `lettre` for emails.

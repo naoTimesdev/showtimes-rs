@@ -3,6 +3,7 @@
 
 use async_graphql::{Context, Object, dataloader::DataLoader};
 
+mod accounts;
 mod collaborations;
 mod common;
 mod projects;
@@ -25,7 +26,7 @@ use showtimes_gql_models::{
     projects::ProjectGQL,
     rss::RSSFeedGQL,
     servers::{ServerGQL, ServerPremiumGQL},
-    users::{APIKeyDataGQL, UserGQL, UserSessionGQL},
+    users::{APIKeyDataGQL, ConnectDiscordGQL, UserGQL, UserSessionGQL},
 };
 use showtimes_session::{ShowtimesUserSession, manager::SharedSessionManager};
 
@@ -42,7 +43,174 @@ impl MutationRoot {
         #[graphql(desc = "The OAuth2 token/code returned from Discord")] token: String,
         #[graphql(desc = "The OAuth2 state")] state: String,
     ) -> async_graphql::Result<UserSessionGQL> {
-        crate::users::mutate_users_authenticate(ctx, token, state).await
+        accounts::login_discord(ctx, token, state).await
+    }
+
+    /// Create an account with an email and a password, and log in
+    #[graphql(name = "registerUser")]
+    async fn register_user(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The account to create")] input: accounts::UserRegisterInputGQL,
+    ) -> async_graphql::Result<UserSessionGQL> {
+        accounts::register(ctx, input).await
+    }
+
+    /// Log in with an email and a password
+    #[graphql(name = "loginWithPassword")]
+    async fn login_with_password(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The email address", validator(max_length = 254))] email: String,
+        #[graphql(desc = "The password", validator(chars_max_length = 128))] password: String,
+    ) -> async_graphql::Result<UserSessionGQL> {
+        accounts::login(ctx, email, password).await
+    }
+
+    /// Set or change the password, and the email address to log in with
+    ///
+    /// This ends every other session, use the returned one from now on.
+    #[graphql(
+        name = "setPassword",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn set_password(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(
+            desc = "The new password, at least 10 characters",
+            validator(chars_min_length = 10, chars_max_length = 128)
+        )]
+        password: String,
+        #[graphql(
+            desc = "The email address, needed if there is none yet",
+            validator(max_length = 254)
+        )]
+        email: Option<String>,
+        #[graphql(
+            name = "currentPassword",
+            desc = "The current password, needed if there is one",
+            validator(chars_max_length = 128)
+        )]
+        current_password: Option<String>,
+    ) -> async_graphql::Result<UserSessionGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::set_password(ctx, user, password, email, current_password).await
+    }
+
+    /// Send the email to verify the address again
+    #[graphql(
+        name = "requestEmailVerification",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn request_email_verification(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<OkResponse> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::request_verification(ctx, user).await
+    }
+
+    /// Verify an email address with the token from the email
+    #[graphql(name = "verifyEmail")]
+    async fn verify_email(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The token from the email")] token: String,
+    ) -> async_graphql::Result<OkResponse> {
+        accounts::verify_email(ctx, token).await
+    }
+
+    /// Send an email to choose a new password
+    ///
+    /// The answer is the same when there is no account with this address.
+    #[graphql(name = "requestPasswordReset")]
+    async fn request_password_reset(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The email address of the account", validator(max_length = 254))]
+        email: String,
+    ) -> async_graphql::Result<OkResponse> {
+        accounts::request_password_reset(ctx, email).await
+    }
+
+    /// Choose a new password with the token from the email, and log in
+    ///
+    /// This ends every other session.
+    #[graphql(name = "resetPassword")]
+    async fn reset_password(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The token from the email")] token: String,
+        #[graphql(
+            desc = "The new password, at least 10 characters",
+            validator(chars_min_length = 10, chars_max_length = 128)
+        )]
+        password: String,
+    ) -> async_graphql::Result<UserSessionGQL> {
+        accounts::reset_password(ctx, token, password).await
+    }
+
+    /// Get the page of Discord to connect a Discord user to this account
+    ///
+    /// It returns to the same page as a login, use `connectDiscord` there instead of `auth`.
+    #[graphql(
+        name = "discordConnectUrl",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn discord_connect_url(&self, ctx: &Context<'_>) -> async_graphql::Result<String> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::discord_connect_url(ctx, user)
+    }
+
+    /// Connect a Discord user to this account
+    ///
+    /// If that Discord user has an account already, nothing changes yet and `merge` is set.
+    /// Confirm it with `confirmAccountMerge`.
+    #[graphql(
+        name = "connectDiscord",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn connect_discord(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The OAuth2 token/code returned from Discord")] token: String,
+        #[graphql(desc = "The OAuth2 state")] state: String,
+    ) -> async_graphql::Result<ConnectDiscordGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::connect_discord(ctx, user, token, state).await
+    }
+
+    /// Merge the other account into this one, the other account is deleted
+    #[graphql(
+        name = "confirmAccountMerge",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn confirm_account_merge(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The token from `connectDiscord`")] token: String,
+    ) -> async_graphql::Result<UserGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::confirm_merge(ctx, user, token).await
+    }
+
+    /// Disconnect Discord from this account
+    ///
+    /// This needs an email and a password, otherwise nobody could log in anymore.
+    #[graphql(
+        name = "disconnectDiscord",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn disconnect_discord(&self, ctx: &Context<'_>) -> async_graphql::Result<UserGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::disconnect_discord(ctx, user).await
     }
 
     /// Disconnect/logout from Showtimes, this can also be used to revoke OAuth2 token
@@ -420,7 +588,7 @@ impl MutationRoot {
         })?;
 
         // Whoever orchestrates this asks for a new one instead of refreshing it
-        users::start_session(ctx, &user, false).await
+        accounts::start_session(ctx, &user, false).await
     }
 
     /// Create or update a server premium status.

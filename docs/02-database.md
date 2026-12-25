@@ -49,5 +49,6 @@ Each test gets its own empty database, so the user needs permission to create da
 ```bash
 brew install postgresql@18 valkey
 export DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres
+export VALKEY_URL=redis://127.0.0.1:6379 # the login tests need Valkey, this is the default
 cargo test --workspace
 ```

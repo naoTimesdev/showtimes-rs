@@ -13,7 +13,10 @@ use super::{
         ProjectUpdatedEventDataGQL,
     },
     servers::{ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL},
-    users::{UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserUpdatedEventDataGQL},
+    users::{
+        UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserMergedEventDataGQL,
+        UserUpdatedEventDataGQL,
+    },
 };
 
 /// Implement the [`QueryNew`] trait for a type
@@ -35,6 +38,8 @@ pub enum EventKindGQL {
     UserUpdated = 2,
     /// User deleted event
     UserDeleted = 3,
+    /// Two accounts of the same person became one
+    UserMerged = 4,
     /// Server created event
     ServerCreated = 10,
     /// Server updated event
@@ -67,6 +72,7 @@ pub enum EventKindGQL {
 #[graphql(concrete(name = "UserCreatedEventGQL", params(UserCreatedEventDataGQL)))]
 #[graphql(concrete(name = "UserUpdatedEventGQL", params(UserUpdatedEventDataGQL)))]
 #[graphql(concrete(name = "UserDeletedEventGQL", params(UserDeletedEventDataGQL)))]
+#[graphql(concrete(name = "UserMergedEventGQL", params(UserMergedEventDataGQL)))]
 #[graphql(concrete(name = "ServerCreatedEventGQL", params(ServerCreatedEventDataGQL)))]
 #[graphql(concrete(name = "ServerUpdatedEventGQL", params(ServerUpdatedEventDataGQL)))]
 #[graphql(concrete(name = "ServerDeletedEventGQL", params(ServerDeletedEventDataGQL)))]

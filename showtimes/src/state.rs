@@ -16,6 +16,8 @@ pub struct ShowtimesState {
     pub session: showtimes_session::manager::SharedSessionManager,
     /// The JWT session key encoder/decoder
     pub jwt: showtimes_session::SharedSigner,
+    /// The Discord client for logins
+    pub discord: Arc<showtimes_session::oauth2::discord::DiscordClient>,
     /// The redis RSS manager handler
     pub rss_manager: showtimes_rss::manager::SharedRSSManager,
 }

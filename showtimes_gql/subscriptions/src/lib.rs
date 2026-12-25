@@ -23,7 +23,8 @@ use showtimes_gql_events_models::servers::{
     ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL,
 };
 use showtimes_gql_events_models::users::{
-    UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserUpdatedEventDataGQL,
+    UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserMergedEventDataGQL,
+    UserUpdatedEventDataGQL,
 };
 
 mod executor;
@@ -94,6 +95,24 @@ impl SubscriptionRoot {
             ctx,
             id,
             showtimes_events::m::EventKind::UserDeleted,
+        )
+    }
+
+    /// Watch for user merged events
+    #[graphql(
+        name = "watchUserMerged",
+        guard = "guard::AuthUserMinimumGuard::new(UserKindGQL::Admin)",
+        visible = "guard::visible_minimum_admin"
+    )]
+    async fn watch_user_merged(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
+    ) -> impl Stream<Item = EventGQL<UserMergedEventDataGQL>> + use<> {
+        stream_events::<showtimes_events::m::UserMergedEvent, UserMergedEventDataGQL>(
+            ctx,
+            id,
+            showtimes_events::m::EventKind::UserMerged,
         )
     }
 

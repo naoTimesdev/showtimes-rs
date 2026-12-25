@@ -12,6 +12,8 @@ pub enum EventKind {
     UserUpdated,
     /// User deleted event
     UserDeleted,
+    /// Two accounts of the same person became one
+    UserMerged,
     /// Server created event
     ServerCreated,
     /// Server updated event

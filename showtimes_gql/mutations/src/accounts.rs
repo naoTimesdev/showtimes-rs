@@ -1,0 +1,727 @@
+//! Logging in, and connecting Discord to an account. The rules are in `docs/09`.
+
+use std::sync::Arc;
+
+use async_graphql::{Context, InputObject};
+use showtimes_db::{
+    m::{DiscordUser, User},
+    sqlx::{Postgres, Transaction},
+    users,
+};
+use showtimes_events::m::{
+    EventKind, UserCreatedEvent, UserMergedEvent, UserUpdatedDataEvent, UserUpdatedEvent,
+};
+use showtimes_gql_common::{
+    ClientIp, DbErrorExt, GQLErrorCode, GQLErrorExt, OkResponse, errors::GQLError,
+};
+use showtimes_gql_models::users::{AccountMergeGQL, ConnectDiscordGQL, UserGQL, UserSessionGQL};
+use showtimes_session::{
+    ShowtimesAudience, ShowtimesUserClaims,
+    mail::{Mailer, parse_address},
+    manager::{SharedSessionManager, TokenKind},
+    oauth2::discord::{DiscordClient, DiscordUser as DiscordProfile},
+    password,
+};
+use showtimes_shared::ulid::Ulid;
+
+use crate::{begin, events_by, users::lock_user};
+
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
+
+/// The input to create an account
+#[derive(InputObject)]
+pub struct UserRegisterInputGQL {
+    /// The name that others see
+    #[graphql(validator(min_length = 3, max_length = 128))]
+    username: String,
+    /// The email address to log in with
+    #[graphql(validator(max_length = 254))]
+    email: String,
+    /// The password, at least 10 characters
+    #[graphql(validator(chars_min_length = 10, chars_max_length = 128))]
+    password: String,
+}
+
+fn sessions<'a>(ctx: &Context<'a>) -> &'a SharedSessionManager {
+    ctx.data_unchecked()
+}
+
+/// Count an attempt, and refuse it when there were too many
+async fn limit(
+    ctx: &Context<'_>,
+    action: &str,
+    who: &str,
+    max: u32,
+    seconds: i64,
+) -> async_graphql::Result<()> {
+    let is_limited = sessions(ctx)
+        .is_limited(action, who, max, seconds)
+        .await
+        .extend_error(GQLErrorCode::SessionError, |_| {})?;
+    if is_limited {
+        return GQLError::new(
+            "Too many attempts, try again later",
+            GQLErrorCode::TooManyRequests,
+        )
+        .into();
+    }
+    Ok(())
+}
+
+async fn limit_ip(ctx: &Context<'_>, action: &str, max: u32) -> async_graphql::Result<()> {
+    let ip = ctx.data_opt::<ClientIp>().map_or("unknown", |ip| &ip.0);
+    limit(ctx, &format!("{action}:ip"), ip, max, 15 * MINUTE).await
+}
+
+fn check_email(email: &str) -> async_graphql::Result<String> {
+    Ok(parse_address(email).ok_or_else(|| {
+        GQLError::new(
+            "This is not a valid email address",
+            GQLErrorCode::InvalidRequest,
+        )
+    })?)
+}
+
+async fn hash_password(password: String) -> async_graphql::Result<String> {
+    password::hash(password)
+        .await
+        .extend_error(GQLErrorCode::InternalServerError, |_| {})
+}
+
+fn email_taken() -> GQLError {
+    GQLError::new(
+        "There is an account with this email address already",
+        GQLErrorCode::UserAlreadyExists,
+    )
+}
+
+/// Save a user whose email changed, someone else may have that email
+async fn save_email(
+    tx: &mut Transaction<'_, Postgres>,
+    user: &mut User,
+) -> async_graphql::Result<()> {
+    match users::save(tx, user).await {
+        Err(err)
+            if err
+                .as_database_error()
+                .is_some_and(|err| err.constraint() == Some("users_email_key")) =>
+        {
+            email_taken().into()
+        }
+        result => result.db_error(GQLErrorCode::UserUpdateError),
+    }
+}
+
+/// Send an email while the request goes on, so it takes the same time with and without one
+fn send_verification(ctx: &Context<'_>, user: &User) {
+    let (Some(mailer), Some(email)) = (ctx.data_opt::<Mailer>().cloned(), user.email.clone())
+    else {
+        return;
+    };
+    let (sessions, id) = (sessions(ctx).clone(), user.id);
+    tokio::spawn(async move {
+        let sending = async {
+            let token = sessions
+                .create_token(TokenKind::VerifyEmail, id, &email)
+                .await?;
+            mailer.send_verification(&email, &token).await
+        };
+        if let Err(err) = sending.await {
+            tracing::error!("Failed to send the verification email of user {id}: {err}");
+        }
+    });
+}
+
+/// Log a user in
+pub async fn start_session(
+    ctx: &Context<'_>,
+    user: &User,
+    with_refresh: bool,
+) -> async_graphql::Result<UserSessionGQL> {
+    let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
+    let manager = sessions(ctx);
+    let signer = manager.get_signer();
+
+    let (session, refresh_token) =
+        showtimes_session::create_session(user.id, config.jwt.get_expiration() as i64, signer)
+            .extend_error(GQLErrorCode::SessionCreateError, |e| {
+                e.set("id", user.id.to_string())
+            })?;
+
+    manager
+        .set_session(session.get_token(), session.get_claims())
+        .await
+        .extend_error(GQLErrorCode::SessionStoreError, |e| {
+            e.set("id", user.id.to_string())
+        })?;
+    let session_gql = UserSessionGQL::new(user, session.get_token());
+    if !with_refresh {
+        return Ok(session_gql);
+    }
+
+    manager
+        .set_refresh_session(&refresh_token, session.get_token())
+        .await
+        .extend_error(GQLErrorCode::SessionRefreshStoreError, |e| {
+            e.set("id", user.id.to_string())
+        })?;
+    Ok(session_gql.with_refresh_token(&refresh_token))
+}
+
+/// Log out everywhere, then log in again
+async fn restart_session(ctx: &Context<'_>, user: &User) -> async_graphql::Result<UserSessionGQL> {
+    sessions(ctx)
+        .end_sessions(user.id)
+        .await
+        .extend_error(GQLErrorCode::SessionDeleteError, |_| {})?;
+    start_session(ctx, user, true).await
+}
+
+pub async fn register(
+    ctx: &Context<'_>,
+    input: UserRegisterInputGQL,
+) -> async_graphql::Result<UserSessionGQL> {
+    limit_ip(ctx, "register", 10).await?;
+    let mut user = User::new(input.username, None);
+    user.email = Some(check_email(&input.email)?);
+    user.password_hash = Some(hash_password(input.password).await?);
+
+    let mut tx = begin(ctx).await?;
+    save_email(&mut tx, &mut user).await?;
+    let mut events = events_by(&user);
+    events.push(EventKind::UserCreated, UserCreatedEvent::from(&user));
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserCreateError)?;
+
+    send_verification(ctx, &user);
+    start_session(ctx, &user, true).await
+}
+
+pub async fn login(
+    ctx: &Context<'_>,
+    email: String,
+    password: String,
+) -> async_graphql::Result<UserSessionGQL> {
+    let email = email.trim();
+    limit_ip(ctx, "login", 50).await?;
+    limit(ctx, "login:email", &email.to_lowercase(), 10, 15 * MINUTE).await?;
+
+    let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+    let user = users::find_by_email(db, email)
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?;
+    let hash = user.as_ref().and_then(|user| user.password_hash.clone());
+    match (password::verify(password, hash).await, user) {
+        (true, Some(user)) => start_session(ctx, &user, true).await,
+        _ => GQLError::new(
+            "Wrong email or password",
+            GQLErrorCode::UserWrongCredentials,
+        )
+        .into(),
+    }
+}
+
+pub async fn set_password(
+    ctx: &Context<'_>,
+    requester: &User,
+    new_password: String,
+    email: Option<String>,
+    current: Option<String>,
+) -> async_graphql::Result<UserSessionGQL> {
+    let id = requester.id.to_string();
+    limit(ctx, "password", &id, 10, 15 * MINUTE).await?;
+    let email = email.as_deref().map(check_email).transpose()?;
+    let hash = hash_password(new_password).await?;
+
+    let mut tx = begin(ctx).await?;
+    let mut user = lock_user(&mut tx, requester.id).await?;
+    if user.password_hash.is_some()
+        && !password::verify(current.unwrap_or_default(), user.password_hash.clone()).await
+    {
+        return GQLError::new(
+            "The current password is wrong",
+            GQLErrorCode::UserWrongCredentials,
+        )
+        .into();
+    }
+    let is_new_email = email.is_some() && email != user.email;
+    if is_new_email {
+        user.email = email;
+        user.email_verified_at = None;
+    }
+    if user.email.is_none() {
+        return GQLError::new(
+            "An email address is needed together with the password",
+            GQLErrorCode::MissingRequiredField,
+        )
+        .into();
+    }
+    user.password_hash = Some(hash);
+    save_email(&mut tx, &mut user).await?;
+    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
+
+    if is_new_email {
+        send_verification(ctx, &user);
+    }
+    restart_session(ctx, &user).await
+}
+
+fn need_mailer<'a>(ctx: &Context<'a>) -> async_graphql::Result<&'a Mailer> {
+    Ok(ctx.data_opt::<Mailer>().ok_or_else(|| {
+        GQLError::new(
+            "This server cannot send emails",
+            GQLErrorCode::EmailNotAvailable,
+        )
+    })?)
+}
+
+async fn take_token<T: serde::de::DeserializeOwned>(
+    ctx: &Context<'_>,
+    kind: TokenKind,
+    token: &str,
+) -> async_graphql::Result<(Ulid, T)> {
+    Ok(sessions(ctx)
+        .take_token(kind, token)
+        .await
+        .extend_error(GQLErrorCode::SessionError, |_| {})?
+        .ok_or_else(invalid_token)?)
+}
+
+fn invalid_token() -> GQLError {
+    GQLError::new(
+        "This token is wrong, expired or used already",
+        GQLErrorCode::InvalidToken,
+    )
+}
+
+pub async fn request_verification(
+    ctx: &Context<'_>,
+    user: &User,
+) -> async_graphql::Result<OkResponse> {
+    need_mailer(ctx)?;
+    limit(ctx, "verify-email", &user.id.to_string(), 5, HOUR).await?;
+    if user.email_verified_at.is_none() {
+        send_verification(ctx, user);
+    }
+    Ok(OkResponse::ok("The email is on its way"))
+}
+
+pub async fn verify_email(ctx: &Context<'_>, token: String) -> async_graphql::Result<OkResponse> {
+    let (id, email) = take_token::<String>(ctx, TokenKind::VerifyEmail, &token).await?;
+
+    let mut tx = begin(ctx).await?;
+    let mut user = lock_user(&mut tx, id).await?;
+    // The address could have changed since
+    if user.email != Some(email) {
+        return invalid_token().into();
+    }
+    user.email_verified_at = Some(jiff::Timestamp::now());
+    users::save(&mut tx, &mut user)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
+    Ok(OkResponse::ok("The email address is verified"))
+}
+
+/// Whoever reads the emails may take over the account.
+///
+/// Someone could have registered with the address of another person and connected their own Discord
+/// or made an API key. Those would still work after the reset, so that needs a verified address.
+fn can_reset_password(user: &User) -> bool {
+    user.email_verified_at.is_some() || (user.discord_meta.is_none() && user.api_key.is_empty())
+}
+
+pub async fn request_password_reset(
+    ctx: &Context<'_>,
+    email: String,
+) -> async_graphql::Result<OkResponse> {
+    let mailer = need_mailer(ctx)?.clone();
+    let email = check_email(&email)?;
+    limit_ip(ctx, "reset", 20).await?;
+    limit(ctx, "reset:email", &email.to_lowercase(), 3, HOUR).await?;
+
+    // The answer is the same and takes the same time, whether there is an account or not
+    let sessions = sessions(ctx).clone();
+    let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>().clone();
+    tokio::spawn(async move {
+        let sending = async {
+            let user = users::find_by_email(&db, &email).await?;
+            if let Some(user) = user.filter(can_reset_password)
+                && let Some(email) = &user.email
+            {
+                let token = sessions
+                    .create_token(TokenKind::ResetPassword, user.id, email)
+                    .await?;
+                mailer.send_password_reset(email, &token).await?;
+            }
+            Ok::<_, showtimes_session::mail::MailError>(())
+        };
+        if let Err(err) = sending.await {
+            tracing::error!("Failed to send a password reset: {err}");
+        }
+    });
+    Ok(OkResponse::ok(
+        "If there is an account with this address, the email is on its way",
+    ))
+}
+
+pub async fn reset_password(
+    ctx: &Context<'_>,
+    token: String,
+    new_password: String,
+) -> async_graphql::Result<UserSessionGQL> {
+    let (id, email) = take_token::<String>(ctx, TokenKind::ResetPassword, &token).await?;
+    let hash = hash_password(new_password).await?;
+
+    let mut tx = begin(ctx).await?;
+    let mut user = lock_user(&mut tx, id).await?;
+    // Both could have changed since
+    if user.email != Some(email) || !can_reset_password(&user) {
+        return invalid_token().into();
+    }
+    user.password_hash = Some(hash);
+    // They got the email, so the address is theirs
+    user.email_verified_at
+        .get_or_insert_with(jiff::Timestamp::now);
+    users::save(&mut tx, &mut user)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
+
+    restart_session(ctx, &user).await
+}
+
+fn check_state(
+    ctx: &Context<'_>,
+    state: &str,
+    audience: ShowtimesAudience,
+) -> async_graphql::Result<ShowtimesUserClaims> {
+    use showtimes_session::SessionErrorKind;
+
+    Ok(
+        showtimes_session::verify_session(state, sessions(ctx).get_signer(), audience).map_err(
+            |err| {
+                let code = match err.kind() {
+                    SessionErrorKind::ExpiredSignature => GQLErrorCode::ExpiredToken,
+                    SessionErrorKind::InvalidAudience => GQLErrorCode::UserInvalidAudience,
+                    SessionErrorKind::InvalidSignature => GQLErrorCode::UserInvalidSignature,
+                    _ => GQLErrorCode::InvalidToken,
+                };
+                GQLError::new(err.to_string(), code)
+            },
+        )?,
+    )
+}
+
+/// Ask Discord who this is
+async fn load_discord(
+    ctx: &Context<'_>,
+    code: &str,
+) -> async_graphql::Result<(DiscordProfile, DiscordUser)> {
+    let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
+    let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
+
+    let exchanged = discord
+        .exchange_code(code, &config.discord.redirect_url)
+        .await
+        .map_err(|err| GQLError::new(err.to_string(), GQLErrorCode::SessionExchangeError))?;
+    let profile = discord
+        .get_user(&exchanged.access_token)
+        .await
+        .map_err(|err| GQLError::new(err.to_string(), GQLErrorCode::SessionUserInfoError))?;
+
+    let expires_in = jiff::SignedDuration::from_secs(exchanged.expires_in as i64);
+    let expires_at = jiff::Timestamp::now()
+        .checked_add(expires_in)
+        .unwrap_or(jiff::Timestamp::MAX);
+    let discord_user = DiscordUser {
+        id: profile.id.clone(),
+        username: profile.username.clone(),
+        avatar: profile.avatar.clone(),
+        access_token: Some(exchanged.access_token),
+        refresh_token: exchanged.refresh_token,
+        expires_at: Some(expires_at.as_second()),
+    };
+    Ok((profile, discord_user))
+}
+
+/// Set the Discord user of an account, and what changed
+fn set_discord(user: &mut User, discord: DiscordUser) -> UserUpdatedEvent {
+    let mut before = UserUpdatedDataEvent::default();
+    let mut after = UserUpdatedDataEvent::default();
+    if let Some(old) = &user.discord_meta {
+        before.set_discord_meta(old);
+    }
+    after.set_discord_meta(&discord);
+
+    // This account was made for them, until now
+    if !user.registered {
+        before.set_name(&user.username);
+        user.username = discord.username.clone();
+        after.set_name(&user.username);
+        user.registered = true;
+    }
+    user.discord_meta = Some(discord);
+    UserUpdatedEvent::new(user.id, before, after)
+}
+
+pub async fn login_discord(
+    ctx: &Context<'_>,
+    code: String,
+    state: String,
+) -> async_graphql::Result<UserSessionGQL> {
+    check_state(ctx, &state, ShowtimesAudience::DiscordAuth)?;
+    let (profile, discord) = load_discord(ctx, &code).await?;
+
+    let mut tx = begin(ctx).await?;
+    let known = users::find_by_discord_ids(&mut *tx, std::slice::from_ref(&discord.id))
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?
+        .pop();
+
+    let (user, events) = if let Some(known) = known {
+        let mut user = lock_user(&mut tx, known.id).await?;
+        let event = set_discord(&mut user, discord);
+        users::save(&mut tx, &mut user)
+            .await
+            .db_error(GQLErrorCode::UserUpdateError)?;
+        let mut events = events_by(&user);
+        events.push(EventKind::UserUpdated, event);
+        (user, events)
+    } else {
+        // Having the same email does not prove that it is the same person, the password does
+        if let (Some(email), Some(true)) = (&profile.email, profile.verified)
+            && let Some(user) = users::find_by_email(&mut *tx, email)
+                .await
+                .db_error(GQLErrorCode::UserRequestFails)?
+            && user.email_verified_at.is_some()
+        {
+            return GQLError::new(
+                "There is an account with the email address of this Discord user. Log in with the password, then connect Discord",
+                GQLErrorCode::UserConnectDiscordFirst,
+            )
+            .into();
+        }
+
+        let mut user = User::new(profile.username, Some(discord));
+        users::save(&mut tx, &mut user)
+            .await
+            .db_error(GQLErrorCode::UserCreateError)?;
+        let mut events = events_by(&user);
+        events.push(EventKind::UserCreated, UserCreatedEvent::from(&user));
+        (user, events)
+    };
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+
+    start_session(ctx, &user, true).await
+}
+
+pub fn discord_connect_url(ctx: &Context<'_>, requester: &User) -> async_graphql::Result<String> {
+    let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
+    let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
+    let state =
+        showtimes_session::create_discord_connect_state(requester.id, sessions(ctx).get_signer())
+            .extend_error(GQLErrorCode::SessionCreateError, |_| {})?;
+    Ok(discord.authorize_url(&config.discord.redirect_url, &state))
+}
+
+/// Lock this user and the other one with this Discord ID, if there is one
+async fn lock_both(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Ulid,
+    discord_id: &str,
+) -> async_graphql::Result<(User, Option<User>)> {
+    let known = users::find_by_discord_ids(&mut **tx, &[discord_id.to_string()])
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?;
+    let ids: Vec<Ulid> = known.iter().map(|user| user.id).chain([id]).collect();
+
+    let mut user = None;
+    let mut other = None;
+    for locked in users::find_for_update(tx, &ids)
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?
+    {
+        let discord = locked.discord_meta.as_ref();
+        if locked.id == id {
+            user = Some(locked);
+        } else if discord.is_some_and(|discord| discord.id == discord_id) {
+            other = Some(locked);
+        }
+    }
+
+    let user = user.ok_or_else(|| GQLError::new("User not found", GQLErrorCode::UserNotFound))?;
+    if let Some(current) = &user.discord_meta
+        && current.id != discord_id
+    {
+        return GQLError::new(
+            "Another Discord user is connected, disconnect that one first",
+            GQLErrorCode::UserDiscordConnected,
+        )
+        .into();
+    }
+    if other.as_ref().is_some_and(|other| other.email.is_some()) {
+        return GQLError::new(
+            "This Discord user is connected to an account with its own password. Log in to that one and disconnect Discord first",
+            GQLErrorCode::UserDiscordTaken,
+        )
+        .into();
+    }
+    Ok((user, other))
+}
+
+/// Move everything from `gone` into `user`, and delete `gone`
+async fn merge(
+    ctx: &Context<'_>,
+    mut tx: Transaction<'_, Postgres>,
+    mut user: User,
+    gone: User,
+    discord: DiscordUser,
+) -> async_graphql::Result<User> {
+    users::merge(&mut tx, user.id, gone.id)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    let event = set_discord(&mut user, discord);
+    user.kind = user.kind.max(gone.kind);
+    user.api_key.extend(gone.api_key);
+    user.avatar = user.avatar.or(gone.avatar);
+    users::save(&mut tx, &mut user)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+
+    let mut events = events_by(&user);
+    events.push(
+        EventKind::UserMerged,
+        UserMergedEvent::new(user.id, gone.id),
+    );
+    events.push(EventKind::UserUpdated, event);
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+
+    // Their sessions stopped working together with the account, this is for the refresh tokens
+    if let Err(err) = sessions(ctx).end_sessions(gone.id).await {
+        tracing::error!(
+            "Failed to end the sessions of merged user {}: {err}",
+            gone.id
+        );
+    }
+    Ok(user)
+}
+
+pub async fn connect_discord(
+    ctx: &Context<'_>,
+    requester: &User,
+    code: String,
+    state: String,
+) -> async_graphql::Result<ConnectDiscordGQL> {
+    let claims = check_state(ctx, &state, ShowtimesAudience::DiscordConnect)?;
+    if claims.get_metadata() != requester.id.to_string() {
+        return GQLError::new(
+            "This was started by another account",
+            GQLErrorCode::UserInvalidAudience,
+        )
+        .into();
+    }
+    let (_, discord) = load_discord(ctx, &code).await?;
+
+    let mut tx = begin(ctx).await?;
+    let (mut user, other) = lock_both(&mut tx, requester.id, &discord.id).await?;
+    let mut waiting = None;
+    match other {
+        Some(other) if other.registered => {
+            let token = sessions(ctx)
+                .create_token(
+                    TokenKind::MergeAccount,
+                    user.id,
+                    &(other.id.to_string(), &discord.id),
+                )
+                .await
+                .extend_error(GQLErrorCode::SessionError, |_| {})?;
+            waiting = Some(AccountMergeGQL::new(token, &other));
+        }
+        Some(placeholder) => user = merge(ctx, tx, user, placeholder, discord).await?,
+        None => {
+            let event = set_discord(&mut user, discord);
+            users::save(&mut tx, &mut user)
+                .await
+                .db_error(GQLErrorCode::UserUpdateError)?;
+            let mut events = events_by(&user);
+            events.push(EventKind::UserUpdated, event);
+            events
+                .commit(tx)
+                .await
+                .db_error(GQLErrorCode::UserUpdateError)?;
+        }
+    }
+    let requester = (&user).into();
+    Ok(ConnectDiscordGQL::new(
+        UserGQL::from(user).with_requester(requester),
+        waiting,
+    ))
+}
+
+pub async fn confirm_merge(
+    ctx: &Context<'_>,
+    requester: &User,
+    token: String,
+) -> async_graphql::Result<UserGQL> {
+    let (id, (other_id, discord_id)) =
+        take_token::<(String, String)>(ctx, TokenKind::MergeAccount, &token).await?;
+    if id != requester.id {
+        return invalid_token().into();
+    }
+
+    let mut tx = begin(ctx).await?;
+    let (user, other) = lock_both(&mut tx, id, &discord_id).await?;
+    let Some((other, discord)) = other
+        .filter(|other| other.id.to_string() == other_id)
+        .and_then(|other| other.discord_meta.clone().map(|discord| (other, discord)))
+    else {
+        return invalid_token().into();
+    };
+    let user = merge(ctx, tx, user, other, discord).await?;
+    let requester = (&user).into();
+    Ok(UserGQL::from(user).with_requester(requester))
+}
+
+pub async fn disconnect_discord(
+    ctx: &Context<'_>,
+    requester: &User,
+) -> async_graphql::Result<UserGQL> {
+    let mut tx = begin(ctx).await?;
+    let mut user = lock_user(&mut tx, requester.id).await?;
+    if user.password_hash.is_none() {
+        return GQLError::new(
+            "Set an email address and a password first, there is no other way to log in",
+            GQLErrorCode::MissingRequiredField,
+        )
+        .into();
+    }
+
+    if let Some(discord) = user.discord_meta.take() {
+        let mut before = UserUpdatedDataEvent::default();
+        before.set_discord_meta(&discord);
+        users::save(&mut tx, &mut user)
+            .await
+            .db_error(GQLErrorCode::UserUpdateError)?;
+        let mut events = events_by(&user);
+        events.push(
+            EventKind::UserUpdated,
+            UserUpdatedEvent::new(user.id, before, UserUpdatedDataEvent::default()),
+        );
+        events
+            .commit(tx)
+            .await
+            .db_error(GQLErrorCode::UserUpdateError)?;
+    }
+    let requester = (&user).into();
+    Ok(UserGQL::from(user).with_requester(requester))
+}

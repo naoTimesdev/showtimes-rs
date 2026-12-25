@@ -252,6 +252,12 @@ pub struct User {
     pub kind: UserKind,
     /// The user discord information, if connected
     pub discord_meta: Option<DiscordUser>,
+    /// The email address to log in with
+    pub email: Option<String>,
+    /// When the user proved that the email address is theirs
+    pub email_verified_at: Option<jiff::Timestamp>,
+    /// The hash of the password, only possible together with an email
+    pub password_hash: Option<String>,
     /// False for a placeholder: someone known from an import or from
     /// the bot, that never logged in.
     pub registered: bool,
@@ -272,6 +278,9 @@ impl User {
             kind: UserKind::User,
             registered: true,
             discord_meta,
+            email: None,
+            email_verified_at: None,
+            password_hash: None,
             created: now,
             updated: now,
         }

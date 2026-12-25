@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::{Router, response::IntoResponse, routing::get};
-use color_eyre::eyre::{OptionExt, bail};
+use color_eyre::eyre::{OptionExt, bail, eyre};
 use routes::graphql::{GRAPHQL_ROUTE, GRAPHQL_WS_ROUTE};
 use serde_json::json;
 use showtimes_fs::s3::S3FsCredentials;
@@ -180,15 +180,22 @@ async fn main() -> color_eyre::Result<()> {
     let storage: state::StorageShared = Arc::new(fs);
     let config = Arc::new(config);
     let session = Arc::new(session_manager);
-    let discord = DiscordClient::new(&config.discord.client_id, &config.discord.client_secret);
+    let discord = Arc::new(DiscordClient::new(
+        &config.discord.client_id,
+        &config.discord.client_secret,
+    ));
 
     let mut schema = routes::graphql::create_schema(&db)
         .data(storage.clone())
         .data(config.clone())
         .data(session.clone())
-        .data(arc_jwt.clone())
-        .data(Arc::new(discord))
+        .data(discord.clone())
         .data(Arc::new(Mutex::new(anilist_provider)));
+    if let Some(email) = &config.email {
+        let mailer = showtimes_session::mail::Mailer::new(email)
+            .map_err(|err| eyre!("The [email] configuration is wrong: {err}"))?;
+        schema = schema.data(mailer);
+    }
     if let Some(tmdb_provider) = tmdb_provider {
         schema = schema.data(tmdb_provider);
     }
@@ -204,6 +211,7 @@ async fn main() -> color_eyre::Result<()> {
         schema: schema.finish(),
         session,
         jwt: arc_jwt,
+        discord,
         rss_manager: Arc::new(rss_manager),
     });
 
@@ -275,6 +283,7 @@ async fn main() -> color_eyre::Result<()> {
         GRAPHQL_ROUTE
     );
 
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
