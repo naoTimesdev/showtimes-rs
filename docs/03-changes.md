@@ -102,6 +102,9 @@ In `../naoTimesUIV3`, on `refactor/postgresql`. What is still missing is in [07]
 
 - The dashboard opens on the projects, with the roles of the current episode and the release right there. A release can be
   undone from the notice that follows.
+- A game, visual novel, film, OVA or book with only one entry has a page without episodes: one list of what is to do
+  and who does it. With a second entry it becomes a list like the others.
+- An episode can have a title, which is shown instead of its number.
 - The login is in cookies that no script can read, and the server renews it. A login of Discord only counts in the
   browser that started it.
 - The server has the error codes `1027` and `1028` for linking a Discord server. The `reason` that was meant for this never

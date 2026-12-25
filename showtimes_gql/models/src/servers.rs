@@ -6,11 +6,8 @@ use async_graphql::{Enum, Object, SimpleObject, dataloader::DataLoader};
 use errors::GQLError;
 use showtimes_db::{
     encryption::{Cipher, Secret},
-    m::{
-        APIKeyCapability, IntegrationId, IntegrationType, ServerUser, User, UserKind, UserPrivilege,
-    },
+    m::{APIKeyCapability, ServerUser, User, UserKind, UserPrivilege},
     projects::ProjectFilter,
-    servers::ServerFilter,
 };
 use showtimes_gql_common::{
     data_loader::{
@@ -40,35 +37,21 @@ pub struct ServerPreviewGQL {
 }
 
 impl ServerPreviewGQL {
-    /// Find a server by its own ID, or by the one of its Discord server
-    pub async fn find(
+    /// Find servers by a part of their name, their own ID, or the one of their Discord server
+    pub async fn search(
         ctx: &async_graphql::Context<'_>,
-        id: &str,
-    ) -> async_graphql::Result<Option<Self>> {
-        let id = id.trim();
-        let filter = match showtimes_shared::ulid::Ulid::from_string(id) {
-            Ok(id) => ServerFilter {
-                ids: Some(vec![id]),
-                ..Default::default()
-            },
-            Err(_) => ServerFilter {
-                integration: Some(IntegrationId::new(
-                    id.to_string(),
-                    IntegrationType::DiscordGuild,
-                )),
-                ..Default::default()
-            },
-        };
+        query: String,
+    ) -> async_graphql::Result<Vec<Self>> {
         let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
-        let page = SortOrderGQL::default().into_page(None, None);
-        let found = showtimes_db::servers::list(db, &filter, &page)
+        let found = showtimes_db::servers::search(db, query.trim(), 10)
             .await
             .db_error(GQLErrorCode::ServerRequestFails)?;
-        Ok(found.into_iter().next().map(|server| Self {
+        let servers = found.into_iter().map(|server| Self {
             id: server.id.into(),
             name: server.name,
             avatar: server.avatar.map(ImageMetadataGQL::from),
-        }))
+        });
+        Ok(servers.collect())
     }
 }
 

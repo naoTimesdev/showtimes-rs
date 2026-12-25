@@ -188,6 +188,8 @@ pub struct ProjectProgressGQL {
     statuses: Vec<RoleStatusGQL>,
     /// The delay reason for this episode.
     delay_reason: Option<String>,
+    /// Another name for the episode or chapter, show the number if there is none.
+    title: Option<String>,
 }
 
 /// The project information
@@ -451,6 +453,7 @@ impl ProjectProgressGQL {
             finished: progress.finished,
             air_date: progress.aired.map(|d| d.into()),
             delay_reason: progress.delay_reason.clone(),
+            title: progress.title.clone(),
             statuses,
         })
     }

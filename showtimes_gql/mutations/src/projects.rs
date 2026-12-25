@@ -188,6 +188,9 @@ pub struct ProjectProgressUpdateInputGQL {
     /// precedence over `delayReason`
     #[graphql(name = "unsetDelay")]
     unset_delay: Option<bool>,
+    /// Another name for the episode/chapter, an empty one goes back to only the number
+    #[graphql(validator(chars_max_length = 128))]
+    title: Option<String>,
     /// The status of each role in the episode
     ///
     /// This will only update the status for the role that is provided
@@ -806,6 +809,7 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
             number: _,
             finished,
             aired: None,
+            title: None,
             delay_reason,
             unset_delay,
             statuses,
@@ -1412,6 +1416,10 @@ fn update_single_project(
             db_ep.clear_delay_reason();
         } else if let Some(delay) = &episode.delay_reason {
             db_ep.set_delay_reason(delay);
+        }
+        if let Some(title) = &episode.title {
+            let title = title.trim();
+            db_ep.title = (!title.is_empty()).then(|| title.to_string());
         }
         if let Some(finished) = episode.finished {
             db_ep.set_finished(finished);

@@ -126,6 +126,12 @@ pub enum ProjectChange {
         old_reason: Option<String>,
         new_reason: Option<String>,
     },
+    /// An episode has another title, or only its number again
+    EpisodeRenamed {
+        episode: u64,
+        old_title: Option<String>,
+        new_title: Option<String>,
+    },
     /// A role is done with an episode, or not anymore
     EpisodeRoleChanged {
         episode: u64,
@@ -165,6 +171,7 @@ impl ProjectChange {
             | Self::EpisodeRemoved { episode }
             | Self::EpisodeRescheduled { episode, .. }
             | Self::EpisodeDelayChanged { episode, .. }
+            | Self::EpisodeRenamed { episode, .. }
             | Self::EpisodeRoleChanged { episode, .. }
             | Self::EpisodeReleaseChanged { episode, .. } => Some(*episode),
             _ => None,
@@ -280,6 +287,13 @@ impl ProjectChange {
                     episode,
                     old_reason: old_episode.delay_reason.clone(),
                     new_reason: new_episode.delay_reason.clone(),
+                });
+            }
+            if old_episode.title != new_episode.title {
+                changes.push(Self::EpisodeRenamed {
+                    episode,
+                    old_title: old_episode.title.clone(),
+                    new_title: new_episode.title.clone(),
                 });
             }
             for status in &new_episode.statuses {

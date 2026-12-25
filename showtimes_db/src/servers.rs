@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     convert::{RowExt, enum_text, to_ulids, to_uuids},
-    m::{IntegrationId, Server, ServerUser, UserPrivilege},
+    m::{IntegrationId, IntegrationType, Server, ServerUser, UserPrivilege},
     page::Page,
 };
 
@@ -93,6 +93,27 @@ pub async fn list(
     filter.push_to(&mut query);
     page.push_to(&mut query, "servers", "name");
     page.check(query.build_query_as().fetch_all(db).await?)
+}
+
+/// Find servers by a part of their name, their own ID, or the one of their Discord server
+pub async fn search(db: impl PgExecutor<'_>, query: &str, limit: i64) -> sqlx::Result<Vec<Server>> {
+    if query.is_empty() {
+        return Ok(vec![]);
+    }
+    let guild = IntegrationId::new(query.to_string(), IntegrationType::DiscordGuild);
+    QueryBuilder::new(SELECT)
+        // It escapes wildcards, and there is nothing in it that is only for projects
+        .push("(t.name ILIKE project_search_pattern(")
+        .push_bind(query)
+        .push(") OR t.id = ")
+        .push_bind(Ulid::from_string(query).ok().map(ulid_to_uuid))
+        .push(" OR t.integrations @> ")
+        .push_bind(Json([guild]))
+        .push(") ORDER BY lower(t.name), t.id LIMIT ")
+        .push_bind(limit)
+        .build_query_as()
+        .fetch_all(db)
+        .await
 }
 
 /// Count the servers matching a filter

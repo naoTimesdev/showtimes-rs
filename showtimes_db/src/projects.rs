@@ -275,15 +275,19 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
     .await?;
     sqlx::query(
         "INSERT INTO project_episodes AS old
-            (project_id, number, finished, aired, delay_reason, statuses)
-        SELECT $1, e.number, e.finished, e.aired, e.delay_reason, e.statuses
+            (project_id, number, finished, aired, delay_reason, statuses, title)
+        SELECT $1, e.number, e.finished, e.aired, e.delay_reason, e.statuses, e.title
         FROM jsonb_to_recordset($2) AS e
-            (number bigint, finished boolean, aired timestamptz, delay_reason text, statuses jsonb)
+            (
+                number bigint, finished boolean, aired timestamptz, delay_reason text,
+                statuses jsonb, title text
+            )
         ON CONFLICT (project_id, number) DO UPDATE SET
             finished = excluded.finished,
             aired = excluded.aired,
             delay_reason = excluded.delay_reason,
-            statuses = excluded.statuses
+            statuses = excluded.statuses,
+            title = excluded.title
         WHERE old IS DISTINCT FROM excluded",
     )
     .bind(id)

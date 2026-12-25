@@ -382,17 +382,20 @@ async fn an_invite_finds_the_same_series(db: DatabaseShared) {
         projects::save(&mut conn, project).await.unwrap();
     }
 
-    // Everyone can look up a server by either ID, and only its name
-    for id in [other.id.to_string(), " 42 ".into()] {
-        let query = format!(r#"{{ findServer(id: "{id}") {{ id name }} }}"#);
-        let found = api.run(&owner, &query).await.unwrap();
-        assert_eq!(found["findServer"]["id"], json!(other.id.to_string()));
+    // Everyone can look up a server by either ID or its name
+    for (query, count) in [
+        (other.id.to_string().as_str(), 1),
+        (" 42 ", 1),
+        ("SERV", 2),
+        ("4", 0),
+        ("%", 0),
+        (" ", 0),
+    ] {
+        let search = format!(r#"{{ searchServers(query: "{query}") {{ id name }} }}"#);
+        let found = api.run(&owner, &search).await.unwrap();
+        let found = found["searchServers"].as_array().unwrap();
+        assert_eq!(found.len(), count, "{query}");
     }
-    let nothing = r#"{ findServer(id: "%") { id } }"#;
-    assert_eq!(
-        api.run(&owner, nothing).await,
-        Ok(json!({ "findServer": null }))
-    );
 
     let invite = |server: showtimes_shared::ulid::Ulid| {
         format!(
@@ -796,6 +799,7 @@ async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
         (&translator, "number: 1, unsetDelay: true"),
         // Nothing else of the episode
         (&checker, r#"number: 1, aired: "2026-01-01T00:00:00Z""#),
+        (&checker, r#"number: 1, title: "Mine""#),
     ] {
         let query = set_progress(&project, episode);
         assert_eq!(api.run(user, &query).await, Err(1005), "{episode}");
@@ -1110,6 +1114,34 @@ async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
     // They are still not registered
     let found = users::find_by_ids(&api.db, &[ghost.id]).await.unwrap();
     assert!(!found[0].registered);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_episode_can_have_a_title(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+
+    for (title, saved) in [
+        ("  Prologue ", Some("Prologue")),
+        ("Prologue", Some("Prologue")),
+        (" ", None),
+    ] {
+        let query = set_progress(&project, &format!(r#"number: 1, title: "{title}""#));
+        api.run(&owner, &query).await.unwrap();
+        let now = api.reload(&project).await.progress[0].title.clone();
+        assert_eq!(now.as_deref(), saved);
+    }
+    // Setting the same title again changed nothing
+    let changes = only_changes(&api.changes(&project).await);
+    assert_eq!(
+        changes,
+        [
+            json!({ "type": "episode_renamed", "episode": 1, "old_title": null, "new_title": "Prologue" }),
+            json!({ "type": "episode_renamed", "episode": 1, "old_title": "Prologue", "new_title": null }),
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

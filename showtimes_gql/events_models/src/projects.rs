@@ -134,6 +134,8 @@ pub enum ProjectChangeGQL {
     EpisodeRescheduled(EpisodeRescheduledGQL),
     /// The reason why an episode is late changed
     EpisodeDelayChanged(EpisodeDelayChangedGQL),
+    /// An episode has another title, or only its number again
+    EpisodeRenamed(EpisodeRenamedGQL),
     /// A role is done with an episode, or not anymore
     EpisodeRoleChanged(EpisodeRoleChangedGQL),
     /// An episode is released, or not anymore
@@ -293,6 +295,18 @@ pub struct EpisodeDelayChangedGQL {
     new_reason: Option<String>,
 }
 
+/// An episode has another title, or only its number again
+#[derive(SimpleObject)]
+#[graphql(name = "EpisodeRenamedGQL")]
+pub struct EpisodeRenamedGQL {
+    /// The episode number
+    episode: u64,
+    /// The title before, `null` if it only had its number
+    old_title: Option<String>,
+    /// The title now, `null` if it only has its number
+    new_title: Option<String>,
+}
+
 /// A role is done with an episode, or not anymore
 #[derive(SimpleObject)]
 #[graphql(name = "EpisodeRoleChangedGQL", complex)]
@@ -432,6 +446,15 @@ impl From<&ProjectChange> for ProjectChangeGQL {
                 episode,
                 old_reason,
                 new_reason,
+            }),
+            ProjectChange::EpisodeRenamed {
+                episode,
+                old_title,
+                new_title,
+            } => Self::EpisodeRenamed(EpisodeRenamedGQL {
+                episode,
+                old_title,
+                new_title,
             }),
             ProjectChange::EpisodeRoleChanged {
                 episode,

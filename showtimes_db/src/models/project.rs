@@ -478,6 +478,9 @@ pub struct EpisodeProgress {
     pub statuses: Vec<RoleStatus>,
     /// The delay reason of the episode/chapter.
     pub delay_reason: Option<String>,
+    /// Another name for the episode/chapter, it is shown by its number without one.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 impl EpisodeProgress {
@@ -488,6 +491,7 @@ impl EpisodeProgress {
             aired: None,
             statuses: vec![],
             delay_reason: None,
+            title: None,
         }
     }
 
@@ -498,6 +502,7 @@ impl EpisodeProgress {
             aired: None,
             statuses: roles.iter().map(RoleStatus::from).collect(),
             delay_reason: None,
+            title: None,
         }
     }
 
@@ -507,6 +512,7 @@ impl EpisodeProgress {
             finished: self.finished,
             aired: self.aired,
             delay_reason: self.delay_reason.clone(),
+            title: self.title.clone(),
             statuses,
         }
     }
@@ -578,6 +584,7 @@ impl PartialEq for EpisodeProgress {
             && self.aired == other.aired
             && self.compare_statuses(other)
             && self.delay_reason == other.delay_reason
+            && self.title == other.title
     }
 }
 

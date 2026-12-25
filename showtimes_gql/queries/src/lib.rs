@@ -53,17 +53,21 @@ impl QueryRoot {
         DiscordGuildGQL::owned_by(ctx, ctx.data_unchecked::<showtimes_db::m::User>()).await
     }
 
-    /// Find any server by its ID, or by the ID of its Discord server
+    /// Find any server, to invite it to a collaboration. At most 10, sorted by name.
     #[graphql(
-        name = "findServer",
+        name = "searchServers",
         guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::QueryServers))"
     )]
-    async fn find_server(
+    async fn search_servers(
         &self,
         ctx: &Context<'_>,
-        id: String,
-    ) -> async_graphql::Result<Option<ServerPreviewGQL>> {
-        ServerPreviewGQL::find(ctx, &id).await
+        #[graphql(
+            desc = "A part of the name, or a whole ID of the server or its Discord server",
+            validator(min_length = 1, chars_max_length = 128)
+        )]
+        query: String,
+    ) -> async_graphql::Result<Vec<ServerPreviewGQL>> {
+        ServerPreviewGQL::search(ctx, query).await
     }
 
     /// Get authenticated user associated servers

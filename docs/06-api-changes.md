@@ -58,7 +58,9 @@ The rules are in [09](09-accounts-and-login.md).
 - `Server.people` lists the members and everyone with a role in a project, for members of the server.
 - `search { sources }` tells which of Anilist, TMDB and VNDB the server is set up for.
 - `users(search:)` finds a part of the name, or a whole Discord ID. `users` is still only for admins.
-- `findServer(id:)` gives the name and picture of any server, by its ID or the one of its Discord server.
+- `searchServers(query:)` gives the name and picture of up to 10 servers, by a part of the name, or a whole ID of the
+  server or its Discord server.
+- `ProjectProgressGQL.title` is another name for an episode. Show the number when it is `null`.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
   it for managers.
@@ -111,6 +113,7 @@ The rules are in [09](09-accounts-and-login.md).
   | `EpisodeRoleChangedGQL` | `episode`, `role`, `finished`, `user` who has the role |
   | `EpisodeReleaseChangedGQL` | `episode`, `released`, `aired` |
   | `EpisodeDelayChangedGQL` | `episode`, `oldReason`, `newReason`: `null` without a delay |
+  | `EpisodeRenamedGQL` | `episode`, `oldTitle`, `newTitle`: `null` when it only has its number |
   | `EpisodeRescheduledGQL` | `episode`, `oldAired`, `newAired` |
   | `EpisodeAddedGQL`, `EpisodeRemovedGQL` | `episode`, and `aired` of a new one |
   | `ProjectStaffChangedGQL` | `role`, `oldUser`, `newUser` |
@@ -133,6 +136,11 @@ The rules are in [09](09-accounts-and-login.md).
 - User events never contain Discord tokens, and new API keys only appear as a hash.
 - After a reconnect, resume a little earlier than the last event you saw and ignore the ones you know. Two changes at
   the same time can be saved in a different order than their IDs.
+
+## Episode titles
+
+- `updateProject` takes a `title` for each episode in `progress`, at most 128 characters. An empty one goes back to only
+  the number. Only people who manage the project can set it, not its staff.
 
 ## Images
 
