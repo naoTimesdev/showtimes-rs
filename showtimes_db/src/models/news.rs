@@ -4,21 +4,27 @@ use showtimes_shared::{ulid::Ulid, ulid_serializer};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct News {
     pub id: Ulid,
-    pub message: String,
+    pub title: String,
+    /// The text, in Markdown
+    pub body: String,
     /// Where to read more
     pub link: Option<String>,
+    /// Nobody but admins can see it before this
+    pub published_at: jiff::Timestamp,
     pub created: jiff::Timestamp,
     pub updated: jiff::Timestamp,
 }
 
 impl News {
-    /// Create a new instance of [`News`].
-    pub fn new(message: impl Into<String>, link: Option<String>) -> Self {
+    /// Create a new instance of [`News`], which is published right away.
+    pub fn new(title: impl Into<String>) -> Self {
         let now = jiff::Timestamp::now();
         Self {
             id: ulid_serializer::default(),
-            message: message.into(),
-            link,
+            title: title.into(),
+            body: String::new(),
+            link: None,
+            published_at: now,
             created: now,
             updated: now,
         }

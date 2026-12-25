@@ -1372,35 +1372,47 @@ async fn only_admins_write_news(db: DatabaseShared) {
     let user = api.user("user").await;
     let mut admin = api.user("admin").await;
     admin.kind = UserKind::Admin;
-    let create = |message: &str, link: &str| {
-        format!(
-            r#"mutation {{ createNews(message: "{message}", link: "{link}") {{ id message link }} }}"#
-        )
+    let create = |input: &str| {
+        format!("mutation {{ createNews(input: {{ {input} }}) {{ id title body link }} }}")
     };
 
-    let news = create(" New ", "https://example.com/new");
+    let news = create(r#"title: " New ", body: "**Bold** ", link: "https://example.com/new""#);
     let made = api.run(&admin, &news).await.unwrap()["createNews"].clone();
-    assert_eq!(made["message"], "New");
+    assert_eq!(
+        (&made["title"], &made["body"]),
+        (&json!("New"), &json!("**Bold**"))
+    );
     let id = made["id"].as_str().unwrap();
-    let update =
-        format!(r#"mutation {{ updateNews(id: "{id}", message: "Newer") {{ message link }} }}"#);
+    let update = format!(
+        r#"mutation {{ updateNews(id: "{id}", input: {{ title: "Newer" }}) {{ title body link }} }}"#
+    );
     let delete = format!(r#"mutation {{ deleteNews(id: "{id}") {{ success }} }}"#);
     for refused in [&news, &update, &delete] {
         assert_eq!(api.run(&user, refused).await, Err(1005));
     }
-    assert_eq!(api.run(&admin, &create("  ", "")).await, Err(8003));
-    let script = Request::new(create("Script", "javascript:alert(1)"));
-    let response = api.schema.execute(script).await;
+    assert_eq!(api.run(&admin, &create(r#"title: "  ""#)).await, Err(8003));
+    let script = create(r#"title: "Script", link: "javascript:alert(1)""#);
+    let response = api.schema.execute(Request::new(script)).await;
     assert!(response.errors[0].message.contains("http or https"));
 
     let changed = api.run(&admin, &update).await.unwrap();
+    let expected = json!({ "title": "Newer", "body": "", "link": null });
+    assert_eq!(changed["updateNews"], expected);
+
+    // Nobody else learns about it before its date, also not by asking for it
+    let later = create(r#"title: "Later", publishedAt: "9999-01-01T00:00:00Z""#);
+    api.run(&admin, &later).await.unwrap();
+    let (list, all) = ("{ news { title } }", "{ news(upcoming: true) { title } }");
+    let released = json!({ "news": [{ "title": "Newer" }] });
+    for (who, query) in [(&user, list), (&user, all), (&admin, list)] {
+        assert_eq!(api.run(who, query).await.unwrap(), released);
+    }
+    let found = api.run(&admin, all).await.unwrap();
     assert_eq!(
-        changed["updateNews"],
-        json!({ "message": "Newer", "link": null })
+        found,
+        json!({ "news": [{ "title": "Later" }, { "title": "Newer" }] })
     );
-    let list = "{ news { message } }";
-    let read = api.run(&user, list).await.unwrap();
-    assert_eq!(read, json!({ "news": [{ "message": "Newer" }] }));
+
     api.run(&admin, &delete).await.unwrap();
     assert_eq!(api.run(&user, list).await.unwrap(), json!({ "news": [] }));
     assert_eq!(api.run(&admin, &delete).await, Err(8001));

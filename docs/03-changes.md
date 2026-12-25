@@ -108,7 +108,8 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
   finished and unfinished together. It is saved with one request, and the bot sends one message for it.
 - Managers have a page with every collaboration of their server, and the invites that wait for an answer.
 - The newest entry of a feed is shown before the feed is added, and the embed next to its code.
-- The front page starts with the numbers of the projects. News are above it until they are closed.
+- The front page starts with the numbers of the projects. The newest news are above it until they are read, and
+  all of them have a page.
 - A game, visual novel, film, OVA or book with only one entry has a page without episodes: one list of what is to do
   and who does it. With a second entry it becomes a list like the others.
 - An episode can have a title, which is shown instead of its number.

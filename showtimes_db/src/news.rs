@@ -9,29 +9,42 @@ impl FromRow<'_, PgRow> for News {
     fn from_row(row: &PgRow) -> sqlx::Result<Self> {
         Ok(News {
             id: row.ulid("id")?,
-            message: row.try_get("message")?,
+            title: row.try_get("title")?,
+            body: row.try_get("body")?,
             link: row.try_get("link")?,
+            published_at: row.timestamp("published_at")?,
             created: row.timestamp("created")?,
             updated: row.timestamp("updated")?,
         })
     }
 }
 
-/// The newest first
-pub async fn latest(db: impl PgExecutor<'_>, limit: u32) -> sqlx::Result<Vec<News>> {
-    sqlx::query_as("SELECT * FROM news ORDER BY id DESC LIMIT $1")
-        .bind(i64::from(limit))
-        .fetch_all(db)
-        .await
+/// The newest first, `upcoming` adds those that are not published yet
+pub async fn latest(
+    db: impl PgExecutor<'_>,
+    limit: u32,
+    upcoming: bool,
+) -> sqlx::Result<Vec<News>> {
+    sqlx::query_as(
+        "SELECT * FROM news WHERE $2 OR published_at <= now()
+        ORDER BY published_at DESC, id DESC LIMIT $1",
+    )
+    .bind(i64::from(limit))
+    .bind(upcoming)
+    .fetch_all(db)
+    .await
 }
 
 pub async fn insert(db: impl PgExecutor<'_>, news: &News) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO news (id, message, link, created, updated) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO news (id, title, body, link, published_at, created, updated)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(ulid_to_uuid(news.id))
-    .bind(&news.message)
+    .bind(&news.title)
+    .bind(&news.body)
     .bind(&news.link)
+    .bind(jiff_sqlx::Timestamp::from(news.published_at))
     .bind(jiff_sqlx::Timestamp::from(news.created))
     .bind(jiff_sqlx::Timestamp::from(news.updated))
     .execute(db)
@@ -39,19 +52,26 @@ pub async fn insert(db: impl PgExecutor<'_>, news: &News) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Replace the text and the link, `None` if there is no such news
+/// Replace everything but the date, which only changes if there is one. `None` if there is no such
+/// news.
 pub async fn update(
     db: impl PgExecutor<'_>,
     id: Ulid,
-    message: &str,
+    title: &str,
+    body: &str,
     link: Option<&str>,
+    published_at: Option<jiff::Timestamp>,
 ) -> sqlx::Result<Option<News>> {
     sqlx::query_as(
-        "UPDATE news SET message = $2, link = $3, updated = now() WHERE id = $1 RETURNING *",
+        "UPDATE news SET title = $2, body = $3, link = $4,
+            published_at = coalesce($5, published_at), updated = now()
+        WHERE id = $1 RETURNING *",
     )
     .bind(ulid_to_uuid(id))
-    .bind(message)
+    .bind(title)
+    .bind(body)
     .bind(link)
+    .bind(published_at.map(jiff_sqlx::Timestamp::from))
     .fetch_optional(db)
     .await
 }

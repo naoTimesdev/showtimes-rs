@@ -42,7 +42,7 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | All collaborations of a server in one place | Yes, a page for its managers. Leaving one is on the page of the project | |
 | See the newest entry of a feed before adding it | Yes, as soon as its address is filled in | |
 | Statistics as cards on the front page | Yes, of the chosen server or all of them | |
-| Banner for news, like a new feature | Yes, admins write them under "Berita" in their menu | |
+| Banner for news, like a new feature | Yes, with a page for all of them, where admins write them | |
 | Changelog, and the version in the menu | Yes, from `CHANGELOG.md` of the UI, only in Indonesian | |
 | RSS preview in the dark and the compact mode of Discord | No | Optional |
 | Trakteer button | Only a link on the about page | Optional |

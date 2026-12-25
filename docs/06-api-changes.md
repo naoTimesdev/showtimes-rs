@@ -181,9 +181,11 @@ These need `bot_token` under `[discord]` in the config, the same token as the bo
 
 ## News
 
-- `news` has the latest news for everyone who is logged in, the newest first.
-- `createNews`, `updateNews` and `deleteNews` are only for admins. The message has at most 300 characters, the link is
-  optional and has to be `http` or `https`. The error codes are `8000` to `8014`.
+- `news` has the latest news for everyone who is logged in, the newest `publishedAt` first. News with a date in the future
+  are only shown to admins, with `upcoming: true`.
+- `createNews(input)`, `updateNews(id, input)` and `deleteNews(id)` are only for admins. The input has a `title` with at
+  most 150 characters, and optional: a `body` in Markdown with at most 10000, a `http` or `https` `link`, and
+  `publishedAt`. The error codes are `8000` to `8014`.
 
 ## Images
 

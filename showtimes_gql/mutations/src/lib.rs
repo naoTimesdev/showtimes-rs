@@ -851,19 +851,12 @@ impl MutationRoot {
     async fn create_news(
         &self,
         ctx: &Context<'_>,
-        #[graphql(
-            desc = "What happened",
-            validator(min_length = 1, chars_max_length = 300)
-        )]
-        message: String,
-        #[graphql(desc = "Where to read more", validator(custom = "ValidateLink"))] link: Option<
-            String,
-        >,
+        #[graphql(desc = "The news")] input: news::NewsInputGQL,
     ) -> async_graphql::Result<NewsGQL> {
-        news::mutate_news_create(ctx, message, link).await
+        news::mutate_news_create(ctx, input).await
     }
 
-    /// Replace the message and the link of news, without a link it has none afterwards
+    /// Replace news, without a link it has none afterwards. The date stays if there is no new one.
     #[graphql(
         name = "updateNews",
         guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)"
@@ -872,16 +865,9 @@ impl MutationRoot {
         &self,
         ctx: &Context<'_>,
         #[graphql(desc = "The news ID to change")] id: showtimes_gql_common::UlidGQL,
-        #[graphql(
-            desc = "What happened",
-            validator(min_length = 1, chars_max_length = 300)
-        )]
-        message: String,
-        #[graphql(desc = "Where to read more", validator(custom = "ValidateLink"))] link: Option<
-            String,
-        >,
+        #[graphql(desc = "The news")] input: news::NewsInputGQL,
     ) -> async_graphql::Result<NewsGQL> {
-        news::mutate_news_update(ctx, id, message, link).await
+        news::mutate_news_update(ctx, id, input).await
     }
 
     /// Delete news

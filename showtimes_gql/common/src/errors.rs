@@ -352,7 +352,7 @@ pub enum GQLErrorCode {
     NewsRequestFails = 8000,
     /// News not found in database
     NewsNotFound = 8001,
-    /// News without a message
+    /// News without a title
     NewsEmpty = 8003,
     /// Failed to create news
     NewsCreateError = 8010,

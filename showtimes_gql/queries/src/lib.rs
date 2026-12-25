@@ -262,8 +262,16 @@ impl QueryRoot {
             validator(minimum = 1, maximum = 100)
         )]
         limit: u32,
+        #[graphql(
+            desc = "Also those that are not released yet, this only works if you're an Admin",
+            default
+        )]
+        upcoming: bool,
     ) -> async_graphql::Result<Vec<NewsGQL>> {
-        let news = showtimes_db::news::latest(ctx.data_unchecked::<DatabaseShared>(), limit)
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+        let upcoming = upcoming && user.kind != UserKind::User;
+        let db = ctx.data_unchecked::<DatabaseShared>();
+        let news = showtimes_db::news::latest(db, limit, upcoming)
             .await
             .db_error(GQLErrorCode::NewsRequestFails)?;
         Ok(news.into_iter().map(NewsGQL::from).collect())

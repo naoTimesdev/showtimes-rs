@@ -643,28 +643,43 @@ async fn stats_count_finished_projects(db: DatabaseShared) {
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn the_newest_news_come_first(db: DatabaseShared) {
-    let first = News::new("First", None);
-    let second = News::new("Second", Some("https://example.com/".into()));
-    for item in [&first, &second] {
+    let now = jiff::Timestamp::now();
+    let first = News::new("First");
+    // Written later, but about something older
+    let mut older = News::new("Older");
+    older.published_at = now - 48.hours();
+    let mut upcoming = News::new("Upcoming");
+    upcoming.published_at = now + 48.hours();
+    for item in [&first, &older, &upcoming] {
         news::insert(&db, item).await.unwrap();
     }
-    let ids = async |limit| {
-        let found = news::latest(&db, limit).await.unwrap();
+    let ids = async |limit, upcoming| {
+        let found = news::latest(&db, limit, upcoming).await.unwrap();
         found.iter().map(|item| item.id).collect::<Vec<_>>()
     };
-    assert_eq!(ids(9).await, [second.id, first.id]);
-    assert_eq!(ids(1).await, [second.id]);
+    assert_eq!(ids(9, false).await, [first.id, older.id]);
+    assert_eq!(ids(1, false).await, [first.id]);
+    assert_eq!(ids(9, true).await, [upcoming.id, first.id, older.id]);
 
-    let changed = news::update(&db, second.id, "Changed", None).await.unwrap();
-    let changed = changed.unwrap();
-    assert_eq!((changed.message.as_str(), changed.link), ("Changed", None));
+    let link = Some("https://example.com/");
+    let changed = news::update(&db, upcoming.id, "Now", "*Text*", link, Some(now));
+    let changed = changed.await.unwrap().unwrap();
+    assert_eq!((&*changed.title, &*changed.body), ("Now", "*Text*"));
+    assert_eq!(changed.link.as_deref(), link);
+    assert_eq!(ids(9, false).await.len(), 3);
+    // Without a date it keeps the one it has
+    let kept = news::update(&db, older.id, "Older", "", None, None);
+    let kept = kept.await.unwrap().unwrap().published_at;
+    assert_eq!(kept.as_second(), older.published_at.as_second());
+
     assert!(news::delete(&db, first.id).await.unwrap());
     assert!(!news::delete(&db, first.id).await.unwrap());
-    let gone = news::update(&db, first.id, "Gone", None).await.unwrap();
-    assert_eq!(gone, None);
+    let gone = news::update(&db, first.id, "Gone", "", None, None);
+    assert_eq!(gone.await.unwrap(), None);
 
     // Whatever gets here, a browser never runs it
-    let script = News::new("Script", Some("javascript:alert(1)".into()));
+    let mut script = News::new("Script");
+    script.link = Some("javascript:alert(1)".into());
     assert!(news::insert(&db, &script).await.is_err());
 }
 
