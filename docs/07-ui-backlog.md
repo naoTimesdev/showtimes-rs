@@ -37,6 +37,16 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Announce that a project was dropped | Yes, by the bot | |
 | Progress for other websites, `/api/showtimes/status/<id>` | Yes, in the same form. Takes a Discord or naoTimes ID | |
 | About page, 404 and 500 pages | Yes | |
+| Live preview of the embed while choosing its color and language | No | Next |
+| Color picker for the embeds of a feed | No, the color is typed | Next |
+| All collaborations of a server in one place | No, only the invites to it. The rest is on the page of each project | Next |
+| See the newest entry of a feed before adding it | No, only afterwards | Next |
+| Statistics as cards on the front page | No, one line in the server settings | Optional |
+| Banner for news, like a new feature | No | Optional |
+| Changelog, and the version in the menu | No | Optional |
+| RSS preview in the dark and the compact mode of Discord | No | Optional |
+| Trakteer button | Only a link on the about page | Optional |
+| Link to the guide for the size of the embed | No | Optional |
 | Search for a member of the Discord server when adding a person | No | Idea, now their ID has to be typed |
 
 Left out on purpose:
