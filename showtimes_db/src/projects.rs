@@ -104,16 +104,10 @@ impl ProjectFilter {
                 .push(")");
         }
         if let Some(search) = &self.search {
-            let pattern = format!(
-                "%{}%",
-                search
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            );
             query
-                .push(" AND project_search_text(t.title, t.aliases) ILIKE ")
-                .push_bind(pattern);
+                .push(" AND t.search_text ILIKE project_search_pattern(")
+                .push_bind(search)
+                .push(")");
         }
     }
 }

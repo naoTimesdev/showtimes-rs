@@ -55,6 +55,17 @@ CREATE TABLE server_members (
 );
 CREATE INDEX server_members_user_id_idx ON server_members (user_id);
 
+-- Everything a project can be found by. `array_to_string` is only STABLE because of types whose
+-- text depends on settings. Text does not, so this can be indexed.
+CREATE FUNCTION project_search_text(title text, aliases text[]) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN normalize(title || E'\n' || array_to_string(aliases, E'\n'), NFKC);
+-- The ILIKE pattern for it. NFKC makes full-width and half-width text the same. It can turn text
+-- into wildcards (a full-width percent sign), so those are escaped after it.
+CREATE FUNCTION project_search_pattern(search text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN '%' || regexp_replace(normalize(search, NFKC), '([\\%_])', '\\\1', 'g') || '%';
+
 CREATE TABLE projects (
     id           uuid PRIMARY KEY,
     server_id    uuid NOT NULL REFERENCES servers ON DELETE CASCADE,
@@ -63,18 +74,13 @@ CREATE TABLE projects (
     status       text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'PAUSED', 'ARCHIVED')),
     poster       jsonb NOT NULL,
     aliases      text[] NOT NULL DEFAULT '{}',
+    search_text  text NOT NULL GENERATED ALWAYS AS (project_search_text(title, aliases)) STORED,
     integrations jsonb NOT NULL DEFAULT '[]',
     created      timestamptz NOT NULL,
     updated      timestamptz NOT NULL
 );
+CREATE INDEX projects_search_idx ON projects USING gin (search_text gin_trgm_ops);
 CREATE INDEX projects_server_id_idx ON projects (server_id);
-
--- Everything a project can be found by. `array_to_string` is only STABLE because of types whose
--- text depends on settings. Text does not, so this can be indexed.
-CREATE FUNCTION project_search_text(title text, aliases text[]) RETURNS text
-    LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN title || E'\n' || array_to_string(aliases, E'\n');
-CREATE INDEX projects_search_idx ON projects USING gin (project_search_text(title, aliases) gin_trgm_ops);
 CREATE INDEX projects_integrations_idx ON projects USING gin (integrations jsonb_path_ops);
 
 CREATE TABLE project_roles (

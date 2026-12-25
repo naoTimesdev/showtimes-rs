@@ -14,7 +14,7 @@ What the bot and the UI will notice. The current schema is served at `/_/schema.
 
 ## Queries
 
-- `projects` has a `search` argument: part of the title or of an alias, ignoring case.
+- `projects` has a `search` argument: part of the title or of an alias, ignoring case and full-width or half-width forms.
 - `projects(unpaged:)` is optional.
 - Filters are combined with *and*. Asking for project IDs and servers used to return either for admins.
 - Page cursors follow the sort order, and `pageInfo.total` counts what the filter matches.

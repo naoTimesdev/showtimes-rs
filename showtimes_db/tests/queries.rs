@@ -382,6 +382,44 @@ async fn project_filters_combine(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn search_works_in_every_script(db: DatabaseShared) {
+    let first = server(&db, "first", vec![]).await;
+    for title in [
+        "薬屋のひとりごと",
+        "나 혼자만 레벨업",
+        "ＳＡＯ",
+        "ｶﾞﾝﾀﾞﾑ",
+        "100% \\o/",
+    ] {
+        project(&db, &first, title, 1).await;
+    }
+
+    for (search, expected) in [
+        ("ひとりごと", Some("薬屋のひとりごと")),
+        ("薬屋", Some("薬屋のひとりごと")),
+        ("레벨업", Some("나 혼자만 레벨업")),
+        // Full-width and half-width are the same
+        ("sao", Some("ＳＡＯ")),
+        ("ガンダム", Some("ｶﾞﾝﾀﾞﾑ")),
+        // but never become wildcards
+        ("１００％", Some("100% \\o/")),
+        ("＼ｏ", Some("100% \\o/")),
+        ("Ｓ％Ｏ", None),
+        ("Ｓ＿Ｏ", None),
+    ] {
+        let filter = projects::ProjectFilter {
+            search: Some(search.into()),
+            ..Default::default()
+        };
+        let found = projects::list(&db, &filter, &Page::default())
+            .await
+            .unwrap();
+        let titles: Vec<_> = found.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, Vec::from_iter(expected), "searching {search}");
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn deleting_a_project_cleans_up(db: DatabaseShared) {
     let bob = user(&db, "bob").await;
     let mut first = server(&db, "first", vec![]).await;

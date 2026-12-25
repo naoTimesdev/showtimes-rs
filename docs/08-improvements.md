@@ -8,7 +8,7 @@
 - **Continuous integration**: there is none. Clippy, tests and `scripts/check_dependency_graph.py` would be a good start.
 - **PostgreSQL extensions**: none are needed at the current size, and all but `pg_trgm` need a custom database image.
   - `pg_trgm` is used by the project search. It does not help with searches shorter than 3 characters: those read every
-    project, which took 21 ms with 20,000 of them.
+    project, which took about 10 ms with 20,000 of them. Many Japanese and Chinese searches are that short.
   - `pgroonga` is the one to try if search has to get better, mainly for short Japanese searches.
   - `timescaledb` could split `events` and `rss_entries` by time once they reach many millions of rows.
   - `pg_textsearch` ranks long text by relevance, which does not fit matching parts of short titles.

@@ -12,8 +12,12 @@ The schema is in `showtimes_db/migrations/`, with comments. The server applies m
 - **Lists that are only read as a whole** (integrations, posters, the statuses of an episode) are `jsonb`. Anything that
   is joined or looked up (members, roles, episodes) is its own table.
 - **Deletes cascade.** Deleting a server removes its projects, feeds, premiums, invites and collaborations.
-- **Search** looks for a part of the title or an alias, with a trigram index on `project_search_text(title, aliases)`.
-  A query has to use that same function, or the index is not used.
+- **Search** looks for a part of the title or an alias, with a trigram index on `projects.search_text`.
+  PostgreSQL fills that column itself. Compare it with `project_search_pattern(...)`. Full-width and half-width text are the same
+  (`ＳＡＯ` and `SAO`), accents are not (`Pokémon` and `Pokemon`).
+- **The database needs a `libc` UTF-8 locale**, such as `en_US.UTF-8`. With `C`, `C.UTF-8` or an ICU locale the search
+  index leaves out Japanese, Korean, Chinese and Cyrillic, and those searches read every project. To check:
+  `SELECT show_trgm('薬屋')` must not be empty.
 - **API keys** are stored as a hash only.
 
 ## Code
