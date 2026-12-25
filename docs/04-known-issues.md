@@ -6,6 +6,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 
 | Issue | Where | State |
 |---|---|---|
+| The time to check a wrong master key says how much of it is right | `showtimes/src/routes/graphql.rs` | Fixed, phase 3 |
 | `createSession` is documented as admin-only, but any logged-in user can create a session for any other user | `showtimes_gql/mutations/src/lib.rs` | Fixed, phase 1 |
 | A malformed `X-Orchestrator` header silently runs the request as the caller. With the master key that means as Owner | `showtimes_gql/common/src/lib.rs`, `Orchestrator::from_header` | Fixed, phase 1 |
 | With the master key, the key itself is stored as the Owner's Discord ID, so it can show up in API answers | `showtimes_db/src/models/users.rs`, `stub_owner` | Fixed, phase 1 |

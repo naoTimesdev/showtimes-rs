@@ -4,6 +4,10 @@ use std::{
 };
 
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
+use aws_lc_rs::{
+    constant_time::verify_slices_are_equal,
+    digest::{SHA256, digest},
+};
 use axum::{
     extract::{ConnectInfo, State, WebSocketUpgrade},
     http::{HeaderMap, HeaderValue},
@@ -76,6 +80,13 @@ pub async fn graphql_playground() -> impl IntoResponse {
     Html(include_str!("../../assets/graphiql.html"))
 }
 
+/// Check for the master key, in the same time for every wrong token
+fn is_master_key(token: &str, config: &Config) -> bool {
+    // The comparison returns early for another length, hashes always have the same one
+    let [token, expected] = [token, &config.master_key].map(|key| digest(&SHA256, key.as_bytes()));
+    verify_slices_are_equal(token.as_ref(), expected.as_ref()).is_ok()
+}
+
 fn get_token_or_bearer(headers: &HeaderMap, config: &Config) -> Option<(SessionKind, String)> {
     headers.get("Authorization").and_then(|value| {
         value.to_str().ok().and_then(|value| {
@@ -85,7 +96,7 @@ fn get_token_or_bearer(headers: &HeaderMap, config: &Config) -> Option<(SessionK
                     .map(|token| (SessionKind::Bearer, token.to_string()))
             } else if value.starts_with("Token ") {
                 value.strip_prefix("Token ").map(|token| {
-                    if token == config.master_key {
+                    if is_master_key(token, config) {
                         (SessionKind::MasterKey, token.to_string())
                     } else {
                         (SessionKind::APIKey, token.to_string())
@@ -303,7 +314,7 @@ async fn on_ws_init(
     // Browsers cannot set headers on a websocket, so the token can also be in the payload
     let from_payload = value.get("token").and_then(|token| token.as_str());
     let credentials = match from_payload {
-        Some(token) if token == state.config.master_key => {
+        Some(token) if is_master_key(token, &state.config) => {
             Some((SessionKind::MasterKey, token.to_string()))
         }
         Some(token) if showtimes_shared::APIKey::from_string(token).is_ok() => {
@@ -340,7 +351,31 @@ fn error_response(error: Error) -> GraphQLResponse {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::header::AUTHORIZATION;
+
     use super::*;
+
+    #[test]
+    fn only_the_whole_master_key_is_accepted() {
+        let example = include_str!("../../../config.toml.example");
+        let config: Config = toml::from_str(example).unwrap();
+        let kind = |value: &str| {
+            let headers = HeaderMap::from_iter([(AUTHORIZATION, value.parse().unwrap())]);
+            get_token_or_bearer(&headers, &config).map(|(kind, _)| kind)
+        };
+        assert!(matches!(
+            kind("Token masterkey"),
+            Some(SessionKind::MasterKey)
+        ));
+        for wrong in ["", "masterke", "masterkez", "masterkey1", "Masterkey"] {
+            let found = kind(&format!("Token {wrong}"));
+            assert!(matches!(found, Some(SessionKind::APIKey)), "{wrong}");
+        }
+        assert!(matches!(
+            kind("Bearer masterkey"),
+            Some(SessionKind::Bearer)
+        ));
+    }
 
     #[test]
     fn test_client_ip() {

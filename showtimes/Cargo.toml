@@ -52,3 +52,4 @@ showtimes-session = { path = "../showtimes_session" }
 
 [dev-dependencies]
 sqlx.workspace = true
+toml.workspace = true
