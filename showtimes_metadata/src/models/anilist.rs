@@ -65,7 +65,7 @@ impl AnilistFuzzyDate {
     pub fn into_timestamp(&self) -> Option<jiff::Timestamp> {
         match (self.year, self.month, self.day) {
             (Some(year), Some(month), Some(day)) => jiff::civil::Date::new(year, month, day)
-                .and_then(|date| date.to_zoned(JST_TZ.clone()))
+                .and_then(|date| date.to_zoned_datetime(JST_TZ.clone()))
                 .map(|dt| dt.timestamp())
                 .ok(),
             _ => None,

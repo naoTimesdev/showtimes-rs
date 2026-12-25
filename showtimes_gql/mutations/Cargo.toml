@@ -26,7 +26,6 @@ showtimes-db = { path = "../../showtimes_db" }
 showtimes-events = { path = "../../showtimes_events" }
 showtimes-fs = { path = "../../showtimes_fs" }
 showtimes-metadata = { path = "../../showtimes_metadata" }
-showtimes-search = { path = "../../showtimes_search" }
 showtimes-session = { path = "../../showtimes_session" }
 showtimes-rss = { path = "../../showtimes_rss" }
 showtimes-derive = { path = "../../showtimes_derive" }
@@ -35,3 +34,10 @@ showtimes-derive = { path = "../../showtimes_derive" }
 showtimes-gql-common = { path = "../common" }
 showtimes-gql-models = { path = "../models" }
 showtimes-gql-events-models = { path = "../events_models" }
+
+[dev-dependencies]
+serde_json.workspace = true
+sqlx.workspace = true
+toml.workspace = true
+
+showtimes-gql-queries = { path = "../queries" }

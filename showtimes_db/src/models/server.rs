@@ -1,10 +1,8 @@
 use serde::{Deserialize, Serialize};
 use showtimes_derive::EnumName;
-use showtimes_shared::{ulid_opt_serializer, ulid_serializer};
+use showtimes_shared::ulid_serializer;
 
-use crate::impl_trait_model;
-
-use super::{ImageMetadata, IntegrationId, ShowModelHandler};
+use super::{ImageMetadata, IntegrationId};
 
 /// Enum to hold user privileges on a server.
 ///
@@ -63,7 +61,8 @@ pub struct ServerUser {
     /// The extra associated data with the user
     ///
     /// Used to store extra data like what projects the user is managing
-    pub extras: Vec<String>,
+    #[serde(with = "showtimes_shared::ulid_list_serializer")]
+    pub extras: Vec<showtimes_shared::ulid::Ulid>,
 }
 
 impl ServerUser {
@@ -76,9 +75,9 @@ impl ServerUser {
         }
     }
 
-    pub fn has_id(&self, id: impl Into<String>) -> bool {
-        let into_id = id.into();
-        self.extras.contains(&into_id)
+    /// Check if this user manages the given project
+    pub fn has_id(&self, id: showtimes_shared::ulid::Ulid) -> bool {
+        self.extras.contains(&id)
     }
 }
 
@@ -86,10 +85,9 @@ impl ServerUser {
 ///
 /// The original account is called "server" as a caddy over from the original
 /// project. This is a server in the sense of a project server, not a physical
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Server {
     /// The server's ID
-    #[serde(with = "ulid_serializer")]
     pub id: showtimes_shared::ulid::Ulid,
     /// The server's name
     pub name: String,
@@ -99,17 +97,7 @@ pub struct Server {
     pub owners: Vec<ServerUser>,
     /// The server's avatar/icon
     pub avatar: Option<ImageMetadata>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    _id: Option<mongodb::bson::oid::ObjectId>,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub created: jiff::Timestamp,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub updated: jiff::Timestamp,
 }
 
@@ -122,7 +110,6 @@ impl Server {
             integrations: Vec::new(),
             owners,
             avatar: None,
-            _id: None,
             created: cur_time,
             updated: cur_time,
         }
@@ -159,9 +146,9 @@ impl Server {
     ///
     /// This will silently fails if the owner is not found
     /// or you're trying to remove the owner
-    pub fn remove_owner(&mut self, integration: &showtimes_shared::ulid::Ulid) {
+    pub fn remove_owner(&mut self, id: &showtimes_shared::ulid::Ulid) {
         self.owners
-            .retain(|i| i.id != *integration && i.privilege != UserPrivilege::Owner);
+            .retain(|i| i.id != *id || i.privilege == UserPrivilege::Owner);
     }
 }
 
@@ -198,24 +185,13 @@ impl From<&super::Project> for ServerCollaborationSyncTarget {
 }
 
 /// A model to hold server synchronization information on a project
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ServerCollaborationSync {
     /// The collaboration ID
-    #[serde(with = "ulid_serializer")]
     pub id: showtimes_shared::ulid::Ulid,
     /// The list of projects target
     pub projects: Vec<ServerCollaborationSyncTarget>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    _id: Option<mongodb::bson::oid::ObjectId>,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub created: jiff::Timestamp,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub updated: jiff::Timestamp,
 }
 
@@ -225,7 +201,6 @@ impl ServerCollaborationSync {
         ServerCollaborationSync {
             id: ulid_serializer::default(),
             projects,
-            _id: None,
             created: cur_time,
             updated: cur_time,
         }
@@ -240,15 +215,6 @@ impl ServerCollaborationSync {
         index.map(|index| self.projects.remove(index))
     }
 
-    /// Get a specific server and remove it from the list
-    pub fn get_and_remove_server(
-        &mut self,
-        server: showtimes_shared::ulid::Ulid,
-    ) -> Option<ServerCollaborationSyncTarget> {
-        let index = self.projects.iter().position(|p| p.server == server);
-        index.map(|index| self.projects.remove(index))
-    }
-
     /// Get the length of the projects or synchronization list
     pub fn length(&self) -> usize {
         self.projects.len()
@@ -256,13 +222,11 @@ impl ServerCollaborationSync {
 }
 
 /// An information for a collaboration invite (for source)
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub struct ServerCollaborationInviteSource {
     /// The server ID
-    #[serde(with = "ulid_serializer")]
     pub server: showtimes_shared::ulid::Ulid,
     /// The project ID
-    #[serde(with = "ulid_serializer")]
     pub project: showtimes_shared::ulid::Ulid,
 }
 
@@ -276,16 +240,14 @@ impl ServerCollaborationInviteSource {
 }
 
 /// An information for a collaboration invite (for target)
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub struct ServerCollaborationInviteTarget {
     /// The server ID
-    #[serde(with = "ulid_serializer")]
     pub server: showtimes_shared::ulid::Ulid,
     /// The project ID (can be `None`)
     ///
     /// If `None` then the source server data
     /// will be used as the project data
-    #[serde(with = "ulid_opt_serializer")]
     pub project: Option<showtimes_shared::ulid::Ulid>,
 }
 
@@ -309,26 +271,15 @@ impl ServerCollaborationInviteTarget {
 }
 
 /// A model to hold server collaboration invite on a project
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ServerCollaborationInvite {
     /// The collab invite ID (unique, and used as invite code too)
-    #[serde(with = "ulid_serializer")]
     pub id: showtimes_shared::ulid::Ulid,
     /// The source server
     pub source: ServerCollaborationInviteSource,
     /// The target server
     pub target: ServerCollaborationInviteTarget,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    _id: Option<mongodb::bson::oid::ObjectId>,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub created: jiff::Timestamp,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub updated: jiff::Timestamp,
 }
 
@@ -342,7 +293,6 @@ impl ServerCollaborationInvite {
             id: ulid_serializer::default(),
             source,
             target,
-            _id: None,
             created: cur_time,
             updated: cur_time,
         }
@@ -350,28 +300,15 @@ impl ServerCollaborationInvite {
 }
 
 /// A model to hold premium usages informaiton
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ServerPremium {
     /// The premium ID
-    #[serde(with = "ulid_serializer")]
     pub id: showtimes_shared::ulid::Ulid,
     /// The target server
-    #[serde(with = "ulid_serializer")]
     pub target: showtimes_shared::ulid::Ulid,
     /// The premium end date
-    #[serde(with = "showtimes_shared::bson_datetime_jiff_timestamp")]
     pub ends_at: jiff::Timestamp,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    _id: Option<mongodb::bson::oid::ObjectId>,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub created: jiff::Timestamp,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub updated: jiff::Timestamp,
 }
 
@@ -383,7 +320,6 @@ impl ServerPremium {
             id: ulid_serializer::default(),
             target,
             ends_at,
-            _id: None,
             created: cur_time,
             updated: cur_time,
         }
@@ -398,29 +334,11 @@ impl ServerPremium {
     /// Extend the end date by the given duration.
     ///
     /// Returns `self` for chainability.
-    ///
-    /// # Note
-    ///
-    /// Please do remember that this can panic if there is unit duration larger than hours.
-    pub fn extend_by(mut self, duration: jiff::Span) -> Self {
-        // Set zoned to avoid errors when adding the duration
-        let ends_at = self.ends_at.to_zoned(jiff::tz::TimeZone::UTC);
-        self.ends_at = ends_at.saturating_add(duration).timestamp();
+    pub fn extend_by(mut self, duration: jiff::SignedDuration) -> Self {
+        self.ends_at = self
+            .ends_at
+            .checked_add(duration)
+            .unwrap_or(jiff::Timestamp::MAX);
         self
     }
 }
-
-impl_trait_model!(Server, "ShowtimesServers", _id, updated);
-impl_trait_model!(
-    ServerCollaborationSync,
-    "ShowtimesCollaborationSync",
-    _id,
-    updated
-);
-impl_trait_model!(
-    ServerCollaborationInvite,
-    "ShowtimesCollaborationInvite",
-    _id,
-    updated
-);
-impl_trait_model!(ServerPremium, "ShowtimesServerPremium", _id, updated);

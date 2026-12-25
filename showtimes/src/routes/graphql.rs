@@ -3,21 +3,22 @@ use std::sync::{Arc, OnceLock};
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
 use axum::{
     extract::{State, WebSocketUpgrade},
-    http::HeaderMap,
+    http::{HeaderMap, HeaderValue},
     response::{Html, IntoResponse, Response},
 };
-use showtimes_db::DatabaseShared;
+use showtimes_db::{DatabaseShared, m::User, users};
 use showtimes_gql_common::{
-    ALL_WEBSOCKET_PROTOCOLS, Data as GQLData, Error as GQLError, GQLDataLoaderWhere, GQLErrorCode,
-    GQLResponse, GQLServerError, GraphiQLSource, data_loader, graphiql_plugin_explorer,
+    ALL_WEBSOCKET_PROTOCOLS, Data as GQLData, DataLoader, DbErrorExt, Error, GQLErrorCode,
+    GQLErrorExt, GQLResponse, GraphiQLSource, Result as GQLResult, SchemaBuilder, data_loader,
+    errors::GQLError, graphiql_plugin_explorer,
 };
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
 use showtimes_gql_subscriptions::SubscriptionRoot;
-use showtimes_session::{manager::SessionKind, oauth2::discord::DiscordClient};
-use showtimes_shared::Config;
+use showtimes_session::{ShowtimesAudience, ShowtimesUserSession, manager::SessionKind};
+use showtimes_shared::{Config, ulid::Ulid};
 
-use crate::state::SharedShowtimesState;
+use crate::state::{SharedShowtimesState, ShowtimesState};
 
 /// The main schema for our GraphQL server.
 ///
@@ -27,42 +28,45 @@ pub type ShowtimesGQLSchema =
 pub const GRAPHQL_ROUTE: &str = "/graphql";
 pub const GRAPHQL_WS_ROUTE: &str = "/graphql/ws";
 
-static DISCORD_CLIENT: OnceLock<Arc<DiscordClient>> = OnceLock::new();
-static STUBBED_OWNER: OnceLock<showtimes_db::m::User> = OnceLock::new();
+static STUBBED_OWNER: OnceLock<User> = OnceLock::new();
 static GRAPHQL_SDL: OnceLock<String> = OnceLock::new();
 
-/// Create the GraphQL schema
-pub fn create_schema(db_pool: &DatabaseShared) -> ShowtimesGQLSchema {
+/// Start building the GraphQL schema.
+///
+/// Everything that is the same for each request belongs in here.
+pub fn create_schema(
+    db_pool: &DatabaseShared,
+) -> SchemaBuilder<QueryRoot, MutationRoot, SubscriptionRoot> {
     showtimes_gql_common::Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
-        .data(showtimes_gql_common::DataLoader::new(
+        .data(db_pool.clone())
+        .data(DataLoader::new(
             data_loader::UserDataLoader::new(db_pool),
             tokio::spawn,
         ))
-        .data(showtimes_gql_common::DataLoader::new(
+        .data(DataLoader::new(
             data_loader::ProjectDataLoader::new(db_pool),
             tokio::spawn,
         ))
-        .data(showtimes_gql_common::DataLoader::new(
+        .data(DataLoader::new(
             data_loader::ServerDataLoader::new(db_pool),
             tokio::spawn,
         ))
-        .data(showtimes_gql_common::DataLoader::new(
+        .data(DataLoader::new(
             data_loader::ServerSyncLoader::new(db_pool),
             tokio::spawn,
         ))
-        .data(showtimes_gql_common::DataLoader::new(
+        .data(DataLoader::new(
             data_loader::ServerInviteLoader::new(db_pool),
             tokio::spawn,
         ))
-        .data(showtimes_gql_common::DataLoader::new(
+        .data(DataLoader::new(
             data_loader::RSSFeedLoader::new(db_pool),
             tokio::spawn,
         ))
-        .data(showtimes_gql_common::DataLoader::new(
+        .data(DataLoader::new(
             data_loader::ServerPremiumLoader::new(db_pool),
             tokio::spawn,
         ))
-        .finish()
 }
 
 pub async fn graphql_sdl(State(state): State<SharedShowtimesState>) -> impl IntoResponse {
@@ -109,13 +113,83 @@ fn get_token_or_bearer(headers: &HeaderMap, config: &Config) -> Option<(SessionK
     })
 }
 
-fn get_orchestrator(headers: &HeaderMap) -> showtimes_gql_common::Orchestrator {
+/// Get the user that a service with the master key acts for.
+///
+/// The header is either `ID <ULID>` or `Discord <Discord ID>`. Someone unknown is a user without
+/// any access, and a header that makes no sense is refused: it must never fall back to the Owner.
+async fn load_orchestrated_user(db: &DatabaseShared, header: &HeaderValue) -> GQLResult<User> {
+    let header = header.to_str().ok().and_then(|h| h.split_once(' '));
+    match header {
+        Some(("ID", id)) => {
+            let id = Ulid::from_string(id).extend_error(GQLErrorCode::ParseUlidError, |_| {})?;
+            let user = users::find_by_ids(db, &[id])
+                .await
+                .db_error(GQLErrorCode::UserRequestFails)?
+                .pop();
+            Ok(user.unwrap_or_else(|| User::stub_with_id(id)))
+        }
+        Some(("Discord", id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
+            let user = users::find_by_discord_ids(db, &[id.to_string()])
+                .await
+                .db_error(GQLErrorCode::UserRequestFails)?
+                .pop();
+            Ok(user.unwrap_or_else(|| User::stub_with_discord_id(id)))
+        }
+        _ => GQLError::new(
+            "Invalid X-Orchestrator header",
+            GQLErrorCode::InvalidRequest,
+        )
+        .into(),
+    }
+}
+
+/// Get the user behind a session
+async fn load_user(state: &ShowtimesState, session: &ShowtimesUserSession) -> GQLResult<User> {
+    let metadata = session.get_claims().get_metadata();
+    let user = match session.get_claims().get_audience() {
+        ShowtimesAudience::User => {
+            let id =
+                Ulid::from_string(metadata).extend_error(GQLErrorCode::ParseUlidError, |_| {})?;
+            users::find_by_ids(&state.db, &[id]).await
+        }
+        ShowtimesAudience::APIKey => {
+            let key = showtimes_shared::APIKey::try_from(metadata)
+                .extend_error(GQLErrorCode::ParseAPIKeyError, |_| {})?;
+            users::find_by_api_keys(&state.db, &[key]).await
+        }
+        ShowtimesAudience::MasterKey => {
+            return Ok(STUBBED_OWNER.get_or_init(User::stub_owner).clone());
+        }
+        _ => {
+            return GQLError::new(
+                "Invalid audience type for this session",
+                GQLErrorCode::UserInvalidAudience,
+            )
+            .into();
+        }
+    };
+
+    user.db_error(GQLErrorCode::UserRequestFails)?
+        .pop()
+        .ok_or_else(|| GQLError::new("User not found", GQLErrorCode::UserNotFound).into())
+}
+
+/// Get the user that makes this request
+async fn load_request_user(
+    state: &ShowtimesState,
+    session: &ShowtimesUserSession,
+    headers: &HeaderMap,
+) -> GQLResult<User> {
     match headers.get("x-orchestrator") {
-        None => showtimes_gql_common::Orchestrator::Standalone,
-        Some(value) => match value.to_str() {
-            Ok(header) => showtimes_gql_common::Orchestrator::from_header(Some(header)),
-            Err(_) => showtimes_gql_common::Orchestrator::Standalone,
-        },
+        None => load_user(state, session).await,
+        Some(header) if session.get_claims().get_audience() == ShowtimesAudience::MasterKey => {
+            load_orchestrated_user(&state.db, header).await
+        }
+        Some(_) => GQLError::new(
+            "X-Orchestrator needs the master key",
+            GQLErrorCode::UserInsufficientPrivilege,
+        )
+        .into(),
     }
 }
 
@@ -128,118 +202,74 @@ pub async fn graphql_handler(
     req: GraphQLRequest,
 ) -> GraphQLResponse {
     let mut req = req.into_inner();
-    req = req.data(state.db.clone());
-    req = req.data(state.config.clone());
-
-    let discord_client = DISCORD_CLIENT.get_or_init(|| {
-        Arc::new(DiscordClient::new(
-            state.config.discord.client_id.clone(),
-            state.config.discord.client_secret.clone(),
-        ))
-    });
-
-    req = req.data(discord_client.clone());
-    req = req.data(state.meili.clone());
-    req = req.data(state.clickhouse.clone());
-    req = req.data(state.session.clone());
-    req = req.data(state.jwt.clone());
-    req = req.data(state.storage.clone());
-    req = req.data(state.anilist_provider.clone());
-    if let Some(tmdb_provider) = state.tmdb_provider.as_ref() {
-        req = req.data(tmdb_provider.clone());
-    }
-    if let Some(vndb_provider) = state.vndb_provider.as_ref() {
-        req = req.data(vndb_provider.clone());
-    }
 
     if let Some((kind, token)) = get_token_or_bearer(&headers, &state.config) {
-        match state.session.lock().await.get_session(token, kind).await {
-            Ok(session) => {
-                tracing::debug!("Got session: {:?}", session);
-                // Always provide user info
-                match load_authenticated_user(&session, &state.db).await {
-                    Ok(user) => {
-                        req = req.data(session.get_claims().clone());
-                        req = req.data(session);
-                        req = req.data(user);
-                    }
-                    Err(err) => {
-                        tracing::error!("Error loading authenticated user: {:?}", &err);
-                        return GraphQLResponse::from(err);
-                    }
-                }
-            }
+        match state.session.get_session(token, kind).await {
+            Ok(session) => match load_request_user(&state, &session, &headers).await {
+                Ok(user) => req = req.data(session).data(user),
+                Err(err) => return error_response(err),
+            },
             Err(err) => {
-                tracing::error!("Error getting session: {:?}", err);
+                tracing::error!("Error getting session: {err}");
             }
         }
     };
 
-    // Set orchestrator
-    req = req.data(get_orchestrator(&headers));
-
     // Check for x-refresh-token header
     let mut active_refresh = None;
     if let Some(refresh_token) = headers.get("x-refresh-token")
-        && let Ok(real_token) = refresh_token.to_str()
+        && let Ok(refresh_token) = refresh_token.to_str()
     {
-        let session = state
-            .session
-            .lock()
-            .await
-            .get_refresh_session(real_token)
-            .await;
-
-        match session {
-            Ok((refresh_session, current_token)) => {
-                tracing::debug!("Got refresh session: {:?}", &refresh_session);
+        match state.session.get_refresh_session(refresh_token).await {
+            Ok((refresh_session, _)) => {
                 req = req.data(refresh_session.clone());
-                active_refresh = Some((refresh_session, current_token));
+                active_refresh = Some(refresh_session);
             }
             Err(err) => {
-                tracing::error!("Error getting refresh session: {:?}", err);
+                tracing::error!("Error getting refresh session: {err}");
             }
         }
     }
 
     let mut resp = state.schema.execute(req).await;
     if resp.is_ok()
-        && let Some((refresh_session, _)) = active_refresh
+        && let Some(refresh_session) = active_refresh
     {
-        let refreshed_data = showtimes_session::refresh_session(
-            refresh_session.get_token(),
-            &state.jwt,
-            state.config.jwt.get_expiration() as i64,
-        );
-
-        match refreshed_data {
-            Ok(session_claims) => {
-                match state
-                    .session
-                    .lock()
-                    .await
-                    .set_refresh_session(refresh_session.get_token(), session_claims.get_token())
-                    .await
-                {
-                    Err(err) => {
-                        tracing::error!("Failed to save refresh session: {}", err);
-                    }
-                    Ok(_) => {
-                        resp.http_headers.append(
-                            "x-refreshed-token",
-                            axum::http::HeaderValue::from_str(session_claims.get_token())
-                                .expect("Failed to serialize header value for refreshed token"),
-                        );
-                    }
-                }
+        match refresh_session_token(&state, refresh_session.get_token()).await {
+            Ok(token) => {
+                resp.http_headers.append("x-refreshed-token", token);
             }
-            Err(e) => {
-                tracing::error!("Failed to refresh session: {}", e);
+            Err(err) => {
+                tracing::error!("Failed to refresh session: {err}");
             }
-        };
+        }
     }
 
     resp.into()
+}
+
+/// Replace the session that belongs to this refresh token with a new one
+async fn refresh_session_token(
+    state: &ShowtimesState,
+    refresh_token: &str,
+) -> anyhow::Result<HeaderValue> {
+    let session = showtimes_session::refresh_session(
+        refresh_token,
+        &state.jwt,
+        state.config.jwt.get_expiration() as i64,
+    )?;
+    let token = session.get_token();
+    let header = HeaderValue::from_str(token)?;
+
+    state
+        .session
+        .set_session(token, session.get_claims())
+        .await?;
+    state
+        .session
+        .set_refresh_session(refresh_token, token)
+        .await?;
+    Ok(header)
 }
 
 /// Websocket handler for GraphQL
@@ -265,236 +295,41 @@ async fn on_ws_init(
     state: SharedShowtimesState,
     headers: HeaderMap,
     value: serde_json::Value,
-) -> Result<GQLData, GQLError> {
-    #[derive(serde::Deserialize)]
-    struct Payload {
-        token: String,
-    }
+) -> GQLResult<GQLData> {
+    // Browsers cannot set headers on a websocket, so the token can also be in the payload
+    let from_payload = value.get("token").and_then(|token| token.as_str());
+    let credentials = match from_payload {
+        Some(token) if token == state.config.master_key => {
+            Some((SessionKind::MasterKey, token.to_string()))
+        }
+        Some(token) if showtimes_shared::APIKey::from_string(token).is_ok() => {
+            Some((SessionKind::APIKey, token.to_string()))
+        }
+        Some(token) => Some((SessionKind::Bearer, token.to_string())),
+        None => get_token_or_bearer(&headers, &state.config),
+    };
+    let Some((kind, token)) = credentials else {
+        // Close/deny the connection
+        return GQLError::new(
+            "No token found in payload or header",
+            GQLErrorCode::Unauthorized,
+        )
+        .into();
+    };
+
+    let session = state
+        .session
+        .get_session(token, kind)
+        .await
+        .extend_error(GQLErrorCode::InvalidToken, |_| {})?;
+    let user = load_request_user(&state, &session, &headers).await?;
 
     let mut data = GQLData::default();
-
-    match serde_json::from_value::<Payload>(value) {
-        Ok(payload) => {
-            // If master key, format is MasterKey
-            let session_kind = if payload.token == state.config.master_key {
-                SessionKind::MasterKey
-            } else if payload.token.starts_with("nsh_") {
-                // Try parse API key, if fails then assume bearer
-                showtimes_shared::APIKey::from_string(&payload.token)
-                    .map(|_| SessionKind::APIKey)
-                    .ok()
-                    .unwrap_or(SessionKind::Bearer)
-            } else {
-                SessionKind::Bearer
-            };
-
-            match state
-                .session
-                .lock()
-                .await
-                .get_session(payload.token, session_kind)
-                .await
-            {
-                Ok(session) => {
-                    tracing::debug!("[WS] Got session (from payload): {:?}", session);
-                    data.insert(session.get_claims().clone());
-                    data.insert(session);
-                }
-                Err(err) => {
-                    tracing::error!("[WS] Error getting session (from payload): {:?}", err);
-                    return Err(GQLError::new(format!(
-                        "Error validating token session: {err}"
-                    )));
-                }
-            }
-        }
-        _ => {
-            match get_token_or_bearer(&headers, &state.config) {
-                Some((kind, token)) => {
-                    match state.session.lock().await.get_session(token, kind).await {
-                        Ok(session) => {
-                            tracing::debug!("[WS] Got session (from header): {:?}", session);
-                            data.insert(session.get_claims().clone());
-                            data.insert(session);
-                        }
-                        Err(err) => {
-                            tracing::error!("[WS] Error getting session (from header): {:?}", err);
-                            return Err(GQLError::new(format!(
-                                "Error validating token session: {err}"
-                            )));
-                        }
-                    }
-                }
-                _ => {
-                    tracing::error!("[WS] No token found in payload or header");
-                    // Close/deny the connection
-                    return Err(GQLError::new("No token found in payload or header"));
-                }
-            }
-        }
-    }
-
-    data.insert(state.db.clone());
-    data.insert(state.config.clone());
-
-    let discord_client = DISCORD_CLIENT.get_or_init(|| {
-        Arc::new(DiscordClient::new(
-            state.config.discord.client_id.clone(),
-            state.config.discord.client_secret.clone(),
-        ))
-    });
-
-    data.insert(discord_client.clone());
-    data.insert(state.meili.clone());
-    data.insert(state.clickhouse.clone());
-    data.insert(state.session.clone());
-    data.insert(state.storage.clone());
-    data.insert(state.anilist_provider.clone());
-    if let Some(tmdb_provider) = state.tmdb_provider.as_ref() {
-        data.insert(tmdb_provider.clone());
-    }
-    if let Some(vndb_provider) = state.vndb_provider.as_ref() {
-        data.insert(vndb_provider.clone());
-    }
-
+    data.insert(session);
+    data.insert(user);
     Ok(data)
 }
 
-async fn load_authenticated_user(
-    session: &showtimes_session::ShowtimesUserSession,
-    database: &DatabaseShared,
-) -> Result<showtimes_db::m::User, GQLResponse> {
-    let user_db = showtimes_db::UserHandler::new(database);
-
-    let audience = session.get_claims().get_audience();
-
-    let load_method = match audience {
-        showtimes_session::ShowtimesAudience::User => {
-            // load as ULID
-            let user_id =
-                showtimes_shared::ulid::Ulid::from_string(session.get_claims().get_metadata())
-                    .map_err(|e| {
-                        // make error
-                        let gql_error = showtimes_gql_common::errors::GQLError::new(
-                            e.to_string(),
-                            GQLErrorCode::ParseUlidError,
-                        )
-                        .extend(|e| {
-                            e.set("value", session.get_claims().get_metadata());
-                            e.set("audience", audience.to_string());
-                        })
-                        .build();
-
-                        error_to_gql_response(gql_error)
-                    })?;
-
-            user_db
-                .find_by(showtimes_db::mongodb::bson::doc! {
-                    "id": user_id.to_string(),
-                })
-                .await
-                .map_err(|e| {
-                    // make error
-                    let gql_error = showtimes_gql_common::errors::GQLError::new(
-                        e.to_string(),
-                        GQLErrorCode::UserRequestFails,
-                    )
-                    .extend(|e| {
-                        e.set("id", user_id.to_string());
-                        e.set("audience", audience.to_string());
-                        e.set("where", GQLDataLoaderWhere::UserLoaderId);
-                    })
-                    .build();
-
-                    error_to_gql_response(gql_error)
-                })?
-        }
-        showtimes_session::ShowtimesAudience::APIKey => {
-            let api_key_raw = session.get_claims().get_metadata();
-            let api_key = showtimes_shared::APIKey::try_from(api_key_raw).map_err(|e| {
-                // make error
-                let gql_error = showtimes_gql_common::errors::GQLError::new(
-                    e.to_string(),
-                    GQLErrorCode::ParseAPIKeyError,
-                )
-                .extend(|e| {
-                    e.set("value", api_key_raw);
-                    e.set("audience", audience.to_string());
-                })
-                .build();
-
-                error_to_gql_response(gql_error)
-            })?;
-
-            user_db
-                .find_by(showtimes_db::mongodb::bson::doc! {
-                    "api_key.key": api_key.to_string(),
-                })
-                .await
-                .map_err(|e| {
-                    // make error
-                    let gql_error = showtimes_gql_common::errors::GQLError::new(
-                        e.to_string(),
-                        GQLErrorCode::UserRequestFails,
-                    )
-                    .extend(|e| {
-                        e.set("id", api_key.to_string());
-                        e.set("audience", audience.to_string());
-                        e.set("where", GQLDataLoaderWhere::UserLoaderAPIKey);
-                    })
-                    .build();
-
-                    error_to_gql_response(gql_error)
-                })?
-        }
-        showtimes_session::ShowtimesAudience::MasterKey => {
-            let result = STUBBED_OWNER.get_or_init(|| {
-                showtimes_db::m::User::stub_owner(session.get_claims().get_metadata())
-            });
-
-            Some(result.clone())
-        }
-        _ => {
-            let gql_error = showtimes_gql_common::errors::GQLError::new(
-                "Invalid audience type for this session",
-                GQLErrorCode::UserInvalidAudience,
-            )
-            .extend(|e| {
-                e.set("value", session.get_claims().get_metadata());
-                e.set("audience", audience.to_string());
-            })
-            .build();
-
-            return Err(error_to_gql_response(gql_error));
-        }
-    };
-
-    match load_method {
-        Some(user) => Ok(user),
-        None => {
-            let gql_error = showtimes_gql_common::errors::GQLError::new(
-                "User not found",
-                GQLErrorCode::UserNotFound,
-            )
-            .extend(|e| {
-                e.set("id", session.get_claims().get_metadata());
-                e.set("audience", audience.to_string());
-            })
-            .build();
-
-            Err(error_to_gql_response(gql_error))
-        }
-    }
-}
-
-fn error_to_gql_response(error: GQLError) -> GQLResponse {
-    let srv_error = GQLServerError {
-        message: error.message,
-        source: error.source,
-        locations: vec![],
-        path: vec![],
-        extensions: error.extensions,
-    };
-
-    GQLResponse::from_errors(vec![srv_error])
+fn error_response(error: Error) -> GraphQLResponse {
+    GQLResponse::from_errors(vec![error.into_server_error(Default::default())]).into()
 }

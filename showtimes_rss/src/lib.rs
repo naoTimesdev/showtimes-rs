@@ -20,6 +20,8 @@ fn create_client() -> Result<reqwest::Client, reqwest::Error> {
 
     reqwest::ClientBuilder::new()
         .user_agent(ua)
+        // One feed that hangs would hold up all the others
+        .timeout(std::time::Duration::from_secs(30))
         .http2_adaptive_window(true)
         .use_rustls_tls()
         .build()
@@ -88,8 +90,8 @@ impl From<Timestamp> for FeedValue {
     }
 }
 
-impl From<jiff::Zoned> for FeedValue {
-    fn from(value: jiff::Zoned) -> Self {
+impl From<jiff::ZonedDateTime> for FeedValue {
+    fn from(value: jiff::ZonedDateTime) -> Self {
         Self::Timestamp(value.timestamp())
     }
 }
@@ -160,7 +162,7 @@ impl std::fmt::Display for FeedValue {
             FeedValue::Collection(s) => write!(f, "{s}"),
             FeedValue::Timestamp(s) => {
                 // Use similar format to RFC3339
-                let zone = s.to_zoned(TimeZone::UTC);
+                let zone = s.to_zoned_datetime(TimeZone::UTC);
                 let rfc_data = rfc2822::to_string(&zone);
                 write!(
                     f,
@@ -204,7 +206,7 @@ pub struct FeedParsed<'a> {
 pub async fn parse_feed<'a>(
     feed_url: impl AsRef<str>,
     headers: Option<reqwest::header::HeaderMap>,
-) -> Result<FeedParsed<'a>, RSSError> {
+) -> Result<Option<FeedParsed<'a>>, RSSError> {
     let url = feed_url.as_ref();
     let parsed_url = reqwest::Url::parse(url)?;
     let client = create_client()?;
@@ -215,6 +217,9 @@ pub async fn parse_feed<'a>(
         .send()
         .await?
         .error_for_status()?;
+    if data.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(None);
+    }
 
     let etags = data
         .headers()
@@ -440,13 +445,13 @@ pub async fn parse_feed<'a>(
         })
         .collect();
 
-    Ok(FeedParsed {
+    Ok(Some(FeedParsed {
         title: parsed.title.map(|a| a.content),
         entries: reparsed_values,
         url: parsed_url,
         etag: etags,
         last_modified,
-    })
+    }))
 }
 
 /// An error occurred when requesting

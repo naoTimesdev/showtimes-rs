@@ -15,11 +15,9 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 urlencoding.workspace = true
-uuid.workspace = true
 
 # Async/Tokio
 tokio.workspace = true
-tokio-cron-scheduler.workspace = true
 futures-util.workspace = true
 
 # Web server
@@ -50,5 +48,4 @@ showtimes-gql-mutations = { path = "../showtimes_gql/mutations" }
 showtimes-gql-subscriptions = { path = "../showtimes_gql/subscriptions" }
 showtimes-metadata = { path = "../showtimes_metadata" }
 showtimes-rss = { path = "../showtimes_rss" }
-showtimes-search = { path = "../showtimes_search" }
 showtimes-session = { path = "../showtimes_session" }

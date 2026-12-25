@@ -25,4 +25,3 @@ showtimes-derive = { path = "../../showtimes_derive" }
 
 # GQL related
 showtimes-gql-common = { path = "../common" }
-showtimes-gql-paginator = { path = "../paginator" }

@@ -2,10 +2,9 @@
 
 use async_graphql::{Object, SimpleObject};
 use errors::GQLError;
-use showtimes_db::m::APIKeyCapability;
-use showtimes_db::mongodb::bson::doc;
+use showtimes_db::m::{APIKeyCapability, UserKind};
+use showtimes_db::servers::ServerFilter;
 use showtimes_gql_common::{queries::ServerQueryUser, *};
-use showtimes_gql_paginator::servers::ServerQuery;
 
 use crate::common::PaginatedGQL;
 
@@ -115,35 +114,14 @@ impl UserGQL {
             .into();
         }
 
-        let mut queries =
-            ServerQuery::new().with_current_user(ServerQueryUser::new(self.id, self.kind));
-        if let Some(ids) = ids {
-            queries.set_ids(ids.into_iter().map(|id| *id).collect());
+        let filter = ServerFilter {
+            ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
+            member: (self.kind == UserKind::User).then_some(self.id),
+            integration: None,
         };
-        if let Some(per_page) = per_page {
-            queries.set_per_page(per_page);
-        }
-        if let Some(cursor) = cursor {
-            queries.set_cursor(*cursor);
-        }
-        if let Some(sort) = sort {
-            queries.set_sort(sort);
-        }
+        let page = sort.unwrap_or_default().into_page(cursor, per_page);
 
-        let results =
-            showtimes_gql_paginator::servers::query_servers_paginated(ctx, queries).await?;
-
-        let mapped_nodes: Vec<ServerGQL> = results
-            .nodes()
-            .iter()
-            .map(|s| {
-                let s_gql = ServerGQL::from(s);
-
-                s_gql.with_current_user(self.id)
-            })
-            .collect();
-
-        Ok(PaginatedGQL::new(mapped_nodes, *results.page_info()))
+        PaginatedGQL::servers(ctx, &filter, &page, self.id).await
     }
 }
 

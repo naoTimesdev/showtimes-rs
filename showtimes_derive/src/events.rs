@@ -1,4 +1,4 @@
-//! A custom derive collection macro for ClickHouse model data.
+//! A custom derive collection macro for event models.
 
 use proc_macro::TokenStream;
 use quote::ToTokens;

@@ -70,19 +70,10 @@ impl JwtSession {
 /// Database connection configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct Database {
-    /// The URL of the MongoDB server
-    pub mongodb: String,
+    /// The URL of the PostgreSQL server
+    pub postgres: String,
     /// The URL of the Redis server
     pub redis: String,
-}
-
-/// Meilisearch configuration
-#[derive(Debug, Clone, Deserialize)]
-pub struct Meilisearch {
-    /// The URL of the Meilisearch server
-    pub url: String,
-    /// The master/API key for the Meilisearch server
-    pub api_key: String,
 }
 
 /// Discord OAuth2 configuration
@@ -164,18 +155,6 @@ pub struct StorageS3 {
     pub path_style: StorageS3PathStyle,
 }
 
-/// ClickHouse configuration
-#[derive(Debug, Clone, Deserialize)]
-pub struct ClickHouseEvent {
-    /// The url of the ClickHouse server
-    pub url: String,
-    /// The username of the ClickHouse server
-    pub username: String,
-    /// The password of the ClickHouse server
-    #[serde(default)]
-    pub password: Option<String>,
-}
-
 /// RSS configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct RSS {
@@ -221,12 +200,6 @@ pub struct Config {
     pub log_directory: Option<String>,
     /// The database connection configuration
     pub database: Database,
-    /// The Meilisearch configuration
-    #[serde(rename = "search")]
-    pub meilisearch: Meilisearch,
-    /// The ClickHouse configuration
-    #[serde(rename = "events")]
-    pub clickhouse: ClickHouseEvent,
     /// The Discord OAuth2 configuration
     pub discord: DiscordOAuth2,
     /// The external or metadata services API key
@@ -367,8 +340,6 @@ impl Config {
         }
 
         // --> Database will be verified when loading the connection
-        // --> Meilisearch will be verified when loading the connection
-        // --> ClickHouse will be verified when loading the connection
 
         // Verify Discord OAuth2
         if self.discord.client_id.is_empty() {
@@ -543,4 +514,18 @@ impl std::error::Error for ConfigVerifyError {}
 
 fn default_true() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_config_is_complete() {
+        let example = include_str!("../../config.toml.example");
+        let config: Config = toml::from_str(example).unwrap();
+
+        // It has placeholders that must be replaced before it can be used
+        assert!(config.verify().is_err());
+    }
 }

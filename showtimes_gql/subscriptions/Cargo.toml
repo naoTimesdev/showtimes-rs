@@ -12,11 +12,7 @@ description = "Subscriptions library for GraphQL definitions of Showtimes API"
 [dependencies]
 serde.workspace = true
 
-tokio.workspace = true
-tokio-stream.workspace = true
 futures-util.workspace = true
-
-tracing.workspace = true
 
 async-graphql.workspace = true
 

@@ -15,7 +15,10 @@ pub async fn oauth2_discord_authorize(
     State(state): State<SharedShowtimesState>,
     Query(DiscordAuthorizeQuery { redirect_url }): Query<DiscordAuthorizeQuery>,
 ) -> impl IntoResponse {
-    let decoded_url = urlencoding::decode(&redirect_url).unwrap().to_string();
+    let decoded_url = match urlencoding::decode(&redirect_url) {
+        Ok(url) => url.into_owned(),
+        Err(_) => redirect_url,
+    };
 
     let state_jack =
         showtimes_session::create_discord_session_state(&decoded_url, &state.jwt).unwrap();

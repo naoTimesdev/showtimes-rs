@@ -25,27 +25,11 @@ expiration = 604800
 
 # Database connection string
 [database]
-# MongoDB connection string
-mongodb = "mongodb://root:secure-ntdb-password@localhost:27017"
+# PostgreSQL connection string, version 18 is recommended
+postgres = "postgres://showtimes:secure-ntdb-password@localhost:5432/showtimes"
 # Redis-adjacent (Valkey, etc) connecting string
 # Note: We will not support Redis 7.4+
 redis = "redis://localhost:6379/0"
-
-# Meilisearch config
-[search]
-# Meilisearch URL
-url = "https://your.meilisearch.instance"
-# Meilisearch key, allow write access to the index
-api_key = "meilisearch-api-key-or-master-key"
-
-# ClickHouse config
-[events]
-# ClickHouse connection string
-url = "http://localhost:8123"
-# Clickhouse user
-user = "default"
-# Clickhouse password, uncomment if you have a password
-# password = "your-clickhouse-password"
 
 # Discord OAuth2
 [discord]
@@ -86,7 +70,7 @@ path = "./storages"
 
 # Full URL to the endpoint, without the protocol
 # region = "ap-southeast-1"
-# endpoint = "s3.ap-southeast-1.amazonaws.com"  # can be empty
+# endpoint_url = "s3.ap-southeast-1.amazonaws.com"
 
 # Path style can be "path" or "virtual"
 # Virtual: {bucket}.s3.{region}.amazonaws.com

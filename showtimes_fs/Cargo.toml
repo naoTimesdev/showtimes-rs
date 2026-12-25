@@ -21,6 +21,6 @@ futures-util.workspace = true
 
 mime_guess.workspace = true
 rusty-s3.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
 
 showtimes-derive = { path = "../showtimes_derive" }

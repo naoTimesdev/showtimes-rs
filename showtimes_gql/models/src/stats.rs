@@ -1,44 +1,22 @@
 //! A stats models list
 
-use async_graphql::{Object, dataloader::DataLoader};
-
-use showtimes_gql_common::data_loader::{ProjectDataLoader, ServerOwnerId};
+use async_graphql::{Object, SimpleObject};
+use showtimes_db::{DatabaseShared, projects};
+use showtimes_gql_common::{DbErrorExt, GQLErrorCode};
 
 /// The stats object for projects
+#[derive(SimpleObject)]
 pub struct StatsProjectsGQL {
-    projects: Vec<showtimes_db::m::Project>,
-}
-
-#[Object]
-impl StatsProjectsGQL {
     /// The total projects
-    async fn total(&self) -> u64 {
-        self.projects.len() as u64
-    }
-
+    total: u64,
     /// Total of finished projects
     ///
     /// This depends if all the project has "released" or "finished" status toggled
-    async fn finished(&self) -> u64 {
-        let finished_proj = self
-            .projects
-            .iter()
-            .filter(|&p| p.progress.iter().all(|p| p.finished))
-            .count();
-        finished_proj as u64
-    }
-
+    finished: u64,
     /// Total of projects in progress
     ///
     /// Inverse of finished projects
-    async fn unfinished(&self) -> u64 {
-        let unfinished_proj = self
-            .projects
-            .iter()
-            .filter(|&p| p.progress.iter().any(|p| !p.finished))
-            .count();
-        unfinished_proj as u64
-    }
+    unfinished: u64,
 }
 
 /// The stats object
@@ -58,14 +36,16 @@ impl StatsGQL {
         &self,
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<StatsProjectsGQL> {
-        let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
+        let db = ctx.data_unchecked::<DatabaseShared>();
+        let stats = projects::stats(db, self.server.id)
+            .await
+            .db_error(GQLErrorCode::ProjectRequestFails)?;
 
-        let projects_load = loader.load_one(ServerOwnerId::new(self.server.id)).await?;
-
-        match projects_load {
-            Some(projects) => Ok(StatsProjectsGQL::new(projects)),
-            None => Ok(StatsProjectsGQL::stub()),
-        }
+        Ok(StatsProjectsGQL {
+            total: stats.total as u64,
+            finished: stats.finished as u64,
+            unfinished: (stats.total - stats.finished) as u64,
+        })
     }
 }
 
@@ -73,15 +53,5 @@ impl StatsGQL {
     /// Create a new stats
     pub fn new(server: showtimes_db::m::Server) -> Self {
         Self { server }
-    }
-}
-
-impl StatsProjectsGQL {
-    fn new(projects: Vec<showtimes_db::m::Project>) -> Self {
-        Self { projects }
-    }
-
-    fn stub() -> Self {
-        Self { projects: vec![] }
     }
 }

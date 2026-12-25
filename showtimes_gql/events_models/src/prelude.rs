@@ -1,7 +1,6 @@
 //! A collection of prelude/common types and traits
 
 use async_graphql::{Enum, OutputType, SimpleObject};
-use serde::{Serialize, de::DeserializeOwned};
 use showtimes_gql_common::{DateTimeGQL, UlidGQL, queries::ServerQueryUser};
 
 use super::{
@@ -18,10 +17,7 @@ use super::{
 };
 
 /// Implement the [`QueryNew`] trait for a type
-pub trait QueryNew<
-    O: Serialize + DeserializeOwned + Send + Sync + Clone + Unpin + std::fmt::Debug + 'static,
->
-{
+pub trait QueryNew<O> {
     /// Create a new event data with specific user request.
     fn new(data: &O, user: ServerQueryUser) -> Self;
 }
@@ -107,26 +103,14 @@ impl<T> EventGQL<T>
 where
     T: OutputType,
 {
-    /// Creates a new event with the given data and metadata
-    ///
-    /// * `id`: The ULID of the event
-    /// * `data`: The actual event data that will be broadcasted
-    /// * `kind`: The kind of event that is being published
-    /// * `actor`: The user that initiated this event, or `None` if it is a system/owner initiated event
-    /// * `timestamp`: The timestamp of the event, it is assumed to be in the UTC timezone
-    pub fn new(
-        id: showtimes_shared::ulid::Ulid,
-        data: T,
-        kind: EventKindGQL,
-        actor: Option<String>,
-        timestamp: jiff::Timestamp,
-    ) -> Self {
+    /// Wrap the converted data of a saved or published event
+    pub fn from_event<O>(event: &showtimes_events::m::SHEvent<O>, data: T) -> Self {
         Self {
-            id: UlidGQL::from(id),
+            id: event.id().into(),
             data,
-            kind,
-            actor,
-            timestamp: DateTimeGQL::from(timestamp),
+            kind: event.kind().into(),
+            actor: event.actor().map(|a| a.to_string()),
+            timestamp: event.timestamp().into(),
         }
     }
 }

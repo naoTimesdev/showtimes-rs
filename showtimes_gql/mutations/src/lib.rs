@@ -1,8 +1,6 @@
 #![warn(missing_docs, clippy::empty_docs, rustdoc::broken_intra_doc_links)]
 #![doc = include_str!("../../README.md")]
 
-use std::sync::Arc;
-
 use async_graphql::{Context, Object, dataloader::DataLoader};
 
 mod collaborations;
@@ -16,8 +14,7 @@ pub(crate) use common::*;
 
 use showtimes_db::m::APIKeyCapability;
 use showtimes_gql_common::{
-    APIKeyCapabilityGQL, DateTimeGQL, GQLErrorCode, GQLErrorExt, OkResponse, Orchestrator,
-    UserKindGQL,
+    APIKeyCapabilityGQL, DateTimeGQL, GQLErrorCode, GQLErrorExt, OkResponse, UserKindGQL,
     data_loader::UserDataLoader,
     errors::GQLError,
     guard::{APIKeyVerify, AuthUserAndAPIKeyGuard, AuthUserMinimumGuard},
@@ -63,26 +60,17 @@ impl MutationRoot {
         match (token, jwt.get_claims().get_audience()) {
             (_, showtimes_session::ShowtimesAudience::User) => {
                 sessions
-                    .lock()
-                    .await
                     .remove_session(jwt.get_token())
                     .await
-                    .extend_error(GQLErrorCode::SessionDeleteError, |f_ctx| {
-                        f_ctx.set("token", jwt.get_token());
-                    })?;
+                    .extend_error(GQLErrorCode::SessionDeleteError, |_| {})?;
 
                 Ok(OkResponse::ok("Successfully logged out"))
             }
             (Some(token), showtimes_session::ShowtimesAudience::MasterKey) => {
                 sessions
-                    .lock()
-                    .await
                     .remove_session(&token)
                     .await
-                    .extend_error(GQLErrorCode::SessionDeleteError, |f_ctx| {
-                        f_ctx.set("token", &token);
-                        f_ctx.set("is_master", true);
-                    })?;
+                    .extend_error(GQLErrorCode::SessionDeleteError, |_| {})?;
 
                 Ok(OkResponse::ok("Successfully revoked token"))
             }
@@ -104,7 +92,9 @@ impl MutationRoot {
         #[graphql(desc = "The server information to be created")]
         input: servers::ServerCreateInputGQL,
     ) -> async_graphql::Result<ServerGQL> {
-        servers::mutate_servers_create(ctx, input).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        servers::mutate_servers_create(ctx, user, input).await
     }
 
     /// Create a new project in Showtimes
@@ -121,19 +111,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<ProjectGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        projects::mutate_projects_create(ctx, user_behalf.unwrap_or(user.clone()), id, input).await
+        projects::mutate_projects_create(ctx, user, id, input).await
     }
 
     /// Create a new RSS feed on Showtimes
@@ -146,7 +124,9 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The input to create the RSS feed")] input: rss::RSSFeedCreateInputGQL,
     ) -> async_graphql::Result<RSSFeedGQL> {
-        rss::mutate_rss_feed_create(ctx, input).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        rss::mutate_rss_feed_create(ctx, user, input).await
     }
 
     /// Update user information
@@ -162,14 +142,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<UserGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let requested = users::UserRequester::new(user.clone());
-        let requested = if let Some(id) = id {
-            requested.with_id(*id)
-        } else {
-            requested
-        };
-
-        users::mutate_users_update(ctx, requested, input).await
+        users::mutate_users_update(ctx, user, id.map(|id| *id), input).await
     }
 
     /// Create a new API key for the user
@@ -185,14 +158,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<APIKeyDataGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let requested = users::UserRequester::new(user.clone());
-        let requested = if let Some(id) = id {
-            requested.with_id(*id)
-        } else {
-            requested
-        };
-
-        users::mutate_users_create_api_key(ctx, requested, input).await
+        users::mutate_users_create_api_key(ctx, user, id.map(|id| *id), input).await
     }
 
     /// Update server information
@@ -206,7 +172,9 @@ impl MutationRoot {
         #[graphql(desc = "The server ID to update")] id: showtimes_gql_common::UlidGQL,
         #[graphql(desc = "The server information to update")] input: servers::ServerUpdateInputGQL,
     ) -> async_graphql::Result<ServerGQL> {
-        servers::mutate_servers_update(ctx, id, input).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        servers::mutate_servers_update(ctx, user, id, input).await
     }
 
     /// Update project information
@@ -223,19 +191,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<ProjectGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        projects::mutate_projects_update(ctx, user_behalf.unwrap_or(user.clone()), id, input).await
+        projects::mutate_projects_update(ctx, user, id, input).await
     }
 
     /// Add new episode automatically to a project
@@ -257,25 +213,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<ProjectGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        projects::mutate_projects_episode_add_auto(
-            ctx,
-            user_behalf.unwrap_or(user.clone()),
-            id,
-            total.into(),
-        )
-        .await
+        projects::mutate_projects_episode_add_auto(ctx, user, id, total.into()).await
     }
 
     /// Add new episode manually to a project
@@ -297,25 +235,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<ProjectGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        projects::mutate_projects_episode_add_manual(
-            ctx,
-            user_behalf.unwrap_or(user.clone()),
-            id,
-            &episodes,
-        )
-        .await
+        projects::mutate_projects_episode_add_manual(ctx, user, id, &episodes).await
     }
 
     /// Add new episode automatically to a project
@@ -337,25 +257,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<ProjectGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        projects::mutate_projects_episode_remove(
-            ctx,
-            user_behalf.unwrap_or(user.clone()),
-            id,
-            &episodes,
-        )
-        .await
+        projects::mutate_projects_episode_remove(ctx, user, id, &episodes).await
     }
 
     /// Update a RSS feed on Showtimes
@@ -369,7 +271,9 @@ impl MutationRoot {
         #[graphql(desc = "The RSS feed ID to update")] id: showtimes_gql_common::UlidGQL,
         #[graphql(desc = "The input to update the RSS feed")] input: rss::RSSFeedUpdateInputGQL,
     ) -> async_graphql::Result<RSSFeedGQL> {
-        rss::mutate_rss_feed_update(ctx, id, input).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        rss::mutate_rss_feed_update(ctx, user, id, input).await
     }
 
     /// Initiate a collaboration between projects
@@ -385,24 +289,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<CollaborationInviteGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        collaborations::mutate_collaborations_initiate(
-            ctx,
-            user_behalf.unwrap_or(user.clone()),
-            input,
-        )
-        .await
+        collaborations::mutate_collaborations_initiate(ctx, user, input).await
     }
 
     /// Accept a collaboration request between projects
@@ -417,20 +304,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<CollaborationSyncGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        collaborations::mutate_collaborations_accept(ctx, user_behalf.unwrap_or(user.clone()), id)
-            .await
+        collaborations::mutate_collaborations_accept(ctx, user, id).await
     }
 
     /// Deny a collaboration request between projects
@@ -445,25 +319,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<OkResponse> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        collaborations::mutate_collaborations_cancel(
-            ctx,
-            user_behalf.unwrap_or(user.clone()),
-            id,
-            true,
-        )
-        .await
+        collaborations::mutate_collaborations_cancel(ctx, user, id, true).await
     }
 
     /// Retract a collaboration request between projects
@@ -478,25 +334,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<OkResponse> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        collaborations::mutate_collaborations_cancel(
-            ctx,
-            user_behalf.unwrap_or(user.clone()),
-            id,
-            false,
-        )
-        .await
+        collaborations::mutate_collaborations_cancel(ctx, user, id, false).await
     }
 
     /// Delete or unlink a collaboration between projects
@@ -513,25 +351,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<OkResponse> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        collaborations::mutate_collaborations_unlink(
-            ctx,
-            user_behalf.unwrap_or(user.clone()),
-            id,
-            target,
-        )
-        .await
+        collaborations::mutate_collaborations_unlink(ctx, user, id, target).await
     }
 
     /// Delete a project from Showtimes
@@ -546,19 +366,7 @@ impl MutationRoot {
     ) -> async_graphql::Result<OkResponse> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let user_behalf = match ctx.data_unchecked::<Orchestrator>() {
-            Orchestrator::Standalone => None,
-            other => {
-                // Only allow if the user is type is Admin or greater
-                if user.kind >= showtimes_db::m::UserKind::Admin {
-                    other.to_user(ctx).await?
-                } else {
-                    None
-                }
-            }
-        };
-
-        projects::mutate_projects_delete(ctx, user_behalf.unwrap_or(user.clone()), id).await
+        projects::mutate_projects_delete(ctx, user, id).await
     }
 
     /// Delete a server from Showtimes
@@ -571,7 +379,9 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The server ID to delete")] id: showtimes_gql_common::UlidGQL,
     ) -> async_graphql::Result<OkResponse> {
-        servers::mutate_servers_delete(ctx, id).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        servers::mutate_servers_delete(ctx, user, id).await
     }
 
     /// Delete a RSS feed on Showtimes
@@ -584,7 +394,9 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The RSS feed ID to delete")] id: showtimes_gql_common::UlidGQL,
     ) -> async_graphql::Result<OkResponse> {
-        rss::mutate_rss_feed_delete(ctx, id).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        rss::mutate_rss_feed_delete(ctx, user, id).await
     }
 
     /// Create a session for another user.
@@ -594,7 +406,7 @@ impl MutationRoot {
     /// Only available for Admin users.
     #[graphql(
         name = "createSession",
-        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::Admin, APIKeyVerify::NotAllowed)"
     )]
     async fn create_session(
         &self,
@@ -602,29 +414,13 @@ impl MutationRoot {
         #[graphql(desc = "The user ID to create session for")] id: showtimes_gql_common::UlidGQL,
     ) -> async_graphql::Result<UserSessionGQL> {
         let loader = ctx.data_unchecked::<DataLoader<UserDataLoader>>();
-        let session = ctx.data_unchecked::<SharedSessionManager>();
-        let config = ctx.data_unchecked::<Arc<showtimes_shared::config::Config>>();
-        let jwt = ctx.data_unchecked::<showtimes_session::SharedSigner>();
         let user = loader.load_one(*id).await?.ok_or_else(|| {
             GQLError::new("User not found", GQLErrorCode::UserNotFound)
                 .extend(|e| e.set("id", id.to_string()))
         })?;
 
-        // Create actual session
-        let (claims, _) =
-            showtimes_session::create_session(user.id, config.jwt.get_expiration() as i64, jwt)?;
-
-        // We don't create refresh token session for this custom orchestration.
-        let mut sess_mutex = session.lock().await;
-        sess_mutex
-            .set_session(claims.get_token(), claims.get_claims())
-            .await
-            .extend_error(GQLErrorCode::SessionCreateError, |f_ctx| {
-                f_ctx.set("id", id.to_string());
-            })?;
-        drop(sess_mutex);
-
-        Ok(UserSessionGQL::new(&user, claims.get_token()))
+        // Whoever orchestrates this asks for a new one instead of refreshing it
+        users::start_session(ctx, &user, false).await
     }
 
     /// Create or update a server premium status.
@@ -645,7 +441,9 @@ impl MutationRoot {
         id: showtimes_gql_common::UlidGQL,
         #[graphql(desc = "The end date of the premium status")] ends_at: DateTimeGQL,
     ) -> async_graphql::Result<ServerPremiumGQL> {
-        servers::mutate_servers_premium_create(ctx, id, ends_at).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        servers::mutate_servers_premium_create(ctx, user, id, ends_at).await
     }
 
     /// Delete a server premium status.
@@ -656,8 +454,7 @@ impl MutationRoot {
     async fn delete_server_premium(
         &self,
         ctx: &Context<'_>,
-        #[graphql(desc = "The server ID to delete premium status for")]
-        id: showtimes_gql_common::UlidGQL,
+        #[graphql(desc = "The premium ID to delete")] id: showtimes_gql_common::UlidGQL,
     ) -> async_graphql::Result<OkResponse> {
         servers::mutate_servers_premium_delete(ctx, id).await
     }
@@ -676,6 +473,8 @@ impl MutationRoot {
         #[graphql(desc = "The RSS feed ID to preview")] id: showtimes_gql_common::UlidGQL,
         #[graphql(desc = "The input to preview")] input: rss::RSSFeedDisplayPreviewInputGQL,
     ) -> async_graphql::Result<Option<RSSFeedRenderedGQL>> {
-        rss::mutate_rss_feed_preview(ctx, id, input).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        rss::mutate_rss_feed_preview(ctx, user, id, input).await
     }
 }

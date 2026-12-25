@@ -56,6 +56,23 @@ where
     }
 }
 
+/// The trait to turn a database error into something safe to show.
+///
+/// The details only go to the log, since they can contain names and values from the database.
+pub trait DbErrorExt<T> {
+    /// Use this error code, and hide what went wrong
+    fn db_error(self, code: GQLErrorCode) -> async_graphql::Result<T>;
+}
+
+impl<T> DbErrorExt<T> for showtimes_db::sqlx::Result<T> {
+    fn db_error(self, code: GQLErrorCode) -> async_graphql::Result<T> {
+        self.map_err(|err| {
+            tracing::error!("Database error ({}): {err}", code.to_name());
+            GQLError::new("The database could not complete this request", code).build()
+        })
+    }
+}
+
 /// A collection of errors code that can be used in the GraphQL schema
 #[derive(Debug, Clone, Copy, showtimes_derive::EnumName)]
 #[enum_name(rename_all = "snake_case")]
@@ -158,16 +175,10 @@ pub enum GQLErrorCode {
     UserInvalidSignature = 1007,
     /// Failed to create user
     UserCreateError = 1010,
-    /// Failed to create user in search database
-    UserCreateSearchError = 1011,
     /// Failed to update user
     UserUpdateError = 1012,
-    /// Failed to update user in search database
-    UserUpdateSearchError = 1013,
     /// Failed to delete user
     UserDeleteError = 1014,
-    /// Failed to delete user in search database
-    UserDeleteSearchError = 1015,
     /// Failed to create event and store it to database
     UserEventCreateError = 1016,
 
@@ -180,16 +191,10 @@ pub enum GQLErrorCode {
     ServerAlreadyExists = 2002,
     /// Failed to create server
     ServerCreateError = 2010,
-    /// Failed to create server in search database
-    ServerCreateSearchError = 2011,
     /// Failed to update server
     ServerUpdateError = 2012,
-    /// Failed to update server in search database
-    ServerUpdateSearchError = 2013,
     /// Failed to delete server
     ServerDeleteError = 2014,
-    /// Failed to delete server in search database
-    ServerDeleteSearchError = 2015,
     /// Server fetch disabled
     ServerFetchDisabled = 2020,
 
@@ -225,16 +230,10 @@ pub enum GQLErrorCode {
     ProjectEmptyEpisodes = 3006,
     /// Failed to create project
     ProjectCreateError = 3010,
-    /// Failed to create project in search database
-    ProjectCreateSearchError = 3011,
     /// Failed to update project
     ProjectUpdateError = 3012,
-    /// Failed to update project in search database
-    ProjectUpdateSearchError = 3013,
     /// Failed to delete project
     ProjectDeleteError = 3014,
-    /// Failed to delete project in search database
-    ProjectDeleteSearchError = 3015,
     /// Project fetch disabled
     ProjectFetchDisabled = 3020,
     /// Project init failed
@@ -249,16 +248,10 @@ pub enum GQLErrorCode {
     ServerSyncAlreadyExists = 4002,
     /// Failed to create server collab
     ServerSyncCreateError = 4010,
-    /// Failed to create server collab in search database
-    ServerSyncCreateSearchError = 4011,
     /// Failed to update server collab
     ServerSyncUpdateError = 4012,
-    /// Failed to update server collab in search database
-    ServerSyncUpdateSearchError = 4013,
     /// Failed to delete server collab
     ServerSyncDeleteError = 4014,
-    /// Failed to delete server collab in search database
-    ServerSyncDeleteSearchError = 4015,
 
     // --> Server collab ivite related
     /// Failed when requesting server collab invite
@@ -269,16 +262,10 @@ pub enum GQLErrorCode {
     ServerInviteAlreadyExists = 5002,
     /// Failed to update create collab invite
     ServerInviteCreateError = 5010,
-    /// Failed to update create collab invite in search database
-    ServerInviteCreateSearchError = 5011,
     /// Failed to update server collab invite
     ServerInviteUpdateError = 5012,
-    /// Failed to update server collab invite in search database
-    ServerInviteUpdateSearchError = 5013,
     /// Failed to delete server collab invite
     ServerInviteDeleteError = 5014,
-    /// Failed to delete server collab invite in search database
-    ServerInviteDeleteSearchError = 5015,
 
     // -> Metadata related
     /// Generic metadata error
@@ -319,20 +306,14 @@ pub enum GQLErrorCode {
     RSSFeedNotFound = 7001,
     /// RSS feed already exists
     RSSFeedAlreadyExists = 7002,
-    /// Failed when requesting RSS latest entries from ClickHouse
+    /// Failed when requesting RSS latest entries
     RSSFeedLatestRequestFails = 7003,
     /// Failed to create RSS feed
     RSSFeedCreateError = 7010,
-    /// Failed to create RSS feed in search database
-    RSSFeedCreateSearchError = 7011,
     /// Failed to update RSS feed
     RSSFeedUpdateError = 7012,
-    /// Failed to update RSS feed in search database
-    RSSFeedUpdateSearchError = 7013,
     /// Failed to delete RSS feed
     RSSFeedDeleteError = 7014,
-    /// Failed to delete RSS feed in search database
-    RSSFeedDeleteSearchError = 7015,
     /// Failed to render RSS feed message
     RSSFeedRenderError = 7020,
     /// Failed to fetch RSS feed
@@ -352,78 +333,8 @@ impl GQLErrorCode {
     }
 }
 
-/// Where an error has occured, mostly used in data loader
-#[derive(Debug, Clone, Copy, showtimes_derive::EnumName)]
-#[enum_name(rename_all = "snake_case")]
-pub enum GQLDataLoaderWhere {
-    /// User loader (ULID ID)
-    UserLoaderId,
-    /// User loader (Discord ID)
-    UserLoaderDiscordId,
-    /// User loader (API key)
-    UserLoaderAPIKey,
-    /// User loader db collection
-    UserLoaderCollect,
-    /// User loader paginated queries
-    UserLoaderPaginated,
-    /// User loader paginated count queries
-    UserLoaderPaginatedCount,
-    /// Server loader (ULID ID)
-    ServerLoaderId,
-    /// Server loader (Owner ID)
-    ServerLoaderOwnerId,
-    /// Server loader (ULID ID or Owner ID)
-    ServerLoaderIdOrOwnerId,
-    /// Server loader db collection
-    ServerLoaderCollect,
-    /// Server loader paginated queries
-    ServerLoaderPaginated,
-    /// Server loader paginated count queries
-    ServerLoaderPaginatedCount,
-    /// Project loader (ULID ID)
-    ProjectLoaderId,
-    /// Project loader (Owner ID)
-    ProjectLoaderOwnerId,
-    /// Project loader (ULID ID or Owner ID)
-    ProjectLoaderCollect,
-    /// Project loader paginated queries
-    ProjectLoaderPaginated,
-    /// Server loader paginated count queries
-    ProjectLoaderPaginatedCount,
-    /// Server collab loader (ULID ID)
-    ServerSyncLoaderId,
-    /// Server collab loader (Server ID)
-    ServerSyncLoaderServerId,
-    /// Server collab loader (Server ID and Project ID)
-    ServerSyncLoaderServerAndProjectId,
-    /// Server collab loader db collection
-    ServerSyncLoaderCollect,
-    /// Server collab invite loader (ULID ID)
-    ServerSyncInviteLoaderId,
-    /// Server collab invite loader db collection
-    ServerSyncInviteLoaderCollect,
-    /// RSS feed loader (ULID ID)
-    RSSFeedLoaderId,
-    /// RSS feed loader (Server ID)
-    RSSFeedLoaderServerId,
-    /// RSS feed loader db collection
-    RSSFeedLoaderCollect,
-    /// Server premium loader (ULID ID)
-    ServerPremiumLoaderId,
-    /// Server premium loader (Server ID)
-    ServerPremiumLoaderServerId,
-    /// Server premium loader db collection
-    ServerPremiumLoaderCollect,
-}
-
 impl From<GQLErrorCode> for async_graphql::Value {
     fn from(value: GQLErrorCode) -> Self {
-        async_graphql::Value::String(value.to_name().to_string())
-    }
-}
-
-impl From<GQLDataLoaderWhere> for async_graphql::Value {
-    fn from(value: GQLDataLoaderWhere) -> Self {
         async_graphql::Value::String(value.to_name().to_string())
     }
 }
@@ -435,9 +346,7 @@ impl From<GQLDataLoaderWhere> for async_graphql::Value {
 pub struct GQLError {
     message: String,
     code: GQLErrorCode,
-    loader: Option<GQLDataLoaderWhere>,
     extensions: async_graphql::ErrorExtensionValues,
-    loader_inner: Option<GQLDataLoaderWhere>,
 }
 
 impl GQLError {
@@ -446,9 +355,7 @@ impl GQLError {
         Self {
             message: message.into(),
             code,
-            loader: None,
             extensions: async_graphql::ErrorExtensionValues::default(),
-            loader_inner: None,
         }
     }
 
@@ -463,24 +370,9 @@ impl GQLError {
     /// You can set anything you want in the [`async_graphql::ErrorExtensionValues`].
     ///
     /// # Note
-    /// * You will be unable to replace `code`, `reason`, `where` and `where_req` fields.
+    /// * You will be unable to replace `code` and `reason` fields.
     pub fn extend(mut self, f: impl FnOnce(&mut async_graphql::ErrorExtensionValues)) -> Self {
         f(&mut self.extensions);
-        self
-    }
-
-    /// Set the [`GQLDataLoaderWhere`] that caused the error
-    pub fn loader(mut self, loader: GQLDataLoaderWhere) -> Self {
-        self.loader = Some(loader);
-        self
-    }
-
-    /// Set the [`GQLDataLoaderWhere`] that caused the error.
-    ///
-    /// Usually used as an extension of [`GQLError::loader`].
-    /// This will be ignored if [`GQLError::loader`] not set.
-    pub fn inner_loader(mut self, loader_inner: GQLDataLoaderWhere) -> Self {
-        self.loader_inner = Some(loader_inner);
         self
     }
 
@@ -489,16 +381,6 @@ impl GQLError {
         let mut errors = Error::new(self.message);
         self.extensions.set("code", self.code.code());
         self.extensions.set("reason", self.code);
-        match (self.loader, self.loader_inner) {
-            (Some(loader), Some(loader_inner)) => {
-                self.extensions.set("where", loader);
-                self.extensions.set("where_req", loader_inner);
-            }
-            (Some(loader), None) => {
-                self.extensions.set("where", loader);
-            }
-            _ => {}
-        }
         errors.extensions = Some(self.extensions);
         errors
     }

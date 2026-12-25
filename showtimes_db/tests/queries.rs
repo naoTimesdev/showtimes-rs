@@ -1,0 +1,555 @@
+//! Tests for the query modules, each one gets its own empty database
+
+use jiff::ToSpan;
+use showtimes_db::{
+    DatabaseShared, MIGRATOR, collabs,
+    m::*,
+    page::{Page, SortBy},
+    premiums, projects, rss, servers, users,
+};
+use showtimes_shared::ulid::Ulid;
+
+async fn user(db: &DatabaseShared, name: &str) -> User {
+    let discord = DiscordUser::new(format!("discord-{name}"), name);
+    let mut user = User::new(name.to_string(), Some(discord));
+    let mut conn = db.acquire().await.unwrap();
+    users::save(&mut conn, &mut user).await.unwrap();
+    user
+}
+
+async fn server(db: &DatabaseShared, name: &str, members: Vec<ServerUser>) -> Server {
+    let mut server = Server::new(name, members);
+    let mut conn = db.acquire().await.unwrap();
+    servers::save(&mut conn, &mut server).await.unwrap();
+    server
+}
+
+async fn project(db: &DatabaseShared, server: &Server, title: &str, episodes: u64) -> Project {
+    let kind = ProjectType::Series;
+    let roles = kind.kind().default_roles();
+    let mut project =
+        Project::new_with_poster_roles(title, kind, server.id, Poster::default(), roles).unwrap();
+    for number in 1..=episodes {
+        project.add_episode_with_number(number);
+    }
+    save(db, &mut project).await;
+    project
+}
+
+async fn save(db: &DatabaseShared, project: &mut Project) {
+    let mut conn = db.acquire().await.unwrap();
+    projects::save(&mut conn, project).await.unwrap();
+}
+
+async fn reload(db: &DatabaseShared, id: Ulid) -> Project {
+    projects::find_by_ids(db, &[id])
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+}
+
+#[test]
+fn every_enum_value_survives_storage() {
+    macro_rules! check {
+        ($($value:expr),+ $(,)?) => {$(
+            let stored = serde_json::to_value(&$value).unwrap();
+            let read = serde_json::from_value(stored).unwrap();
+            // Pins the type of `read`
+            let read = std::iter::once($value).chain([read]).last().unwrap();
+            assert_eq!(format!("{:?}", $value), format!("{read:?}"));
+        )+};
+    }
+    use IntegrationType as I;
+    use ProjectType as T;
+    check!(
+        T::Movies,
+        T::Series,
+        T::OVAs,
+        T::Books,
+        T::Manga,
+        T::LightNovel,
+        T::Games,
+        T::VisualNovel,
+        T::Unknown,
+        I::DiscordRole,
+        I::DiscordUser,
+        I::DiscordChannel,
+        I::DiscordGuild,
+        I::FansubDB,
+        I::FansubDBProject,
+        I::FansubDBShows,
+        I::ProviderAnilist,
+        I::ProviderAnilistMal,
+        I::ProviderVndb,
+        I::ProviderTmdb,
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn users_round_trip_and_api_keys(db: DatabaseShared) {
+    let mut alice = user(&db, "alice").await;
+    let bob = user(&db, "bob").await;
+    let key = showtimes_shared::APIKey::new();
+    alice.api_key = vec![APIKey::new(key, vec![APIKeyCapability::ManageRSS])];
+    alice.discord_meta.as_mut().unwrap().access_token = Some("token".to_string());
+    let mut conn = db.acquire().await.unwrap();
+    users::save(&mut conn, &mut alice).await.unwrap();
+
+    let found = users::find_by_api_keys(&db, &[key]).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, alice.id);
+    assert!(found[0].api_key[0].key == key);
+    assert_eq!(
+        found[0].api_key[0].capabilities,
+        [APIKeyCapability::ManageRSS]
+    );
+    let discord = found[0].discord_meta.as_ref().unwrap();
+    assert_eq!(discord.access_token.as_deref(), Some("token"));
+
+    let stored: String = sqlx::query_scalar("SELECT key_hash FROM user_api_keys")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!stored.contains(&key.to_string()));
+
+    let other = showtimes_shared::APIKey::new();
+    assert!(
+        users::find_by_api_keys(&db, &[other])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let found = users::find_by_discord_ids(&db, &["discord-bob".to_string()]).await;
+    assert_eq!(found.unwrap()[0].id, bob.id);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn one_discord_account_cannot_belong_to_two_users(db: DatabaseShared) {
+    user(&db, "alice").await;
+    let mut copy = User::new("copy".into(), Some(DiscordUser::new("discord-alice", "a")));
+    let mut conn = db.acquire().await.unwrap();
+    assert!(users::save(&mut conn, &mut copy).await.is_err());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn servers_round_trip_with_every_member(db: DatabaseShared) {
+    let (alice, bob) = (user(&db, "alice").await, user(&db, "bob").await);
+    let managed = Ulid::new();
+    let mut manager = ServerUser::new(bob.id, UserPrivilege::ProjectManager);
+    manager.extras.push(managed);
+    let members = vec![ServerUser::new(alice.id, UserPrivilege::Owner), manager];
+    let first = server(&db, "first", members.clone()).await;
+    let second = server(&db, "second", members).await;
+
+    // Used to return a single server for users that have several
+    let found = servers::find_by_members(&db, &[alice.id]).await.unwrap();
+    let ids: Vec<Ulid> = found.iter().map(|s| s.id).collect();
+    assert_eq!(ids, [first.id, second.id]);
+    assert_eq!(found[0].owners[0].privilege, UserPrivilege::Owner);
+    assert_eq!(found[0].owners[1].id, bob.id);
+    assert!(found[0].owners[1].has_id(managed));
+
+    // Used to remove the owner together with anyone else
+    let mut first = found.into_iter().next().unwrap();
+    first.remove_owner(&bob.id);
+    first.remove_owner(&alice.id);
+    assert_eq!(first.owners.len(), 1);
+    assert_eq!(first.owners[0].id, alice.id);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn servers_are_found_by_integration(db: DatabaseShared) {
+    let mut wanted = server(&db, "wanted", vec![]).await;
+    let guild = IntegrationId::new("123", IntegrationType::DiscordGuild);
+    wanted.add_integration(guild.clone());
+    wanted.add_integration(IntegrationId::new("9", IntegrationType::FansubDB));
+    let mut other = server(&db, "other", vec![]).await;
+    other.add_integration(IntegrationId::new("123", IntegrationType::DiscordChannel));
+    let mut conn = db.acquire().await.unwrap();
+    servers::save(&mut conn, &mut wanted).await.unwrap();
+    servers::save(&mut conn, &mut other).await.unwrap();
+
+    let filter = servers::ServerFilter {
+        integration: Some(guild),
+        ..Default::default()
+    };
+    let found = servers::list(&db, &filter, &Page::default()).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, wanted.id);
+    assert_eq!(servers::count(&db, &filter).await.unwrap(), 1);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn projects_round_trip(db: DatabaseShared) {
+    let alice = user(&db, "alice").await;
+    let srv = server(&db, "server", vec![]).await;
+    let mut original = project(&db, &srv, "Show", 3).await;
+    original.assignees[1].set_actor(Some(alice.id));
+    original.aliases.push("Alias".to_string());
+    original.status = ProjectStatus::Paused;
+    let episode = original.find_episode_mut(2).unwrap();
+    episode.set_aired_from_unix(1_700_000_000).unwrap();
+    episode.set_delay_reason("sick");
+    episode.statuses[0].set_finished(true);
+    save(&db, &mut original).await;
+
+    let read = reload(&db, original.id).await;
+    assert_eq!(read.title, "Show");
+    assert_eq!(read.status, ProjectStatus::Paused);
+    assert_eq!(read.aliases, ["Alias"]);
+    assert_eq!(read.roles, original.roles);
+    assert_eq!(read.assignees, original.assignees);
+    assert_eq!(read.progress, original.progress);
+
+    // Removed roles and episodes are gone, the rest stays
+    let mut read = read;
+    let removed = read.roles.remove(0);
+    read.propagate_roles();
+    read.remove_episode(1);
+    save(&db, &mut read).await;
+    let read = reload(&db, original.id).await;
+    assert!(read.roles.iter().all(|role| role.key() != removed.key()));
+    assert_eq!(read.assignees[0].actor(), Some(alice.id));
+    let numbers: Vec<u64> = read.progress.iter().map(|e| e.number).collect();
+    assert_eq!(numbers, [2, 3]);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn saving_a_project_only_writes_changed_episodes(db: DatabaseShared) {
+    async fn versions(db: &DatabaseShared) -> Vec<String> {
+        sqlx::query_scalar("SELECT xmin::text FROM project_episodes ORDER BY number")
+            .fetch_all(db)
+            .await
+            .unwrap()
+    }
+    let srv = server(&db, "server", vec![]).await;
+    let mut show = project(&db, &srv, "Show", 3).await;
+    let before = versions(&db).await;
+    show.find_episode_mut(2).unwrap().set_finished(true);
+    save(&db, &mut show).await;
+    let after = versions(&db).await;
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+    assert_eq!(before[2], after[2]);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn concurrent_updates_do_not_overwrite_each_other(db: DatabaseShared) {
+    let srv = server(&db, "server", vec![]).await;
+    let show = project(&db, &srv, "Show", 8).await;
+
+    let tasks: Vec<_> = (1..=8)
+        .map(|number| {
+            let (db, id) = (db.clone(), show.id);
+            tokio::spawn(async move {
+                let mut tx = db.begin().await.unwrap();
+                let mut show = projects::find_for_update(&mut tx, &[id])
+                    .await
+                    .unwrap()
+                    .remove(0);
+                show.find_episode_mut(number).unwrap().set_finished(true);
+                projects::save(&mut tx, &mut show).await.unwrap();
+                tx.commit().await.unwrap();
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap();
+    }
+
+    let show = reload(&db, show.id).await;
+    assert!(show.progress.iter().all(|episode| episode.finished));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn pages_cover_everything_once(db: DatabaseShared) {
+    let srv = server(&db, "server", vec![]).await;
+    // Equal titles, so the ID has to break the tie
+    for title in ["b", "a", "b", "b", "c", "a", "b"] {
+        project(&db, &srv, title, 0).await;
+    }
+    let filter = projects::ProjectFilter::default();
+
+    for sort in [SortBy::Id, SortBy::Name, SortBy::Created, SortBy::Updated] {
+        for descending in [false, true] {
+            let all = Page {
+                sort,
+                descending,
+                ..Default::default()
+            };
+            let expected: Vec<Ulid> = projects::list(&db, &filter, &all)
+                .await
+                .unwrap()
+                .iter()
+                .map(|p| p.id)
+                .collect();
+            assert_eq!(expected.len(), 7);
+
+            let mut seen = Vec::new();
+            let mut cursor = None;
+            loop {
+                let page = Page {
+                    cursor,
+                    limit: Some(3),
+                    ..all
+                };
+                let mut rows = projects::list(&db, &filter, &page).await.unwrap();
+                let next = (rows.len() == 3).then(|| rows.pop().unwrap().id);
+                seen.extend(rows.iter().map(|p| p.id));
+                cursor = next;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(seen, expected, "{sort:?} descending: {descending}");
+        }
+    }
+
+    let gone = Page {
+        cursor: Some(Ulid::new()),
+        ..Default::default()
+    };
+    assert!(projects::list(&db, &filter, &gone).await.is_err());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn project_filters_combine(db: DatabaseShared) {
+    let (alice, bob) = (user(&db, "alice").await, user(&db, "bob").await);
+    let first = server(
+        &db,
+        "first",
+        vec![ServerUser::new(alice.id, UserPrivilege::Owner)],
+    )
+    .await;
+    let one = project(&db, &first, "One 100%", 0).await;
+    let two = project(&db, &first, "Two", 0).await;
+    let mut manager = ServerUser::new(bob.id, UserPrivilege::ProjectManager);
+    manager.extras.push(two.id);
+    let mut first = first;
+    first.add_owner(manager);
+    let mut conn = db.acquire().await.unwrap();
+    servers::save(&mut conn, &mut first).await.unwrap();
+    let second = server(&db, "second", vec![]).await;
+    let mut three = project(&db, &second, "Three", 0).await;
+    three.aliases.push("Tiga One".to_string());
+    save(&db, &mut three).await;
+
+    let find = async |filter: projects::ProjectFilter| {
+        let rows = projects::list(&db, &filter, &Page::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            projects::count(&db, &filter).await.unwrap(),
+            rows.len() as u64
+        );
+        rows.iter().map(|p| p.id).collect::<Vec<_>>()
+    };
+    let none = projects::ProjectFilter::default;
+
+    let filter = projects::ProjectFilter {
+        member: Some(alice.id),
+        ..none()
+    };
+    assert_eq!(find(filter).await, [one.id, two.id]);
+    let filter = projects::ProjectFilter {
+        member: Some(bob.id),
+        ..none()
+    };
+    assert_eq!(find(filter).await, [two.id]);
+    let filter = projects::ProjectFilter {
+        ids: Some(vec![one.id, three.id]),
+        servers: Some(vec![second.id]),
+        ..none()
+    };
+    assert_eq!(find(filter).await, [three.id]);
+    let filter = projects::ProjectFilter {
+        search: Some("one".into()),
+        ..none()
+    };
+    assert_eq!(find(filter).await, [one.id, three.id]);
+    // Wildcards from the user are plain text
+    let filter = projects::ProjectFilter {
+        search: Some("0%".into()),
+        ..none()
+    };
+    assert_eq!(find(filter).await, [one.id]);
+    let filter = projects::ProjectFilter {
+        search: Some("_".into()),
+        ..none()
+    };
+    assert!(find(filter).await.is_empty());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn deleting_a_project_cleans_up(db: DatabaseShared) {
+    let bob = user(&db, "bob").await;
+    let mut first = server(&db, "first", vec![]).await;
+    let second = server(&db, "second", vec![]).await;
+    let gone = project(&db, &first, "Gone", 2).await;
+    let kept = project(&db, &first, "Kept", 2).await;
+    let partner = project(&db, &second, "Partner", 2).await;
+    let mut manager = ServerUser::new(bob.id, UserPrivilege::ProjectManager);
+    manager.extras = vec![gone.id, kept.id];
+    first.add_owner(manager);
+    let mut conn = db.acquire().await.unwrap();
+    servers::save(&mut conn, &mut first).await.unwrap();
+    let mut sync = ServerCollaborationSync::new(vec![(&gone).into(), (&partner).into()]);
+    collabs::save_sync(&mut conn, &mut sync).await.unwrap();
+    let invite = ServerCollaborationInvite::new(
+        ServerCollaborationInviteSource::new(first.id, gone.id),
+        ServerCollaborationInviteTarget::new(second.id),
+    );
+    collabs::insert_invite(&db, &invite).await.unwrap();
+
+    assert_eq!(projects::delete(&mut conn, &[gone.id]).await.unwrap(), 1);
+
+    let episodes: i64 = sqlx::query_scalar("SELECT count(*) FROM project_episodes")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(episodes, 4);
+    let first = servers::find_by_ids(&db, &[first.id]).await.unwrap();
+    assert_eq!(first[0].owners[0].extras, [kept.id]);
+    // Nothing left to sync with
+    assert!(
+        collabs::find_syncs_by_ids(&db, &[sync.id])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        collabs::find_invites_by_ids(&db, &[invite.id])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn deleting_a_server_deletes_every_project(db: DatabaseShared) {
+    let srv = server(&db, "server", vec![]).await;
+    for title in ["a", "b", "c"] {
+        project(&db, &srv, title, 1).await;
+    }
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(servers::delete(&mut conn, &[srv.id]).await.unwrap(), 1);
+    let left = projects::count(&db, &Default::default()).await.unwrap();
+    assert_eq!(left, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_project_is_in_one_collaboration_only(db: DatabaseShared) {
+    let (first, second) = (
+        server(&db, "first", vec![]).await,
+        server(&db, "second", vec![]).await,
+    );
+    let one = project(&db, &first, "One", 0).await;
+    let two = project(&db, &second, "Two", 0).await;
+    let three = project(&db, &second, "Three", 0).await;
+    let mut conn = db.acquire().await.unwrap();
+    let mut sync = ServerCollaborationSync::new(vec![(&one).into(), (&two).into()]);
+    collabs::save_sync(&mut conn, &mut sync).await.unwrap();
+
+    let found = collabs::find_syncs_by_projects(&db, &[two.id])
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].projects[0].server, first.id);
+    assert_eq!(found[0].projects[1].project, two.id);
+    let found = collabs::find_syncs_by_servers(&db, &[second.id])
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(
+        collabs::find_syncs_by_projects(&db, &[three.id])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut again = ServerCollaborationSync::new(vec![(&one).into(), (&three).into()]);
+    assert!(collabs::save_sync(&mut conn, &mut again).await.is_err());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn stats_count_finished_projects(db: DatabaseShared) {
+    let srv = server(&db, "server", vec![]).await;
+    project(&db, &srv, "Ongoing", 2).await;
+    let mut done = project(&db, &srv, "Done", 2).await;
+    done.progress.iter_mut().for_each(|e| e.set_finished(true));
+    save(&db, &mut done).await;
+
+    let stats = projects::stats(&db, srv.id).await.unwrap();
+    assert_eq!((stats.total, stats.finished), (2, 1));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn active_feeds_depend_on_premium(db: DatabaseShared) {
+    let (free, paid) = (
+        server(&db, "free", vec![]).await,
+        server(&db, "paid", vec![]).await,
+    );
+    let mut feeds = Vec::new();
+    for owner in [&free, &paid] {
+        for number in 0..3 {
+            let url = format!("https://example.com/{number}").parse().unwrap();
+            let mut feed = RSSFeed::new(url, owner.id);
+            // The first one is disabled, so it must not use up the limit
+            feed.set_enabled(number > 0);
+            rss::save(&db, &mut feed).await.unwrap();
+            feeds.push(feed);
+        }
+    }
+    let now = jiff::Timestamp::now();
+    let mut expired = ServerPremium::new(free.id, now - 1.hour());
+    let mut active = ServerPremium::new(paid.id, now + 1.hour());
+    premiums::save(&db, &mut expired).await.unwrap();
+    premiums::save(&db, &mut active).await.unwrap();
+
+    let ids = async |premium, limit| {
+        let rows = rss::find_active(&db, premium, limit).await.unwrap();
+        rows.iter().map(|feed| feed.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(false, 1).await, [feeds[1].id]);
+    assert_eq!(ids(false, 5).await, [feeds[1].id, feeds[2].id]);
+    assert_eq!(ids(true, 1).await, [feeds[4].id]);
+
+    rss::set_fetched(&db, feeds[1].id, None, Some("tag"))
+        .await
+        .unwrap();
+    let feed = rss::find_by_ids(&db, &[feeds[1].id])
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(feed.etag.as_deref(), Some("tag"));
+    assert_eq!(feed.url, feeds[1].url);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn invites_are_found_from_both_sides(db: DatabaseShared) {
+    let first = server(&db, "first", vec![]).await;
+    let second = server(&db, "second", vec![]).await;
+    let source = project(&db, &first, "Source", 1).await;
+    let target = project(&db, &second, "Target", 1).await;
+    let unrelated = project(&db, &second, "Unrelated", 1).await;
+
+    let invite = ServerCollaborationInvite::new(
+        ServerCollaborationInviteSource::new(first.id, source.id),
+        ServerCollaborationInviteTarget::new_with_project(second.id, target.id),
+    );
+    collabs::insert_invite(&db, &invite).await.unwrap();
+
+    for (project, found) in [(&source, 1), (&target, 1), (&unrelated, 0)] {
+        let invites = collabs::find_invites_by_projects(&db, &[project.id])
+            .await
+            .unwrap();
+        assert_eq!(invites.len(), found, "{}", project.title);
+    }
+    for server in [&first, &second] {
+        let invites = collabs::find_invites_by_servers(&db, &[server.id])
+            .await
+            .unwrap();
+        assert_eq!(invites.len(), 1, "{}", server.name);
+    }
+}

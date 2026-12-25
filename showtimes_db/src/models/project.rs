@@ -3,12 +3,9 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 use showtimes_shared::{ulid_opt_serializer, ulid_serializer};
 
-use crate::{
-    errors::{SHDbResult, StringValidationError, StringValidationErrorKind},
-    impl_trait_model,
-};
+use crate::errors::{SHDbResult, StringValidationError, StringValidationErrorKind};
 
-use super::{ImageMetadata, IntegrationId, ShowModelHandler};
+use super::{ImageMetadata, IntegrationId};
 
 static DEFAULT_ROLES_SHOWS: LazyLock<Vec<Role>> = LazyLock::new(|| {
     vec![
@@ -155,7 +152,7 @@ pub enum ProjectType {
     )]
     VisualNovel,
     /// The project is an unknown type.
-    #[serde_automata(skip)]
+    #[serde_automata(deser_rename = "unknown")]
     Unknown,
 }
 
@@ -476,7 +473,6 @@ pub struct EpisodeProgress {
     /// Is the episode/chapter finished/released.
     pub finished: bool,
     /// The airing/release date of the episode/chapter.
-    #[serde(with = "showtimes_shared::bson_datetime_jiff_timestamp::optional")]
     pub aired: Option<jiff::Timestamp>,
     /// The list of roles in the episode/chapter.
     pub statuses: Vec<RoleStatus>,
@@ -627,10 +623,9 @@ pub enum ProjectStatus {
 }
 
 /// The model holding project information.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Project {
     /// The ID of the project.
-    #[serde(with = "ulid_serializer", default = "ulid_serializer::default")]
     pub id: showtimes_shared::ulid::Ulid,
     /// The title of the project.
     pub title: String,
@@ -649,27 +644,14 @@ pub struct Project {
     /// Can be used to link to other services like Discord or FansubDB.
     pub integrations: Vec<IntegrationId>,
     /// The server ID creator of the project.
-    #[serde(with = "ulid_serializer", default = "ulid_serializer::default")]
     pub creator: showtimes_shared::ulid::Ulid,
     /// The status of the project.
     pub status: ProjectStatus,
     /// The type of the project.
     pub kind: ProjectType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    _id: Option<mongodb::bson::oid::ObjectId>,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub created: jiff::Timestamp,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub updated: jiff::Timestamp,
 }
-
-impl_trait_model!(Project, "ShowtimesProjects", _id, updated);
 
 impl Project {
     /// Create a new project.
@@ -879,7 +861,6 @@ impl Project {
         new_project.creator = creator;
         new_project.created = cur_time;
         new_project.updated = cur_time;
-        new_project.unset_id();
         new_project
     }
 

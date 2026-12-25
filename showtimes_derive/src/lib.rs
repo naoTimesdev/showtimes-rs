@@ -5,30 +5,6 @@ use proc_macro::TokenStream;
 
 mod enums;
 mod events;
-mod search;
-
-/// Derive the `SearchModel` trait for a struct
-///
-/// # Examples
-/// ```ignore
-/// # use showtimes_derive::SearchModel;
-/// #[derive(SearchModel)]
-/// #[search(name = "Project", filterable = ["id"], searchable = ["name"], sortable = ["created"])]
-/// pub struct Project {
-///    #[primary_key]
-///    id: String,
-///    name: String,
-///    created: i64,
-/// }
-/// ```
-#[proc_macro_derive(SearchModel, attributes(search, primary_key))]
-pub fn derive_search_model(input: TokenStream) -> TokenStream {
-    // Parse the input tokens into a syntax tree
-    let input = syn::parse_macro_input!(input as syn::DeriveInput);
-
-    // Generate the implementation of the trait
-    search::expand_searchmodel(&input)
-}
 
 /// Derive the `EventModel` trait for a struct
 ///

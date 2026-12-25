@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use jiff::ToSpan;
 use redis::AsyncCommands;
 use redis::RedisResult;
 use redis::cmd;
@@ -15,7 +14,7 @@ use super::{
 /// The shared [`SessionManager`] instance for the showtimes service.
 ///
 /// Can be used between threads safely.
-pub type SharedSessionManager = std::sync::Arc<tokio::sync::Mutex<SessionManager>>;
+pub type SharedSessionManager = Arc<SessionManager>;
 const SESSION_MANAGER: &str = "showtimes:session";
 const SESSION_REFRESH_MANAGER: &str = "showtimes:session:refresh";
 
@@ -110,13 +109,17 @@ impl SessionManager {
     }
 
     /// Delete a session from the session manager.
-    pub async fn remove_session(&mut self, token: impl Into<String>) -> RedisResult<()> {
-        self.connection.hdel(SESSION_MANAGER, token.into()).await
+    pub async fn remove_session(&self, token: impl Into<String>) -> RedisResult<()> {
+        self.connection
+            .clone()
+            .hdel(SESSION_MANAGER, token.into())
+            .await
     }
 
     /// Delete a refresh session from the session manager.
-    pub async fn remove_refresh_session(&mut self, token: impl Into<String>) -> RedisResult<()> {
+    pub async fn remove_refresh_session(&self, token: impl Into<String>) -> RedisResult<()> {
         self.connection
+            .clone()
             .hdel(SESSION_REFRESH_MANAGER, token.into())
             .await
     }
@@ -125,7 +128,7 @@ impl SessionManager {
     ///
     /// Then, verify the session.
     pub async fn get_session(
-        &mut self,
+        &self,
         token: impl Into<String>,
         kind: SessionKind,
     ) -> Result<ShowtimesUserSession, SessionError> {
@@ -141,6 +144,7 @@ impl SessionManager {
                 // We use hashmaps to store the session data
                 let session_exp: Option<i64> = self
                     .connection
+                    .clone()
                     .hget(SESSION_MANAGER, &token)
                     .await
                     .map_err(|e| {
@@ -152,11 +156,7 @@ impl SessionManager {
                     None => Err(SessionError::SessionNotFound),
                     Some(session_exp) => {
                         if session_exp != -1 {
-                            let current_time = jiff::Timestamp::now()
-                                .saturating_add(2.minutes())
-                                .expect("This should never fail when using 2 minutes");
-
-                            if session_exp < current_time.as_second() {
+                            if session_exp < jiff::Timestamp::now().as_second() {
                                 // Delete the session
                                 self.remove_session(&token).await.map_err(|e| {
                                     tracing::error!("Failed to remove session: {:?}", e);
@@ -200,7 +200,7 @@ impl SessionManager {
 
     /// Set a session to the session manager.
     pub async fn set_session(
-        &mut self,
+        &self,
         token: impl Into<String>,
         session: &ShowtimesUserClaims,
     ) -> RedisResult<()> {
@@ -208,6 +208,7 @@ impl SessionManager {
         let session_exp = session.exp;
 
         self.connection
+            .clone()
             .hset(SESSION_MANAGER, token, session_exp.to_string())
             .await
     }
@@ -216,13 +217,14 @@ impl SessionManager {
     ///
     /// Returns the refresh token information and the current token saved.
     pub async fn get_refresh_session(
-        &mut self,
+        &self,
         token: impl Into<String>,
     ) -> Result<(ShowtimesRefreshSession, String), SessionError> {
         let token: String = token.into();
 
         let token_session: Option<String> = self
             .connection
+            .clone()
             .hget(SESSION_REFRESH_MANAGER, &token)
             .await
             .map_err(|e| {
@@ -263,7 +265,7 @@ impl SessionManager {
 
     /// Set a refresh session to the session manager.
     pub async fn set_refresh_session(
-        &mut self,
+        &self,
         refresh_token: impl Into<String>,
         session_token: impl Into<String>,
     ) -> RedisResult<()> {
@@ -272,6 +274,7 @@ impl SessionManager {
 
         let token_session: Option<String> = self
             .connection
+            .clone()
             .hget(SESSION_REFRESH_MANAGER, &refresh_token)
             .await?;
 
@@ -281,6 +284,7 @@ impl SessionManager {
         }
 
         self.connection
+            .clone()
             .hset(SESSION_REFRESH_MANAGER, refresh_token, session_token)
             .await
     }

@@ -7,7 +7,7 @@ Guidelines for coding agents (and people) working in this repository.
 `showtimes-rs` is the backend of naoTimes Showtimes: it tracks fansub groups' projects, who is on which role, and the
 progress of each episode. It is a Rust workspace serving a GraphQL API (axum + async-graphql).
 
-It is being moved from MongoDB, ClickHouse and Meilisearch to **PostgreSQL + Valkey**. Read
+It was moved from MongoDB, ClickHouse and Meilisearch to **PostgreSQL + Valkey**. Read
 [docs/00-README.md](docs/00-README.md) first: it says what is done and what is next.
 
 Related repositories, expected next to this one:
@@ -27,14 +27,14 @@ All of them switch over at once, so the GraphQL API may change freely as long as
 | `showtimes` | The server binary: routes, state, scheduled RSS jobs |
 | `showtimes_db` | Models and database access |
 | `showtimes_events` | Event log and the in-process brokers behind subscriptions |
-| `showtimes_gql/*` | GraphQL: `common` (scalars, guards, data loaders), `models`, `paginator`, `queries`, `mutations`, `subscriptions`, `events*` |
+| `showtimes_gql/*` | GraphQL: `common` (scalars, guards, data loaders), `models`, `queries`, `mutations`, `subscriptions`, `events*` |
 | `showtimes_session` | JWT sessions stored in Valkey, Discord OAuth |
 | `showtimes_rss` | Feed parsing, templates, dedupe in Valkey |
 | `showtimes_fs` | Image storage, local or S3 |
 | `showtimes_metadata`, `showtimes_fansubdb` | Clients for Anilist, TMDB, VNDB and FansubDB |
-| `showtimes_migrate` | Command line tool for migrations and imports |
+| `showtimes_migrate` | The old migrations, not built. Will become the importer |
 | `showtimes_shared` | Config, ULID/UUID helpers, API key type |
-| `showtimes_derive`, `showtimes_i18n`, `showtimes_webhooks`, `showtimes_search` | Macros, translations, webhook models, search mirror (being removed) |
+| `showtimes_derive`, `showtimes_i18n`, `showtimes_webhooks` | Macros, translations, webhook models |
 
 ## Commands
 
@@ -42,7 +42,7 @@ All of them switch over at once, so the GraphQL API may change freely as long as
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets
 cargo fmt --all
-cargo test --workspace
+cargo test --workspace          # needs DATABASE_URL, see docs/02-database.md
 cargo run --bin showtimes        # needs config.toml, see config.toml.example
 ```
 

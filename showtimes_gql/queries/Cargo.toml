@@ -20,5 +20,4 @@ showtimes-session = { path = "../../showtimes_session" }
 # GQL related
 showtimes-gql-common = { path = "../common" }
 showtimes-gql-models = { path = "../models" }
-showtimes-gql-paginator = { path = "../paginator" }
 showtimes-gql-events = { path = "../events" }

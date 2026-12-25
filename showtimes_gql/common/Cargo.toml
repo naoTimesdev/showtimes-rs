@@ -14,7 +14,7 @@ jiff.workspace = true
 fastnomicon.workspace = true
 
 tokio.workspace = true
-futures-util.workspace = true
+tracing.workspace = true
 
 async-graphql.workspace = true
 image.workspace = true

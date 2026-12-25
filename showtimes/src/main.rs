@@ -7,11 +7,9 @@ use axum::{Router, response::IntoResponse, routing::get};
 use routes::graphql::{GRAPHQL_ROUTE, GRAPHQL_WS_ROUTE};
 use serde_json::json;
 use showtimes_fs::s3::S3FsCredentials;
+use showtimes_session::oauth2::discord::DiscordClient;
 use showtimes_shared::Config;
-use tasks::{shutdown_all_tasks, tasks_rss_premium, tasks_rss_standard};
-// use tasks::{spawn_with, RSSTasks};
-use tokio::{net::TcpListener, sync::Mutex};
-use tokio_cron_scheduler::{Job, JobScheduler};
+use tokio::{net::TcpListener, sync::Mutex, task::JoinSet};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -65,7 +63,7 @@ async fn entrypoint() -> anyhow::Result<()> {
     let log_file = tracing_appender::rolling::daily(log_dir, "showtimes.log");
     let (non_blocking, _guard) = tracing_appender::non_blocking(log_file);
 
-    let merged_env_trace = "showtimes=debug,showtimes_events=debug,tower_http=debug,axum::rejection=trace,async_graphql::graphql=debug,mongodb::connection=debug";
+    let merged_env_trace = "showtimes=debug,showtimes_events=debug,tower_http=debug,axum::rejection=trace,async_graphql::graphql=debug";
 
     // Initialize tracing logger
     tracing_subscriber::registry()
@@ -122,16 +120,7 @@ async fn entrypoint() -> anyhow::Result<()> {
     let rss_manager = showtimes_rss::manager::RSSManager::new(&redis_conn).await?;
 
     tracing::info!("🔌📅 Loading database...");
-    let mongo_conn = showtimes_db::create_connection(&config.database.mongodb).await?;
-
-    tracing::info!("🔌🪵 Loading ClickHouse events...");
-    let clickhouse_conn = showtimes_events::SHClickHouse::new(
-        &config.clickhouse.url,
-        &config.clickhouse.username,
-        config.clickhouse.password.as_deref(),
-    )
-    .await?;
-    clickhouse_conn.create_tables().await?;
+    let db = showtimes_db::create_connection(&config.database.postgres).await?;
 
     // Initialize the filesystem
     tracing::info!("🔌📁 Loading filesystem...");
@@ -177,11 +166,6 @@ async fn entrypoint() -> anyhow::Result<()> {
     };
     fs.init().await?;
 
-    tracing::info!("🔌🔍 Loading search engine...");
-    let meili =
-        showtimes_search::create_connection(&config.meilisearch.url, &config.meilisearch.api_key)
-            .await?;
-
     tracing::info!("🔌🐍 Loading external metadata services...");
     let anilist_provider = showtimes_metadata::AnilistProvider::new(true);
     let tmdb_provider = config
@@ -196,24 +180,35 @@ async fn entrypoint() -> anyhow::Result<()> {
         .map(|api_key| Arc::new(showtimes_metadata::VndbProvider::new(api_key)));
 
     tracing::info!("🔌🚀 Loading GraphQL schema...");
-    let schema = crate::routes::graphql::create_schema(&mongo_conn.db);
+    let storage: state::StorageShared = Arc::new(fs);
+    let config = Arc::new(config);
+    let session = Arc::new(session_manager);
+    let discord = DiscordClient::new(&config.discord.client_id, &config.discord.client_secret);
+
+    let mut schema = routes::graphql::create_schema(&db)
+        .data(storage.clone())
+        .data(config.clone())
+        .data(session.clone())
+        .data(arc_jwt.clone())
+        .data(Arc::new(discord))
+        .data(Arc::new(Mutex::new(anilist_provider)));
+    if let Some(tmdb_provider) = tmdb_provider {
+        schema = schema.data(tmdb_provider);
+    }
+    if let Some(vndb_provider) = vndb_provider {
+        schema = schema.data(vndb_provider);
+    }
 
     tracing::info!("🔌 Initializing state...");
-    let state = state::ShowtimesState {
-        db: mongo_conn.db,
-        storage: Arc::new(fs),
-        meili,
-        config: Arc::new(config.clone()),
-        schema,
-        session: Arc::new(Mutex::new(session_manager)),
+    let shared_state = Arc::new(state::ShowtimesState {
+        db,
+        storage,
+        config: config.clone(),
+        schema: schema.finish(),
+        session,
         jwt: arc_jwt,
-        rss_manager: Arc::new(Mutex::new(rss_manager)),
-        anilist_provider: Arc::new(Mutex::new(anilist_provider)),
-        tmdb_provider,
-        vndb_provider,
-        clickhouse: Arc::new(clickhouse_conn),
-    };
-    let shared_state = Arc::new(state);
+        rss_manager: Arc::new(rss_manager),
+    });
 
     tracing::info!("🚀 Starting server...");
     let app = Router::new()
@@ -265,52 +260,14 @@ async fn entrypoint() -> anyhow::Result<()> {
     .await?;
 
     // Start tasks
-    tracing::info!("⚡ Preparing task scheduler...");
-    let mut active_jobs: Vec<uuid::Uuid> = Vec::new();
-    let mut scheduler = JobScheduler::new().await?;
+    let mut background = JoinSet::new();
     if config.rss.enabled {
-        let standard_dur = Duration::from_secs(config.rss.standard.unwrap_or(60 * 5).into());
-        let premium_dur = Duration::from_secs(config.rss.premium.unwrap_or(60 * 2).into());
-
-        let cloned_state = Arc::clone(&shared_state);
-        let job_rss_standard = Job::new_repeated_async(standard_dur, move |_uuid, _lock| {
-            Box::pin({
-                let value = cloned_state.clone();
-                async move {
-                    match tasks_rss_standard(value).await {
-                        Ok(_) => (),
-                        Err(e) => {
-                            tracing::error!("RSS standard task failed: {}", e);
-                        }
-                    }
-                }
-            })
-        })?;
-
-        let cloned_state = Arc::clone(&shared_state);
-        let job_rss_premium = Job::new_repeated_async(premium_dur, move |_uuid, _lock| {
-            Box::pin({
-                let value = cloned_state.clone();
-                async move {
-                    match tasks_rss_premium(value).await {
-                        Ok(_) => (),
-                        Err(e) => {
-                            tracing::error!("RSS premium task failed: {}", e);
-                        }
-                    }
-                }
-            })
-        })?;
-
-        let rss_std_uuid = scheduler.add(job_rss_standard).await?;
-        let rss_premi_uuid = scheduler.add(job_rss_premium).await?;
-
-        active_jobs.push(rss_std_uuid);
-        active_jobs.push(rss_premi_uuid);
+        tracing::info!("⚡ Starting RSS tasks...");
+        let standard = Duration::from_secs(config.rss.standard.unwrap_or(60 * 5).into());
+        let premium = Duration::from_secs(config.rss.premium.unwrap_or(60 * 2).into());
+        background.spawn(tasks::run_rss(shared_state.clone(), false, standard));
+        background.spawn(tasks::run_rss(shared_state.clone(), true, premium));
     }
-
-    tracing::info!("⚡ Starting task scheduler...");
-    scheduler.start().await?;
 
     // Spawn the axum server
     let local_addr = listener.local_addr()?;
@@ -327,8 +284,8 @@ async fn entrypoint() -> anyhow::Result<()> {
         .unwrap();
 
     // Stop tasks
-    tracing::info!("🔕 Shutting down task scheduler...");
-    shutdown_all_tasks(&mut scheduler, &active_jobs).await?;
+    tracing::info!("🔕 Stopping background tasks...");
+    background.shutdown().await;
 
     Ok(())
 }

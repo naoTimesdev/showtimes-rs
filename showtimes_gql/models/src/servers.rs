@@ -3,15 +3,13 @@
 use async_graphql::{Enum, Object, dataloader::DataLoader};
 use errors::GQLError;
 use showtimes_db::{
-    m::{APIKeyCapability, ServerUser},
-    mongodb::bson::doc,
+    m::{APIKeyCapability, ServerUser, UserKind},
+    projects::ProjectFilter,
 };
 use showtimes_gql_common::{
     data_loader::{ServerDataLoader, ServerPremiumLoader, ServerPremiumServer, UserDataLoader},
-    queries::MinimalServerUsers,
     *,
 };
-use showtimes_gql_paginator::projects::ProjectQuery;
 
 use crate::common::PaginatedGQL;
 
@@ -59,7 +57,7 @@ pub struct ServerUserGQL {
     /// The extra associated data with the user
     ///
     /// Used to store extra data like what projects the user is managing
-    extras: Vec<String>,
+    extras: Vec<showtimes_shared::ulid::Ulid>,
     top_server: showtimes_shared::ulid::Ulid,
 }
 
@@ -92,7 +90,7 @@ impl ServerUserGQL {
     ///
     /// Used to store extra data like what projects the user is managing
     async fn extras(&self) -> Vec<String> {
-        self.extras.clone()
+        self.extras.iter().map(|id| id.to_string()).collect()
     }
 }
 
@@ -195,32 +193,16 @@ impl ServerGQL {
             .into();
         }
 
-        let mut queries = ProjectQuery::new()
-            .with_creators(vec![self.id])
-            .with_allowed_servers_minimal(vec![MinimalServerUsers::new(
-                self.id,
-                self.owners.clone(),
-            )]);
+        let user = ctx.data::<showtimes_db::m::User>()?;
+        let filter = ProjectFilter {
+            ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
+            servers: Some(vec![self.id]),
+            member: (user.kind == UserKind::User).then_some(user.id),
+            search: None,
+        };
+        let page = sort.unwrap_or_default().into_page(cursor, per_page);
 
-        if let Some(ids) = ids {
-            queries.set_ids(ids.into_iter().map(|i| *i).collect());
-        }
-        if let Some(per_page) = per_page {
-            queries.set_per_page(per_page);
-        }
-        if let Some(cursor) = cursor {
-            queries.set_cursor(*cursor);
-        }
-        if let Some(sort) = sort {
-            queries.set_sort(sort);
-        }
-
-        let results =
-            showtimes_gql_paginator::projects::query_projects_paginated(ctx, queries).await?;
-
-        let mapped_nodes: Vec<ProjectGQL> = results.nodes().iter().map(ProjectGQL::from).collect();
-
-        Ok(PaginatedGQL::new(mapped_nodes, *results.page_info()))
+        PaginatedGQL::projects(ctx, &filter, &page).await
     }
 
     /// The list of server premium information
@@ -236,7 +218,7 @@ impl ServerGQL {
 
         let current_time = jiff::Timestamp::now();
         let results = loader
-            .load_one(ServerPremiumServer::from(self.id))
+            .load_one(ServerPremiumServer::new(self.id))
             .await?
             .unwrap_or_default();
 

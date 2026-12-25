@@ -3,10 +3,15 @@
 
 use async_graphql::{Context, Object, dataloader::DataLoader};
 
-use showtimes_db::m::APIKeyCapability;
+use showtimes_db::{
+    m::{APIKeyCapability, UserKind},
+    projects::ProjectFilter,
+    servers::ServerFilter,
+    users::UserFilter,
+};
 use showtimes_gql_common::{
     GQLErrorCode, UserKindGQL,
-    data_loader::{ServerAndOwnerId, ServerDataLoader, ServerOwnerId},
+    data_loader::{ServerAndOwnerId, ServerDataLoader},
     errors::GQLError,
     guard::{APIKeyVerify, AuthUserAndAPIKeyGuard, AuthUserMinimumGuard, visible_minimum_admin},
 };
@@ -63,35 +68,14 @@ impl QueryRoot {
     ) -> async_graphql::Result<PaginatedGQL<ServerGQL>> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let mut queries = showtimes_gql_paginator::servers::ServerQuery::new()
-            .with_current_user(showtimes_gql_common::queries::ServerQueryUser::from(user));
-        if let Some(ids) = ids {
-            queries.set_ids(ids.into_iter().map(|id| *id).collect());
+        let filter = ServerFilter {
+            ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
+            member: (user.kind == UserKind::User).then_some(user.id),
+            integration: None,
         };
-        if let Some(per_page) = per_page {
-            queries.set_per_page(per_page);
-        }
-        if let Some(cursor) = cursor {
-            queries.set_cursor(*cursor);
-        }
-        if let Some(sort) = sort {
-            queries.set_sort(sort);
-        }
+        let page = sort.unwrap_or_default().into_page(cursor, per_page);
 
-        let results =
-            showtimes_gql_paginator::servers::query_servers_paginated(ctx, queries).await?;
-
-        let mapped_nodes: Vec<ServerGQL> = results
-            .nodes()
-            .iter()
-            .map(|s| {
-                let s_gql = ServerGQL::from(s);
-
-                s_gql.with_current_user(user.id)
-            })
-            .collect();
-
-        Ok(PaginatedGQL::new(mapped_nodes, *results.page_info()))
+        PaginatedGQL::servers(ctx, &filter, &page, user.id).await
     }
 
     /// Get authenticated user associated projects
@@ -117,52 +101,32 @@ impl QueryRoot {
         #[graphql(desc = "Sort order, default to ID_ASC")] sort: Option<
             showtimes_gql_common::SortOrderGQL,
         >,
-        #[graphql(desc = "Remove pagination limit, this only works if you're an Admin")]
+        #[graphql(desc = "Only projects with this text in the title or an alias")] search: Option<
+            String,
+        >,
+        #[graphql(
+            desc = "Remove pagination limit, this only works if you're an Admin",
+            default
+        )]
         unpaged: bool,
     ) -> async_graphql::Result<PaginatedGQL<ProjectGQL>> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        let allowed_servers = match user.kind {
-            showtimes_db::m::UserKind::User => {
-                let projector = ctx.data_unchecked::<DataLoader<ServerDataLoader>>();
+        let is_user = user.kind == UserKind::User;
 
-                projector.load_one(ServerOwnerId::new(user.id)).await?
-            }
-            _ => None,
+        let filter = ProjectFilter {
+            ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
+            servers: server_ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
+            member: is_user.then_some(user.id),
+            search,
         };
-
-        let mut queries = showtimes_gql_paginator::projects::ProjectQuery::new()
-            .with_current_user(user.clone().into());
-        if let Some(ids) = ids {
-            queries.set_ids(ids.into_iter().map(|id| *id).collect());
-        };
-        if let Some(server_ids) = server_ids {
-            let server_ids: Vec<showtimes_shared::ulid::Ulid> =
-                server_ids.into_iter().map(|id| *id).collect();
-            queries.set_creators(&server_ids);
-        };
-        if let Some(per_page) = per_page {
-            queries.set_per_page(per_page);
-        }
-        if let Some(cursor) = cursor {
-            queries.set_cursor(*cursor);
-        }
-        if let Some(sort) = sort {
-            queries.set_sort(sort);
-        }
-        if let Some(allowed_servers) = allowed_servers {
-            queries.set_allowed_servers(allowed_servers);
-        }
-        if unpaged && user.kind != showtimes_db::m::UserKind::User {
-            queries.set_unpaged();
+        let mut page = sort.unwrap_or_default().into_page(cursor, per_page);
+        if unpaged && !is_user {
+            page.cursor = None;
+            page.limit = None;
         }
 
-        let results =
-            showtimes_gql_paginator::projects::query_projects_paginated(ctx, queries).await?;
-
-        let mapped_nodes: Vec<ProjectGQL> = results.nodes().iter().map(ProjectGQL::from).collect();
-
-        Ok(PaginatedGQL::new(mapped_nodes, *results.page_info()))
+        PaginatedGQL::projects(ctx, &filter, &page).await
     }
 
     /// Get all available users, you need a minimum of admin role to access this
@@ -187,27 +151,12 @@ impl QueryRoot {
             showtimes_gql_common::SortOrderGQL,
         >,
     ) -> async_graphql::Result<PaginatedGQL<UserGQL>> {
-        let user = ctx.data_unchecked::<showtimes_db::m::User>();
-        let mut queries = showtimes_gql_paginator::users::UserQuery::new()
-            .with_current_user(showtimes_gql_common::queries::ServerQueryUser::from(user));
-        if let Some(ids) = ids {
-            queries.set_ids(ids.into_iter().map(|id| *id).collect());
+        let filter = UserFilter {
+            ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
         };
-        if let Some(per_page) = per_page {
-            queries.set_per_page(per_page);
-        }
-        if let Some(cursor) = cursor {
-            queries.set_cursor(*cursor);
-        }
-        if let Some(sort) = sort {
-            queries.set_sort(sort);
-        }
+        let page = sort.unwrap_or_default().into_page(cursor, per_page);
 
-        let results = showtimes_gql_paginator::users::query_users_paginated(ctx, queries).await?;
-
-        let mapped_nodes: Vec<UserGQL> = results.nodes().iter().map(UserGQL::from).collect();
-
-        Ok(PaginatedGQL::new(mapped_nodes, *results.page_info()))
+        PaginatedGQL::users(ctx, &filter, &page).await
     }
 
     /// Get server statistics

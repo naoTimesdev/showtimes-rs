@@ -1,47 +1,42 @@
 //! A collection of common model types, also contains the main [`SHEvent`] model.
 
-use clickhouse::Row;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_repr::{Deserialize_repr, Serialize_repr};
 use showtimes_derive::EnumName;
-use std::fmt::Debug;
 
 /// [`EventKind`] represents the kind of event that can be published
-#[derive(Serialize_repr, Deserialize_repr, Debug, Clone, Copy, EnumName)]
-#[repr(u8)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumName)]
+#[enum_name(rename_all = "snake_case")]
 pub enum EventKind {
     /// User created event
-    UserCreated = 1,
+    UserCreated,
     /// User updated event
-    UserUpdated = 2,
+    UserUpdated,
     /// User deleted event
-    UserDeleted = 3,
+    UserDeleted,
     /// Server created event
-    ServerCreated = 10,
+    ServerCreated,
     /// Server updated event
-    ServerUpdated = 11,
+    ServerUpdated,
     /// Server deleted event
-    ServerDeleted = 12,
+    ServerDeleted,
     /// Project created event
-    ProjectCreated = 20,
+    ProjectCreated,
     /// Project updated event
-    ProjectUpdated = 21,
+    ProjectUpdated,
     /// Project deleted event
-    ProjectDeleted = 22,
+    ProjectDeleted,
     /// Project episodes event, this is used to publish information
     /// changes for a single episode of a project.
-    ProjectEpisodes = 30,
+    ProjectEpisodes,
     /// Collaboration created event
-    CollaborationCreated = 40,
+    CollaborationCreated,
     /// Collaboration accepted event
-    CollaborationAccepted = 41,
+    CollaborationAccepted,
     /// Collaboration rejected event
-    CollaborationRejected = 42,
+    CollaborationRejected,
     /// Collaboration deleted event
-    CollaborationDeleted = 43,
+    CollaborationDeleted,
     /// Collaboration retracted event, used when the initiator cancels
-    CollaborationRetracted = 44,
+    CollaborationRetracted,
 }
 
 impl std::fmt::Display for EventKind {
@@ -51,53 +46,32 @@ impl std::fmt::Display for EventKind {
 }
 
 /// The event structure that is broadcasted and stored
-#[derive(Clone, Debug, Row, Serialize, Deserialize)]
-pub struct SHEvent<T: Send + Sync + Clone> {
+#[derive(Clone, Debug)]
+pub struct SHEvent<T> {
     /// The ID of the event, this is randomly generated
-    #[serde(
-        deserialize_with = "deserialize_ulid",
-        serialize_with = "serialize_ulid"
-    )]
-    id: showtimes_shared::ulid::Ulid,
+    pub(crate) id: showtimes_shared::ulid::Ulid,
     /// The event kind
-    kind: EventKind,
-    /// The event data itself, on Clickhouse this will be stored as a string
-    #[serde(
-        bound(
-            deserialize = "T: DeserializeOwned + Send + Sync + Clone + Debug",
-            serialize = "T: Serialize + Send + Sync + Clone + Debug"
-        ),
-        deserialize_with = "deserialize_event_data",
-        serialize_with = "serialize_event_data"
-    )]
-    data: T,
+    pub(crate) kind: EventKind,
+    /// The event data itself
+    pub(crate) data: T,
     /// The actor or the person who initiated the event
     ///
     /// If the event is initiated by the system/Owner, this will be `None`/null
-    actor: Option<String>,
+    pub(crate) actor: Option<String>,
     /// The timestamp of the event
-    #[serde(with = "super::timestamp")]
-    timestamp: jiff::Timestamp,
+    pub(crate) timestamp: jiff::Timestamp,
 }
 
-impl<T> SHEvent<T>
-where
-    T: serde::Serialize + Send + Sync + Clone + 'static,
-{
+impl<T> SHEvent<T> {
     /// Create a new [`SHEvent`] with the given `kind` and `data`
-    pub fn new(kind: EventKind, data: T) -> Self {
+    pub(crate) fn new(kind: EventKind, data: T, actor: Option<String>) -> Self {
         Self {
             id: showtimes_shared::ulid_serializer::default(),
             kind,
             data,
-            actor: None,
+            actor,
             timestamp: jiff::Timestamp::now(),
         }
-    }
-
-    pub(crate) fn with_actor(mut self, actor: String) -> Self {
-        self.actor = Some(actor);
-        self
     }
 
     /// Get the ID of the event
@@ -124,50 +98,4 @@ where
     pub fn timestamp(&self) -> jiff::Timestamp {
         self.timestamp
     }
-}
-
-fn deserialize_event_data<'de, T, D>(deserializer: D) -> Result<T, D::Error>
-where
-    T: DeserializeOwned + Send + Sync + Clone,
-    D: serde::Deserializer<'de>,
-{
-    let s: String = String::deserialize(deserializer)?;
-    let unwrap_data: T = serde_json::from_str(&s).map_err(serde::de::Error::custom)?;
-    Ok(unwrap_data)
-}
-
-fn serialize_event_data<T, S>(data: &T, serializer: S) -> Result<S::Ok, S::Error>
-where
-    T: Serialize + Send + Sync + Clone,
-    S: serde::Serializer,
-{
-    let s = serde_json::to_string(data).map_err(serde::ser::Error::custom)?;
-    serializer.serialize_str(&s)
-}
-
-pub(crate) fn serialize_ulid<S>(
-    ulid: &showtimes_shared::ulid::Ulid,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    let to_uuid = showtimes_shared::ulid_to_uuid(*ulid);
-    clickhouse::serde::uuid::serialize(&to_uuid, serializer)
-}
-
-pub(crate) fn deserialize_ulid<'de, D>(
-    deserializer: D,
-) -> Result<showtimes_shared::ulid::Ulid, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let uuid = clickhouse::serde::uuid::deserialize(deserializer)?;
-    if uuid.get_version_num() != 7 {
-        return Err(serde::de::Error::custom(format!(
-            "Invalid UUID version, expected UUIDv7 got {}",
-            uuid.get_version_num()
-        )));
-    }
-    Ok(showtimes_shared::uuid_to_ulid(uuid))
 }

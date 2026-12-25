@@ -161,7 +161,7 @@ impl ShowtimesRefreshClaims {
         let iat = jiff::Timestamp::now();
         // Refresh claims last for 90 days
         let exp = iat
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .saturating_add(90.days())
             .timestamp();
 
