@@ -265,6 +265,26 @@ macro_rules! bail_verify {
 }
 
 impl Config {
+    /// Replace the addresses with the ones from the environment, compose.yaml sets them
+    fn with_env(&mut self, env: impl Fn(&str) -> Option<String>) -> ConfigResult<()> {
+        if let Some(host) = env("SHOWTIMES_HOST") {
+            self.host = Some(host);
+        }
+        if let Some(port) = env("SHOWTIMES_PORT") {
+            let port = port
+                .parse()
+                .map_err(|_| ConfigVerifyError::Invalid("SHOWTIMES_PORT".to_string()))?;
+            self.port = Some(port);
+        }
+        if let Some(postgres) = env("SHOWTIMES_POSTGRES") {
+            self.database.postgres = postgres;
+        }
+        if let Some(redis) = env("SHOWTIMES_REDIS") {
+            self.database.redis = redis;
+        }
+        Ok(())
+    }
+
     fn with_defaults(&mut self) {
         if self.host.is_none() {
             self.host = Some("127.0.0.1".to_string());
@@ -302,6 +322,7 @@ impl Config {
         let buffer = std::fs::read_to_string(path)?;
 
         let mut config: Self = toml::from_str(&buffer)?;
+        config.with_env(|name| std::env::var(name).ok())?;
         config.with_defaults();
 
         Ok(config)
@@ -312,6 +333,7 @@ impl Config {
         let buffer = tokio::fs::read_to_string(path).await?;
 
         let mut config: Self = toml::from_str(&buffer)?;
+        config.with_env(|name| std::env::var(name).ok())?;
         config.with_defaults();
 
         Ok(config)
@@ -506,6 +528,8 @@ pub enum ConfigVerifyError {
     NoDefaultOrNull(String),
     /// Minimum amount is not satisfied
     MinimumAmount(String, usize),
+    /// The value cannot be used
+    Invalid(String),
     /// File does not exist
     MissingFile(String),
     /// IO error
@@ -555,6 +579,7 @@ impl std::fmt::Display for ConfigVerifyError {
                 f,
                 "Minimum amount of '{item}' {amount} is not satisfied, please change it!"
             ),
+            ConfigVerifyError::Invalid(item) => write!(f, "{item} is not valid, please change it!"),
             ConfigVerifyError::MissingFile(item) => {
                 write!(f, "File `{item}` does not exist, please ensure it exists!")
             }
@@ -583,5 +608,25 @@ mod tests {
 
         // It has placeholders that must be replaced before it can be used
         assert!(config.verify().is_err());
+    }
+
+    #[test]
+    fn the_environment_replaces_addresses() {
+        let example = include_str!("../../config.toml.example");
+        let mut config: Config = toml::from_str(example).unwrap();
+        let redis = config.database.redis.clone();
+
+        let env = |name: &str| match name {
+            "SHOWTIMES_PORT" => Some("1234".to_string()),
+            "SHOWTIMES_POSTGRES" => Some("postgres://other".to_string()),
+            _ => None,
+        };
+        config.with_env(env).unwrap();
+        assert_eq!(config.port, Some(1234));
+        assert_eq!(config.database.postgres, "postgres://other");
+        assert_eq!(config.database.redis, redis);
+
+        let wrong = |name: &str| (name == "SHOWTIMES_PORT").then(|| "a".to_string());
+        assert!(config.with_env(wrong).is_err());
     }
 }

@@ -42,7 +42,11 @@ What changed, was replaced or was removed. Newest phase last.
 - Statistics are counted by the database.
 - The mutations went from about 7,450 to 4,320 lines, mostly search mirroring and repeated permission checks.
 - `[database] mongodb` is now `postgres`. The `[search]` and `[events]` sections of `config.toml` are gone.
-- `compose.yaml` starts PostgreSQL, Valkey and the server, and keeps their data.
+- `compose.yaml` starts PostgreSQL, Valkey and the server, and keeps their data in a local folder. The port, the login
+  of the database and the folder are set in `.env`, see `.env.example`.
+- `SHOWTIMES_HOST`, `SHOWTIMES_PORT`, `SHOWTIMES_POSTGRES` and `SHOWTIMES_REDIS` replace what `config.toml` says.
+- CI in `.github/workflows/ci.yml` checks the formatting, clippy and all tests. Once they pass, and a container with the
+  image starts, it publishes `ghcr.io/naotimesdev/showtimes-rs`. See [05](05-staging-and-cutover.md#images).
 - The old `showtimes_migrate` is gone, the import of phase 3 replaces it.
 - `showtimes_gql/mutations/tests/api.rs` tests permissions, collaborations and deletes through the API.
 

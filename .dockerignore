@@ -1,0 +1,7 @@
+# Only what the build needs. config.toml, _dumps and sandbox hold secrets and must never get in here.
+*
+!.cargo
+!Cargo.toml
+!Cargo.lock
+!showtimes*
+!docker-entrypoint.sh

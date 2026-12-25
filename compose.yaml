@@ -1,37 +1,46 @@
+# Settings are in .env, see .env.example. The folders can also be moved while this is stopped.
 services:
   sh_database:
-    image: "postgres:18-alpine"
+    # Not alpine, its locales are not enough for the search
+    image: "postgres:18"
     restart: always
     environment:
-      POSTGRES_USER: showtimes
-      POSTGRES_PASSWORD: secure-ntdb-password
+      POSTGRES_USER: ${POSTGRES_USER:-showtimes}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set it in .env, see .env.example}
+      POSTGRES_DB: showtimes
     volumes:
-      - database:/var/lib/postgresql
+      - ${DATA_DIR:-./data}/postgres:/var/lib/postgresql
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "showtimes"]
+      # Over the network, the first start already answers on its socket before it is ready
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1"]
       interval: 5s
 
   sh_redis:
     image: "valkey/valkey:9-alpine"
     restart: always
     volumes:
-      - sessions:/data
+      - ${DATA_DIR:-./data}/valkey:/data
 
   showtimes:
+    # Pulls what CI published, `docker compose build` makes one from here
+    image: ${SHOWTIMES_IMAGE:-ghcr.io/naotimesdev/showtimes-rs:latest}
     build: .
     ports:
-      - "5560:5560"
+      - "${PORT:-5560}:5560"
     restart: always
+    # These replace what config.toml says
+    environment:
+      SHOWTIMES_HOST: 0.0.0.0
+      SHOWTIMES_PORT: 5560
+      SHOWTIMES_POSTGRES: postgres://sh_database/showtimes
+      SHOWTIMES_REDIS: redis://sh_redis:6379/0
+      PGUSER: ${POSTGRES_USER:-showtimes}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./config.toml:/showtimes/config.toml:ro
-      - storages:/showtimes/storages
+      - ${DATA_DIR:-./data}/storages:/showtimes/storages
     depends_on:
       sh_database:
         condition: service_healthy
       sh_redis:
         condition: service_started
-
-volumes:
-  database:
-  sessions:
-  storages:
