@@ -20,7 +20,7 @@ use showtimes_gql_models::{
     common::PaginatedGQL,
     projects::{ProjectGQL, ProjectStatusGQL},
     search::QuerySearchRoot,
-    servers::ServerGQL,
+    servers::{DiscordGuildGQL, ServerGQL},
     stats::StatsGQL,
     users::{UserGQL, UserSessionGQL},
 };
@@ -43,6 +43,15 @@ impl QueryRoot {
                 .with_refresh_token(refresh_session.get_token())),
             None => Ok(UserSessionGQL::new(user, user_session.get_token())),
         }
+    }
+
+    /// The Discord servers that the authenticated user owns, these can be added here
+    #[graphql(guard = "AuthUserMinimumGuard::new(UserKindGQL::User)")]
+    async fn discord_guilds(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Vec<DiscordGuildGQL>> {
+        DiscordGuildGQL::owned_by(ctx, ctx.data_unchecked::<showtimes_db::m::User>()).await
     }
 
     /// Get authenticated user associated servers

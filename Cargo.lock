@@ -3444,6 +3444,7 @@ dependencies = [
  "showtimes-derive",
  "showtimes-gql-common",
  "showtimes-metadata",
+ "showtimes-session",
  "showtimes-shared",
  "tokio",
  "url",

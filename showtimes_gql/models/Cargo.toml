@@ -23,6 +23,7 @@ showtimes-shared = { path = "../../showtimes_shared" }
 showtimes-db = { path = "../../showtimes_db" }
 showtimes-metadata = { path = "../../showtimes_metadata" }
 showtimes-derive = { path = "../../showtimes_derive" }
+showtimes-session = { path = "../../showtimes_session" }
 
 # GQL related
 showtimes-gql-common = { path = "../common" }

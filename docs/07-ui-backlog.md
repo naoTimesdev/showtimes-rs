@@ -11,7 +11,7 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Project list, search, status filter | Yes | |
 | Project detail, staff, episode progress, release | Yes | |
 | Profile, connect Discord, merge accounts | Yes | |
-| Register a new server | Yes, with an optional Discord server ID | |
+| Register a new server | Yes, chosen from the Discord servers that you own | |
 | Set or remove a delay | No, only shown | Backlog. Bot: `/delay` |
 | Pause or archive a project | No, only shown | Backlog |
 | Change the staff | No, only shown | Backlog. Bot: admin commands |

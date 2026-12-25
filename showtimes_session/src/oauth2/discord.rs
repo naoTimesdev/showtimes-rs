@@ -217,7 +217,8 @@ impl DiscordClient {
             .get(format!("{}/users/@me/guilds", self.base_url))
             .header("Authorization", format!("Bearer {}", token.into()))
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
 
         res.json().await
     }

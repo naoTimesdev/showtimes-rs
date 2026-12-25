@@ -1,6 +1,8 @@
 //! A server models list
 
-use async_graphql::{Enum, Object, dataloader::DataLoader};
+use std::sync::Arc;
+
+use async_graphql::{Enum, Object, SimpleObject, dataloader::DataLoader};
 use errors::GQLError;
 use showtimes_db::{
     m::{APIKeyCapability, ServerUser, User, UserKind, UserPrivilege},
@@ -13,12 +15,94 @@ use showtimes_gql_common::{
     },
     *,
 };
+use showtimes_session::oauth2::discord::{DiscordClient, DiscordPartialGuild};
 
 use crate::common::PaginatedGQL;
 
 use super::{
     collaborations::CollaborationInviteGQL, projects::ProjectGQL, rss::RSSFeedGQL, users::UserGQL,
 };
+
+/// A Discord server that the user owns
+#[derive(SimpleObject)]
+#[graphql(name = "DiscordGuildGQL")]
+pub struct DiscordGuildGQL {
+    /// The ID of the Discord server
+    id: String,
+    /// The name of the Discord server
+    name: String,
+    /// The address of the icon
+    icon: Option<String>,
+    /// If it has a server here already
+    registered: bool,
+}
+
+impl DiscordGuildGQL {
+    /// Every Discord server that the user owns, by name
+    pub async fn owned_by(
+        ctx: &async_graphql::Context<'_>,
+        user: &User,
+    ) -> async_graphql::Result<Vec<Self>> {
+        let mut guilds = owned_guilds(ctx, user).await?;
+        guilds.sort_by_cached_key(|guild| guild.name.to_lowercase());
+
+        let ids: Vec<String> = guilds.iter().map(|guild| guild.id.clone()).collect();
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        let known = showtimes_db::servers::known_guilds(db, &ids)
+            .await
+            .db_error(GQLErrorCode::ServerRequestFails)?;
+
+        let guilds = guilds
+            .into_iter()
+            .map(|DiscordPartialGuild { id, name, icon, .. }| Self {
+                registered: known.contains(&id),
+                icon: icon.map(|icon| {
+                    format!("https://cdn.discordapp.com/icons/{id}/{icon}.webp?size=80")
+                }),
+                id,
+                name,
+            });
+        Ok(guilds.collect())
+    }
+}
+
+/// Ask Discord which servers the user owns
+pub async fn owned_guilds(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+) -> async_graphql::Result<Vec<DiscordPartialGuild>> {
+    // shortcut: an expired token is not refreshed, do that if signing in again is too much to ask
+    let login_needed = || {
+        GQLError::new(
+            "Sign in with Discord again to use your Discord servers",
+            GQLErrorCode::UserDiscordLoginNeeded,
+        )
+    };
+    let token = user.discord_meta.as_ref();
+    let token = token.and_then(|meta| meta.access_token.as_deref());
+    let token = token.ok_or_else(login_needed)?;
+
+    let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
+    match discord.get_guilds(token).await {
+        Ok(mut guilds) => {
+            guilds.retain(|guild| guild.owner);
+            Ok(guilds)
+        }
+        // The scopes can be missing too, both are fixed by signing in again
+        Err(err)
+            if err
+                .status()
+                .is_some_and(|status| matches!(status.as_u16(), 401 | 403)) =>
+        {
+            login_needed().into()
+        }
+        Err(_) => GQLError::new(
+            "Discord did not answer, try again in a moment",
+            GQLErrorCode::UserRequestFails,
+        )
+        .into(),
+    }
+}
 
 /// Enum to hold user privileges on a server.
 ///

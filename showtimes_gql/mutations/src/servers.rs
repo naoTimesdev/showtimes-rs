@@ -23,8 +23,7 @@ use showtimes_gql_common::{
     data_loader::{ServerPremiumLoader, UserDataLoader},
     errors::GQLError,
 };
-use showtimes_gql_models::servers::{ServerGQL, ServerPremiumGQL, UserPrivilegeGQL};
-use showtimes_session::oauth2::discord::DiscordClient;
+use showtimes_gql_models::servers::{ServerGQL, ServerPremiumGQL, UserPrivilegeGQL, owned_guilds};
 use showtimes_shared::ulid::Ulid;
 
 use crate::{
@@ -94,23 +93,9 @@ async fn check_guild_owner(
         return Ok(());
     }
 
-    // shortcut: an expired token is not refreshed, do that if signing in again is too much to ask
-    let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
-    let token = user.discord_meta.as_ref();
-    let token = token.and_then(|meta| meta.access_token.as_deref());
-    let owned = match token {
-        Some(token) => discord.get_guilds(token).await.ok(),
-        None => None,
-    };
-    let owned = owned.ok_or_else(|| {
-        GQLError::new(
-            "Sign in with Discord again to link a Discord server",
-            GQLErrorCode::UserDiscordLoginNeeded,
-        )
-    })?;
-
+    let owned = owned_guilds(ctx, user).await?;
     for guild in guilds {
-        if !owned.iter().any(|g| g.owner && g.id == guild) {
+        if !owned.iter().any(|g| g.id == guild) {
             return GQLError::new(
                 "Only the owner of a Discord server can link it",
                 GQLErrorCode::UserNotDiscordOwner,

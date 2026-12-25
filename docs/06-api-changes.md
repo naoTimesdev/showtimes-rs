@@ -50,6 +50,8 @@ The rules are in [09](09-accounts-and-login.md).
 - `projects` has a `status` argument.
 - `projects(unpaged:)` is optional.
 - `projects` also returns projects where the user has a role, without being a member of the server.
+- `discordGuilds` lists the Discord servers that the user owns, and if they are `registered` here. It fails with `1027`
+  like linking one does.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
   it for managers.

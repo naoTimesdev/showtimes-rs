@@ -124,6 +124,20 @@ pub async fn find_by_members(db: impl PgExecutor<'_>, users: &[Ulid]) -> sqlx::R
         .await
 }
 
+/// Which of these Discord servers have a server here
+pub async fn known_guilds(db: impl PgExecutor<'_>, guilds: &[String]) -> sqlx::Result<Vec<String>> {
+    // The same form as in `ServerFilter`, so that it uses the index
+    sqlx::query_scalar(
+        "SELECT g.id FROM unnest($1::text[]) AS g (id) WHERE EXISTS (
+            SELECT 1 FROM servers t WHERE t.integrations
+                @> jsonb_build_array(jsonb_build_object('id', g.id, 'kind', 'DISCORD_GUILD'))
+        )",
+    )
+    .bind(guilds)
+    .fetch_all(db)
+    .await
+}
+
 /// Load servers to change them, nobody else can change them until the transaction ends
 pub async fn find_for_update(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Result<Vec<Server>> {
     sqlx::query("SELECT id FROM servers WHERE id = ANY($1) ORDER BY id FOR UPDATE")
