@@ -9,8 +9,7 @@ use super::{
         CollabRejectedEventDataGQL, CollabRetractedEventDataGQL,
     },
     projects::{
-        ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL, ProjectEpisodeUpdatedEventDataGQL,
-        ProjectUpdatedEventDataGQL,
+        ProjectChangedEventDataGQL, ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL,
     },
     servers::{ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL},
     users::{
@@ -49,13 +48,10 @@ pub enum EventKindGQL {
     ServerDeleted = 12,
     /// Project created event
     ProjectCreated = 20,
-    /// Project updated event
-    ProjectUpdated = 21,
+    /// One thing changed in a project
+    ProjectChanged = 21,
     /// Project deleted event
     ProjectDeleted = 22,
-    /// Project episodes event, this is used to publish information
-    /// changes for a single episode of a project.
-    ProjectEpisodes = 30,
     /// Collaboration created event
     CollaborationCreated = 40,
     /// Collaboration accepted event
@@ -78,11 +74,7 @@ pub enum EventKindGQL {
 #[graphql(concrete(name = "ServerUpdatedEventGQL", params(ServerUpdatedEventDataGQL)))]
 #[graphql(concrete(name = "ServerDeletedEventGQL", params(ServerDeletedEventDataGQL)))]
 #[graphql(concrete(name = "ProjectCreatedEventGQL", params(ProjectCreatedEventDataGQL)))]
-#[graphql(concrete(name = "ProjectUpdatedEventGQL", params(ProjectUpdatedEventDataGQL)))]
-#[graphql(concrete(
-    name = "ProjectEpisodeUpdatedEventGQL",
-    params(ProjectEpisodeUpdatedEventDataGQL)
-))]
+#[graphql(concrete(name = "ProjectChangedEventGQL", params(ProjectChangedEventDataGQL)))]
 #[graphql(concrete(name = "ProjectDeletedEventGQL", params(ProjectDeletedEventDataGQL)))]
 #[graphql(concrete(name = "CollabCreatedEventGQL", params(CollabCreatedEventDataGQL)))]
 #[graphql(concrete(name = "CollabAcceptedEventGQL", params(CollabAcceptedEventDataGQL)))]

@@ -22,13 +22,10 @@ pub enum EventKind {
     ServerDeleted,
     /// Project created event
     ProjectCreated,
-    /// Project updated event
-    ProjectUpdated,
+    /// One thing changed in a project
+    ProjectChanged,
     /// Project deleted event
     ProjectDeleted,
-    /// Project episodes event, this is used to publish information
-    /// changes for a single episode of a project.
-    ProjectEpisodes,
     /// Collaboration created event
     CollaborationCreated,
     /// Collaboration accepted event

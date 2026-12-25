@@ -1,13 +1,11 @@
 # 08 - Improvements not in this work
 
-- **More events for projects**: one for each thing that happens, like a role that is done, a release, a delay or a change
-  of staff, instead of one that lists all changes of an episode. Best done before the cut-off: what is not in the event
-  log from the start cannot be added later.
 - **Predict the next release** of a project, from how fast the server usually is, or from the project itself.
   - The old data does not say when an episode was released, only that it was. So this can only learn from events after
     the cut-off, compared with when the episode aired.
   - Start with the median time from airing to release, of the project if it has a few episodes and of the server
-    otherwise. PostgreSQL can calculate that. A trained model needs far more data than one server has.
+    otherwise. PostgreSQL can calculate that: the `episode_release_changed` events have both times. A trained model
+    needs far more data than one server has.
 - **Give premium time to a server**: the API can do it (`createOrUpdateServerPremium` and `deleteServerPremium`, only for
   admins), but the bot and the UI cannot. By hand comes first, with the bot port. Automatic is for much later.
   - Add time with a duration, like 30 days, instead of an end date. A date only adds time if it is before the current

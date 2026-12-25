@@ -71,6 +71,29 @@ The rules are in [09](09-accounts-and-login.md).
 
 ## Events
 
+- `watchProjectChanged` and `events { projectChanged }` replace `watchProjectUpdated`, `watchProjectEpisodeUpdated` and
+  their queries. Each event is one change, in `change`:
+
+  | Type | Fields |
+  |---|---|
+  | `EpisodeRoleChangedGQL` | `episode`, `role`, `finished`, `user` who has the role |
+  | `EpisodeReleaseChangedGQL` | `episode`, `released`, `aired` |
+  | `EpisodeDelayChangedGQL` | `episode`, `oldReason`, `newReason`: `null` without a delay |
+  | `EpisodeRescheduledGQL` | `episode`, `oldAired`, `newAired` |
+  | `EpisodeAddedGQL`, `EpisodeRemovedGQL` | `episode`, and `aired` of a new one |
+  | `ProjectStaffChangedGQL` | `role`, `oldUser`, `newUser` |
+  | `ProjectRoleAddedGQL`, `ProjectRoleRemovedGQL`, `ProjectRoleRenamedGQL` | `key`, and `name` or `oldName` and `newName` |
+  | `ProjectRenamedGQL`, `ProjectAliasesChangedGQL`, `ProjectIntegrationsChangedGQL`, `ProjectStatusChangedGQL` | the old and new value |
+  | `ProjectPosterChangedGQL` | `poster` |
+
+  - `batch` is the same for everything that one request changed, also in the projects of a collaboration. Use it to make
+    one message of many changes.
+  - `silent` means that nobody should be told: it was asked for, or the project is archived and only follows another
+    one.
+  - `serverId` and `server` say where it belongs. `project` and `server` are `null` once they are deleted.
+  - Setting something to what it is already makes no event.
+- `projectDeleted` and `watchProjectDeleted` have the `serverId` and `title` too.
+- A project that is copied by accepting a collaboration has a "created" event.
 - `watchRSS` has an optional `feedId`. Without it, one subscription gets the entries of every feed.
 - User events never contain Discord tokens, and new API keys only appear as a hash.
 - After a reconnect, resume a little earlier than the last event you saw and ignore the ones you know. Two changes at

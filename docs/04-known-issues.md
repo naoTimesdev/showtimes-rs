@@ -50,6 +50,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Deleting a server only removes one of its projects from a collaboration | `mutations/src/servers.rs` | Fixed, phase 1 |
 | An invite can be answered twice at the same time | `mutations/src/collaborations.rs` | Fixed, phase 1 |
 | Local storage never creates the folder of a new server or project, so uploads fail | `showtimes_fs/src/local.rs` | Fixed, phase 1 |
+| A project that is copied by accepting a collaboration has no "created" event | `mutations/src/collaborations.rs` | Fixed, project events |
 
 ## Wrong results
 

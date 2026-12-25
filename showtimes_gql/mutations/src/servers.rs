@@ -341,7 +341,7 @@ pub async fn mutate_servers_delete(
     for project in &server_projects {
         events.push(
             EventKind::ProjectDeleted,
-            ProjectDeletedEvent::new(project.id),
+            ProjectDeletedEvent::from(project),
         );
     }
 

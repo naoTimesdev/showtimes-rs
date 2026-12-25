@@ -1,6 +1,6 @@
 //! Tests that go through the GraphQL API, each one gets its own empty database
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use async_graphql::{EmptySubscription, Request, Schema};
 use serde_json::{Value, json};
@@ -120,6 +120,18 @@ impl Api {
             .unwrap()
     }
 
+    /// What changed in this project, oldest first
+    async fn changes(&self, project: &Project) -> Vec<Value> {
+        sqlx::query_scalar(
+            "SELECT data FROM events WHERE kind = 'project_changed' AND data->>'project' = $1
+            ORDER BY id",
+        )
+        .bind(project.id.to_string())
+        .fetch_all(&self.db)
+        .await
+        .unwrap()
+    }
+
     /// Two projects of different servers and owners, kept in sync
     async fn collaboration(&self) -> [(User, Project); 2] {
         let mut result = vec![];
@@ -185,7 +197,7 @@ async fn progress_only_changes_what_was_asked(db: DatabaseShared) {
     assert_eq!(done, ["TL"]);
     assert_eq!(saved.progress[0].aired, project.progress[0].aired);
     assert!(!saved.progress[1].statuses.iter().any(|s| s.finished()));
-    assert_eq!(api.events().await, ["project_updated", "project_episodes"]);
+    assert_eq!(api.events().await, ["project_changed"]);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -319,6 +331,197 @@ async fn a_collaboration_shares_progress_until_it_ends(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn accepting_without_a_project_copies_it(db: DatabaseShared) {
+    let api = Api::new(db);
+    let [owner, other_owner] = [api.user("first").await, api.user("second").await];
+    let [server, other_server] = [api.server(&owner).await, api.server(&other_owner).await];
+    let project = api.project(&server).await;
+
+    let invite = format!(
+        r#"mutation {{ collaborateProjects(input: {{
+            project: "{}", targetServer: "{}"
+        }}) {{ id }} }}"#,
+        project.id, other_server.id
+    );
+    let invite = api.run(&owner, &invite).await.unwrap();
+    let accept = format!(
+        "mutation {{ collaborateAccept(id: {}) {{ id }} }}",
+        invite["collaborateProjects"]["id"]
+    );
+    api.run(&other_owner, &accept).await.unwrap();
+
+    let copies = projects::find_by_servers(&api.db, &[other_server.id])
+        .await
+        .unwrap();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(
+        api.events().await,
+        [
+            "collaboration_created",
+            "project_created",
+            "collaboration_accepted"
+        ]
+    );
+}
+
+/// The changes without what is the same for all of them
+fn only_changes(events: &[Value]) -> Vec<Value> {
+    let mut events = events.to_vec();
+    for event in &mut events {
+        let event = event.as_object_mut().unwrap();
+        for key in ["project", "server", "batch", "silent"] {
+            assert!(event.remove(key).is_some(), "{key}");
+        }
+    }
+    events
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn each_change_is_its_own_event(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+
+    let staff = format!(
+        r#"mutation {{ updateProject(id: "{}", input: {{
+            title: "Renamed", aliases: ["Other"], posterColor: 1,
+            assignees: [{{ role: "TL", id: "{}" }}],
+            roles: [
+                {{ role: {{ key: "NEW", name: "New" }}, action: ADD }},
+                {{ role: {{ key: "ED", name: "Editing" }}, action: UPDATE }},
+                {{ role: {{ key: "QC", name: "Gone" }}, action: REMOVE }}
+            ]
+        }}) {{ id }} }}"#,
+        project.id, owner.id
+    );
+    api.run(&owner, &staff).await.unwrap();
+    // A role that was just added can be marked too
+    let episode = set_progress(
+        &project,
+        r#"number: 1, silent: true, finished: true, delayReason: "Busy",
+        aired: "1970-01-02T00:00:00Z",
+        statuses: [{ role: "TL", finished: true }, { role: "NEW", finished: true }]"#,
+    );
+    api.run(&owner, &episode).await.unwrap();
+    // Nothing is different the second time
+    api.run(&owner, &episode).await.unwrap();
+    for query in [
+        set_progress(&project, "number: 1, unsetDelay: true"),
+        format!(
+            r#"mutation {{ updateProjectProgressRemove(id: "{}", episodes: [2, 9]) {{ id }} }}"#,
+            project.id
+        ),
+        format!(
+            r#"mutation {{ updateProjectProgressAddAuto(id: "{}", total: 1) {{ id }} }}"#,
+            project.id
+        ),
+        format!(
+            r#"mutation {{ updateProject(id: "{}", input: {{ status: PAUSED }}) {{ id }} }}"#,
+            project.id
+        ),
+    ] {
+        api.run(&owner, &query).await.unwrap();
+    }
+
+    let old_name = |key| {
+        project
+            .roles
+            .iter()
+            .find(|r| r.key() == key)
+            .unwrap()
+            .name()
+    };
+    let events = api.changes(&project).await;
+    let mut expected = json!([
+        { "type": "renamed", "old_title": "A project", "new_title": "Renamed" },
+        { "type": "aliases_changed", "old_aliases": [], "new_aliases": ["Other"] },
+        { "type": "role_removed", "key": "QC", "name": old_name("QC") },
+        { "type": "role_renamed", "key": "ED", "old_name": old_name("ED"), "new_name": "Editing" },
+        { "type": "role_added", "key": "NEW", "name": "New" },
+        { "type": "staff_changed", "role": "TL", "old_user": null, "new_user": owner.id.to_string() },
+        { "type": "poster_changed", "poster": serde_json::to_value(&project.poster).unwrap() },
+        {
+            "type": "episode_rescheduled", "episode": 1,
+            "old_aired": "1970-01-01T00:16:40Z", "new_aired": "1970-01-02T00:00:00Z"
+        },
+        { "type": "episode_delay_changed", "episode": 1, "old_reason": null, "new_reason": "Busy" },
+        {
+            "type": "episode_role_changed", "episode": 1, "role": "TL", "finished": true,
+            "user": owner.id.to_string()
+        },
+        {
+            "type": "episode_role_changed", "episode": 1, "role": "NEW", "finished": true,
+            "user": null
+        },
+        {
+            "type": "episode_release_changed", "episode": 1, "released": true,
+            "aired": "1970-01-02T00:00:00Z"
+        },
+        { "type": "episode_delay_changed", "episode": 1, "old_reason": "Busy", "new_reason": null },
+        { "type": "episode_removed", "episode": 2 },
+        { "type": "episode_added", "episode": 2, "aired": "1970-01-09T00:00:00Z" },
+        { "type": "status_changed", "old_status": "ACTIVE", "new_status": "PAUSED" },
+    ]);
+    expected[6]["poster"]["color"] = json!(1);
+    assert_eq!(json!(only_changes(&events)), expected);
+
+    let silent: Vec<_> = events.iter().map(|e| e["silent"] == true).collect();
+    assert!(silent[7..12].iter().all(|s| *s));
+    assert_eq!(silent.iter().filter(|s| **s).count(), 5);
+    let batches: HashSet<_> = events.iter().map(|e| e["batch"].to_string()).collect();
+    assert_eq!(batches.len(), 6);
+
+    // The same through the API
+    let query = r#"{ events { projectChanged(id: "00000000000000000000000000") {
+        kind
+        data { id serverId server { name } project { title } change {
+            __typename
+            ... on ProjectStaffChangedGQL { role oldUser { id } newUser { id } }
+            ... on EpisodeReleaseChangedGQL { episode released aired }
+        } }
+    } } }"#;
+    assert_eq!(api.run(&owner, query).await, Err(1005));
+    let log = api.run(&User::stub_owner(), query).await.unwrap();
+    let log = log["events"]["projectChanged"].as_array().unwrap();
+    assert_eq!(log.len(), events.len());
+    assert_eq!(
+        log[5],
+        json!({ "kind": "PROJECT_CHANGED", "data": {
+            "id": project.id.to_string(),
+            "serverId": server.id.to_string(),
+            "server": { "name": "A server" },
+            "project": { "title": "Renamed" },
+            "change": {
+                "__typename": "ProjectStaffChangedGQL", "role": "TL",
+                "oldUser": null, "newUser": { "id": owner.id.to_string() }
+            }
+        } })
+    );
+    assert_eq!(log[11]["data"]["change"]["released"], true);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn shared_changes_are_one_batch_and_quiet_in_an_archive(db: DatabaseShared) {
+    let api = Api::new(db);
+    let [(owner, project), (other_owner, other)] = api.collaboration().await;
+    let archive = format!(
+        r#"mutation {{ updateProject(id: "{}", input: {{ status: ARCHIVED }}) {{ id }} }}"#,
+        other.id
+    );
+    api.run(&other_owner, &archive).await.unwrap();
+    let release = set_progress(&project, "number: 1, finished: true");
+    api.run(&owner, &release).await.unwrap();
+
+    let [event] = <[Value; 1]>::try_from(api.changes(&project).await).unwrap();
+    let [_, other_event] = <[Value; 2]>::try_from(api.changes(&other).await).unwrap();
+    assert_eq!(event["batch"], other_event["batch"]);
+    assert_eq!(event["silent"], false);
+    assert_eq!(other_event["silent"], true);
+    assert_eq!(other_event["server"], other.creator.to_string());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_deleted_server_takes_everything_with_it(db: DatabaseShared) {
     let api = Api::new(db);
     let [(owner, project), (_, other)] = api.collaboration().await;
@@ -346,6 +549,19 @@ async fn a_deleted_server_takes_everything_with_it(db: DatabaseShared) {
     assert_eq!(
         events[events.len() - 3..],
         ["collaboration_deleted", "project_deleted", "server_deleted"]
+    );
+    let deleted: Value =
+        sqlx::query_scalar("SELECT data FROM events WHERE kind = 'project_deleted'")
+            .fetch_one(&api.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        deleted,
+        json!({
+            "id": project.id.to_string(),
+            "server": project.creator.to_string(),
+            "title": "A project"
+        })
     );
 }
 
@@ -684,7 +900,7 @@ async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
     let saved = api.reload(&project).await;
     assert!(saved.progress[0].statuses.iter().any(|s| s.finished()));
     let actor: Option<String> =
-        sqlx::query_scalar("SELECT actor FROM events WHERE kind = 'project_episodes'")
+        sqlx::query_scalar("SELECT actor FROM events WHERE data->>'type' = 'episode_role_changed'")
             .fetch_one(&api.db)
             .await
             .unwrap();

@@ -10,8 +10,7 @@ use showtimes_gql_events_models::collaborations::{
 };
 use showtimes_gql_events_models::prelude::EventGQL;
 use showtimes_gql_events_models::projects::{
-    ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL, ProjectEpisodeUpdatedEventDataGQL,
-    ProjectUpdatedEventDataGQL,
+    ProjectChangedEventDataGQL, ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL,
 };
 use showtimes_gql_events_models::rss::RSSEventGQL;
 use showtimes_gql_events_models::servers::{
@@ -182,38 +181,21 @@ impl QueryEventsRoot {
         .await
     }
 
-    /// The project updated event, use `watchProjectUpdated` to get a real-time stream instead.
+    /// What changed in projects, use `watchProjectChanged` to get a real-time stream instead.
     #[graphql(
-        name = "projectUpdated",
+        name = "projectChanged",
         guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::Specific(APIKeyCapability::QueryProjects))"
     )]
-    async fn project_updated(
+    async fn project_changed(
         &self,
         ctx: &async_graphql::Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: showtimes_gql_common::UlidGQL,
-    ) -> async_graphql::Result<Vec<EventGQL<ProjectUpdatedEventDataGQL>>> {
-        query_events::<showtimes_events::m::ProjectUpdatedEvent, ProjectUpdatedEventDataGQL>(
+    ) -> async_graphql::Result<Vec<EventGQL<ProjectChangedEventDataGQL>>> {
+        query_events::<showtimes_events::m::ProjectChangedEvent, ProjectChangedEventDataGQL>(
             ctx,
             id,
-            showtimes_events::m::EventKind::ProjectUpdated,
+            showtimes_events::m::EventKind::ProjectChanged,
         )
-        .await
-    }
-
-    /// The project episode updated event, use `watchProjectEpisodeUpdated` to get a real-time stream instead.
-    #[graphql(
-        name = "projectEpisodeUpdated",
-        guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::Specific(APIKeyCapability::QueryProjects))"
-    )]
-    async fn project_episode_updated(
-        &self,
-        ctx: &async_graphql::Context<'_>,
-        #[graphql(desc = "The starting ID to query")] id: showtimes_gql_common::UlidGQL,
-    ) -> async_graphql::Result<Vec<EventGQL<ProjectEpisodeUpdatedEventDataGQL>>> {
-        query_events::<
-            showtimes_events::m::ProjectEpisodeUpdatedEvent,
-            ProjectEpisodeUpdatedEventDataGQL,
-        >(ctx, id, showtimes_events::m::EventKind::ProjectEpisodes)
         .await
     }
 

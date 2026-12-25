@@ -12,9 +12,12 @@ use showtimes_db::{
     sqlx::PgConnection,
 };
 use showtimes_derive::EnumName;
-use showtimes_events::m::{
-    CollabRetractedEvent, EventKind, ProjectCreatedEvent, ProjectDeletedEvent,
-    ProjectUpdatedDataEvent, ProjectUpdatedEvent,
+use showtimes_events::{
+    Events,
+    m::{
+        CollabRetractedEvent, EventKind, ProjectChange, ProjectChangedEvent, ProjectCreatedEvent,
+        ProjectDeletedEvent,
+    },
 };
 use showtimes_fs::{FsFileKind, FsPool};
 use showtimes_gql_common::{
@@ -28,7 +31,7 @@ use showtimes_gql_models::{
     search::ExternalSearchSource,
 };
 use showtimes_metadata::m::AnilistMediaFormat;
-use showtimes_shared::ulid::Ulid;
+use showtimes_shared::{ulid::Ulid, ulid_serializer};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -196,21 +199,6 @@ pub struct ProjectProgressUpdateInputGQL {
     /// that project status is currently set to `ARCHIVED`.
     #[graphql(default = false)]
     silent: bool,
-}
-
-impl ProjectProgressUpdateInputGQL {
-    /// Check if any field is set
-    fn is_any_set(&self) -> bool {
-        self.is_any_set_except_status() || is_vec_set(&self.statuses)
-    }
-
-    /// Check if any field is set that is not status
-    fn is_any_set_except_status(&self) -> bool {
-        self.finished.is_some()
-            || self.aired.is_some()
-            || is_string_set(&self.delay_reason)
-            || self.unset_delay.is_some()
-    }
 }
 
 /// The input object for creating a new project
@@ -923,12 +911,33 @@ async fn lock_projects(tx: &mut PgConnection, id: Ulid) -> async_graphql::Result
     Ok(locked)
 }
 
+/// Save a changed project, with an event for everything that is different now
+async fn save_changes(
+    tx: &mut PgConnection,
+    events: &mut Events,
+    batch: Ulid,
+    old: &Project,
+    project: &mut Project,
+    is_silent: impl Fn(&ProjectChange) -> bool,
+) -> async_graphql::Result<()> {
+    for change in ProjectChange::find_all(old, project) {
+        let silent = is_silent(&change);
+        events.push(
+            EventKind::ProjectChanged,
+            ProjectChangedEvent::new(project, batch, silent, change),
+        );
+    }
+    projects::save(tx, project)
+        .await
+        .db_error(GQLErrorCode::ProjectUpdateError)
+}
+
 /// Make the same change to the episodes of a project and the ones it is kept in sync with
 async fn change_episodes(
     ctx: &async_graphql::Context<'_>,
     user: &User,
     id: Ulid,
-    change: impl Fn(&mut Project) -> async_graphql::Result<ProjectUpdatedEvent>,
+    change: impl Fn(&mut Project) -> async_graphql::Result<()>,
 ) -> async_graphql::Result<ProjectGQL> {
     load_project(ctx, user, id).await?;
 
@@ -937,11 +946,12 @@ async fn change_episodes(
     refuse_archived(&locked[0])?;
 
     let mut events = events_by(user);
+    let batch = ulid_serializer::default();
     for project in &mut locked {
-        events.push(EventKind::ProjectUpdated, change(project)?);
-        projects::save(&mut tx, project)
-            .await
-            .db_error(GQLErrorCode::ProjectUpdateError)?;
+        let old = project.clone();
+        change(project)?;
+        let silent = project.id != id && project.status == ProjectStatus::Archived;
+        save_changes(&mut tx, &mut events, batch, &old, project, |_| silent).await?;
     }
     events
         .commit(tx)
@@ -1197,7 +1207,7 @@ pub async fn mutate_projects_delete(
     server_with_privilege(ctx, user, project.creator, UserPrivilege::Manager).await?;
 
     let mut tx = begin(ctx).await?;
-    lock_projects(&mut tx, *id).await?;
+    let project = lock_projects(&mut tx, *id).await?.swap_remove(0);
 
     let mut events = events_by(user);
     let syncs = collabs::find_syncs_by_projects(&mut *tx, &[*id])
@@ -1217,7 +1227,10 @@ pub async fn mutate_projects_delete(
     projects::delete(&mut tx, &[*id])
         .await
         .db_error(GQLErrorCode::ProjectDeleteError)?;
-    events.push(EventKind::ProjectDeleted, ProjectDeletedEvent::new(*id));
+    events.push(
+        EventKind::ProjectDeleted,
+        ProjectDeletedEvent::from(&project),
+    );
     events
         .commit(tx)
         .await
@@ -1254,54 +1267,31 @@ fn update_single_project(
     loaded_users: &std::collections::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User>,
     poster: Option<&ImageMetadata>,
     is_main: bool,
-) -> async_graphql::Result<(
-    showtimes_events::m::ProjectUpdatedEvent,
-    Vec<showtimes_events::m::ProjectEpisodeUpdatedEvent>,
-)> {
+) -> async_graphql::Result<()> {
     let prj_id = project.id;
     let prj_srv_id = project.creator;
 
-    let mut before_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-    let mut after_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
     if is_main {
-        // Update title
         if let Some(title) = &input.title {
-            before_project.set_title(&project.title);
             project.title = title.clone();
-            after_project.set_title(&project.title);
         }
-
-        // Update aliases
         if let Some(aliases) = &input.aliases {
-            before_project.set_aliases(&project.aliases.clone());
             project.aliases = aliases.clone();
-            after_project.set_aliases(&project.aliases.clone());
         }
-
-        // Update integrations
-        let old_integrations = project.integrations.clone();
-        if update_integrations(
+        update_integrations(
             &mut project.integrations,
             input.integrations.as_deref().unwrap_or_default(),
-        )? {
-            before_project.set_integrations(&old_integrations);
-            after_project.set_integrations(&project.integrations);
-        }
+        )?;
     }
 
     // Update roles
     if let Some(roles_update) = &input.roles {
-        before_project.set_roles(&project.roles);
-
-        let mut any_role_changes = false;
-
         for role in roles_update {
             match role.action {
                 ProjectRoleUpdateAction::Update => {
                     let find_role = project.roles.iter_mut().find(|r| r.key() == role.role.key);
                     if let Some(role_info) = find_role {
                         role_info.set_name(role.role.name.clone());
-                        any_role_changes = true;
                     }
                 }
                 ProjectRoleUpdateAction::Add => {
@@ -1322,29 +1312,18 @@ fn update_single_project(
                     ordered_roles.sort_by_key(|a| a.order());
                     let last_order = ordered_roles.last().map(|r| r.order()).unwrap_or(0);
                     project.roles.push(new_role.with_order(last_order + 1));
-                    any_role_changes = true;
                 }
                 ProjectRoleUpdateAction::Remove => {
-                    let role_count = project.roles.len();
                     project.roles.retain(|r| r.key() != role.role.key);
-                    any_role_changes |= role_count != project.roles.len();
                 }
             }
         }
 
-        if any_role_changes {
-            project.propagate_roles();
-            after_project.set_roles(&project.roles);
-        } else {
-            before_project.clear_roles();
-        }
+        project.propagate_roles();
     }
 
     // Update assignees
     if let Some(assignees_update) = &input.assignees {
-        before_project.set_assignees(&project.assignees);
-        let mut any_assignee_changes = false;
-
         for assignee in assignees_update {
             // Depending on the ID, remove or add
             let find_role = project
@@ -1374,60 +1353,20 @@ fn update_single_project(
                         role_info.set_actor(None);
                     }
                 }
-                any_assignee_changes = true;
             }
-        }
-
-        if any_assignee_changes {
-            after_project.set_assignees(&project.assignees);
-        } else {
-            before_project.clear_assignees();
         }
     }
 
     if let Some(metadata_res) = metadata {
         // Update the metadata
         for episode in &metadata_res.progress {
-            let find_episode = project.find_episode_mut(episode.number as u64);
-            match find_episode {
-                Some(db_ep) => {
-                    let mut aired_before =
-                        showtimes_events::m::ProjectUpdatedEpisodeDataEvent::updated(
-                            episode.number as u64,
-                        );
-                    if let Some(aired_at) = db_ep.aired {
-                        aired_before.set_aired(aired_at.as_second());
-                    }
-                    before_project.add_progress(aired_before);
-                    db_ep.set_aired(episode.aired_at);
-                    let mut aired_after =
-                        showtimes_events::m::ProjectUpdatedEpisodeDataEvent::updated(
-                            episode.number as u64,
-                        );
-                    if let Some(aired_at) = episode.aired_at {
-                        aired_after.set_aired(aired_at.as_second());
-                    }
-                    after_project.add_progress(aired_after);
+            let number = episode.number as u64;
+            match (project.find_episode_mut(number), episode.aired_at) {
+                (Some(db_ep), aired_at) => db_ep.set_aired(aired_at),
+                (None, Some(aired_at)) => {
+                    project.add_episode_with_number_and_airing(number, aired_at)
                 }
-                None => match episode.aired_at {
-                    Some(aired_at) => {
-                        project.add_episode_with_number_and_airing(episode.number as u64, aired_at);
-                        let mut ep_events =
-                            showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(
-                                episode.number as u64,
-                            );
-                        ep_events.set_aired(aired_at.as_second());
-                        after_project.add_progress(ep_events);
-                    }
-                    None => {
-                        project.add_episode_with_number(episode.number as u64);
-                        after_project.add_progress(
-                            showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(
-                                episode.number as u64,
-                            ),
-                        );
-                    }
-                },
+                (None, None) => project.add_episode_with_number(number),
             }
         }
 
@@ -1448,102 +1387,42 @@ fn update_single_project(
 
         for remove_ep in to_be_removed {
             project.remove_episode(remove_ep);
-            before_project.add_progress(
-                showtimes_events::m::ProjectUpdatedEpisodeDataEvent::removed(remove_ep),
-            );
         }
     }
 
     // Update progress
-    let mut progress_event: Vec<showtimes_events::m::ProjectEpisodeUpdatedEvent> = vec![];
-
-    let is_archived = project.status == showtimes_db::m::ProjectStatus::Archived;
-
-    if let Some(progress) = &input.progress {
-        for episode in progress {
-            if !episode.is_any_set() {
-                continue;
-            }
-
-            let find_episode = project.find_episode_mut(episode.number);
-            if let Some(db_ep) = find_episode {
-                let is_archived_silent = !is_main && is_archived;
-                let mut ep_event = showtimes_events::m::ProjectEpisodeUpdatedEvent::new(
-                    prj_id,
-                    db_ep.number,
-                    episode.silent || is_archived_silent,
-                );
-
-                let mut before_episode =
-                    showtimes_events::m::ProjectUpdatedEpisodeDataEvent::updated(db_ep.number);
-                let mut after_episode = before_episode.clone();
-
-                if let Some(aired) = &episode.aired {
-                    if let Some(original) = db_ep.aired {
-                        before_episode.set_aired(original.as_second());
-                    }
-                    db_ep.set_aired(Some(**aired));
-                    after_episode.set_aired(aired.as_second());
-                }
-
-                if let Some(true) = episode.unset_delay {
-                    if let Some(delay) = &db_ep.delay_reason {
-                        before_episode.set_delay_reason(delay);
-                    }
-                    db_ep.clear_delay_reason();
-                } else if let Some(delay) = &episode.delay_reason {
-                    if let Some(original) = &db_ep.delay_reason {
-                        before_episode.set_delay_reason(original);
-                    }
-                    db_ep.set_delay_reason(delay);
-                    after_episode.set_delay_reason(delay);
-                }
-
-                if let Some(finished) = episode.finished {
-                    db_ep.set_finished(finished);
-                    ep_event.set_finished(finished);
-                }
-
-                if let Some(statuses) = &episode.statuses {
-                    for status in statuses {
-                        let find_status =
-                            db_ep.statuses.iter_mut().find(|s| s.key() == status.role);
-                        if let Some(status_info) = find_status {
-                            ep_event.push_before(status_info);
-                            status_info.set_finished(status.finished);
-                            ep_event.push_after(status_info);
-                        }
-                    }
-                }
-
-                if ep_event.has_changes() {
-                    progress_event.push(ep_event);
-                }
-
-                if episode.is_any_set_except_status() {
-                    before_project.add_progress(before_episode);
-                    after_project.add_progress(after_episode);
-                }
+    for episode in input.progress.iter().flatten() {
+        let Some(db_ep) = project.find_episode_mut(episode.number) else {
+            continue;
+        };
+        if let Some(aired) = &episode.aired {
+            db_ep.set_aired(Some(**aired));
+        }
+        if let Some(true) = episode.unset_delay {
+            db_ep.clear_delay_reason();
+        } else if let Some(delay) = &episode.delay_reason {
+            db_ep.set_delay_reason(delay);
+        }
+        if let Some(finished) = episode.finished {
+            db_ep.set_finished(finished);
+        }
+        for status in episode.statuses.iter().flatten() {
+            let mut statuses = db_ep.statuses.iter_mut();
+            if let Some(status_info) = statuses.find(|s| s.key() == status.role) {
+                status_info.set_finished(status.finished);
             }
         }
     }
 
     // Update poster
     if let Some(poster) = poster {
-        before_project.set_poster_image(&project.poster.image);
         project.poster.image = poster.clone();
-        after_project.set_poster_image(&project.poster.image);
     }
-
-    // Update poster color
     if is_main && let Some(poster_color) = input.poster_color {
         project.poster.color = Some(poster_color);
     }
 
-    Ok((
-        showtimes_events::m::ProjectUpdatedEvent::new(project.id, before_project, after_project),
-        progress_event,
-    ))
+    Ok(())
 }
 
 /// Change only the status, this is how a project gets archived and back
@@ -1560,20 +1439,11 @@ async fn update_status(
         .pop()
         .ok_or_else(|| project_not_found(id))?;
 
-    let mut before = ProjectUpdatedDataEvent::default();
-    let mut after = ProjectUpdatedDataEvent::default();
-    before.set_status(project.status);
+    let old = project.clone();
     project.status = status;
-    after.set_status(project.status);
-
-    projects::save(&mut tx, &mut project)
-        .await
-        .db_error(GQLErrorCode::ProjectUpdateError)?;
     let mut events = events_by(user);
-    events.push(
-        EventKind::ProjectUpdated,
-        ProjectUpdatedEvent::new(id, before, after),
-    );
+    let batch = ulid_serializer::default();
+    save_changes(&mut tx, &mut events, batch, &old, &mut project, |_| false).await?;
     events
         .commit(tx)
         .await
@@ -1700,9 +1570,18 @@ pub async fn mutate_projects_update(
     refuse_archived(&locked[0])?;
 
     let mut events = events_by(user);
+    let batch = ulid_serializer::default();
+    let silent_episodes: Vec<u64> = input
+        .progress
+        .iter()
+        .flatten()
+        .filter(|episode| episode.silent)
+        .map(|episode| episode.number)
+        .collect();
     for project in &mut locked {
         let is_main = project.id == *id;
-        let (project_event, episode_events) = update_single_project(
+        let old = project.clone();
+        update_single_project(
             project,
             &input,
             metadata_sync.as_ref(),
@@ -1710,13 +1589,21 @@ pub async fn mutate_projects_update(
             poster.as_ref().filter(|_| is_main),
             is_main,
         )?;
-        projects::save(&mut tx, project)
-            .await
-            .db_error(GQLErrorCode::ProjectUpdateError)?;
 
-        events.push(EventKind::ProjectUpdated, project_event);
-        for event in episode_events {
-            events.push(EventKind::ProjectEpisodes, event);
+        let silent = !is_main && project.status == ProjectStatus::Archived;
+        save_changes(&mut tx, &mut events, batch, &old, project, |change| {
+            let episode = change.episode();
+            silent || episode.is_some_and(|episode| silent_episodes.contains(&episode))
+        })
+        .await?;
+        if is_main && (poster.is_some() || old.poster.color != project.poster.color) {
+            let change = ProjectChange::PosterChanged {
+                poster: project.poster.clone(),
+            };
+            events.push(
+                EventKind::ProjectChanged,
+                ProjectChangedEvent::new(project, batch, false, change),
+            );
         }
     }
     events
@@ -1730,7 +1617,7 @@ pub async fn mutate_projects_update(
 fn add_next_episodes(
     project: &mut showtimes_db::m::Project,
     count: u64,
-) -> async_graphql::Result<ProjectUpdatedEvent> {
+) -> async_graphql::Result<()> {
     // Add episodes from the last episode
     let mut sorted_episodes = project.progress.clone();
     sorted_episodes.sort();
@@ -1758,34 +1645,12 @@ fn add_next_episodes(
         })
         .collect::<Vec<showtimes_db::m::EpisodeProgress>>();
 
-    let episode_events: Vec<showtimes_events::m::ProjectUpdatedEpisodeDataEvent> = new_episodes
-        .iter()
-        .map(|episode| {
-            let mut event =
-                showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(episode.number);
-            if let Some(aired) = episode.aired {
-                event.set_aired(aired.as_second());
-            }
-
-            event
-        })
-        .collect();
-
     // Extend, sort, then replace
     sorted_episodes.extend(new_episodes);
     sorted_episodes.sort();
     project.progress = sorted_episodes;
 
-    let before_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-    let mut after_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-    after_project.set_progress(&episode_events);
-
-    Ok(ProjectUpdatedEvent::new(
-        project.id,
-        before_project,
-        after_project,
-    ))
+    Ok(())
 }
 
 pub async fn mutate_projects_episode_add_auto(
@@ -1797,54 +1662,18 @@ pub async fn mutate_projects_episode_add_auto(
     change_episodes(ctx, user, *id, |project| add_next_episodes(project, count)).await
 }
 
-fn add_episodes(
-    project: &mut showtimes_db::m::Project,
-    episodes: &[ProgressCreateInputGQL],
-) -> showtimes_events::m::ProjectUpdatedEvent {
-    let mut before_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-    let mut after_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-    // Add episodes
+fn add_episodes(project: &mut showtimes_db::m::Project, episodes: &[ProgressCreateInputGQL]) {
     for episode in episodes {
-        let exist_mut = project.find_episode_mut(episode.number);
-        if let Some(repl_mut) = exist_mut {
-            let mut aired_before =
-                showtimes_events::m::ProjectUpdatedEpisodeDataEvent::updated(repl_mut.number);
-            let mut aired_after = aired_before.clone();
-            if let Some(aired_at) = repl_mut.aired {
-                aired_before.set_aired(aired_at.as_second());
+        match (project.find_episode_mut(episode.number), &episode.aired) {
+            (Some(existing), Some(aired)) => existing.set_aired(Some(**aired)),
+            (Some(_), None) => {}
+            (None, Some(aired)) => {
+                project.add_episode_with_number_and_airing(episode.number, **aired)
             }
-            if let Some(aired) = &episode.aired {
-                repl_mut.set_aired(Some(**aired));
-            }
-            if let Some(aired_at) = repl_mut.aired {
-                aired_after.set_aired(aired_at.as_second());
-            }
-            before_project.add_progress(aired_before);
-            after_project.add_progress(aired_after);
-        } else {
-            match &episode.aired {
-                Some(aired) => {
-                    project.add_episode_with_number_and_airing(episode.number, **aired);
-                    let mut ep_events =
-                        showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(episode.number);
-                    ep_events.set_aired(aired.as_second());
-                    after_project.add_progress(ep_events);
-                }
-                None => {
-                    project.add_episode_with_number(episode.number);
-                    after_project.add_progress(
-                        showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(episode.number),
-                    );
-                }
-            }
+            (None, None) => project.add_episode_with_number(episode.number),
         }
     }
-
-    // Sort the episodes
     project.sort_progress();
-
-    showtimes_events::m::ProjectUpdatedEvent::new(project.id, before_project, after_project)
 }
 
 pub async fn mutate_projects_episode_add_manual(
@@ -1854,39 +1683,10 @@ pub async fn mutate_projects_episode_add_manual(
     episodes: &[ProgressCreateInputGQL],
 ) -> async_graphql::Result<ProjectGQL> {
     change_episodes(ctx, user, *id, |project| {
-        Ok(add_episodes(project, episodes))
+        add_episodes(project, episodes);
+        Ok(())
     })
     .await
-}
-
-fn remove_episodes(
-    project: &mut showtimes_db::m::Project,
-    episodes: &[u64],
-) -> showtimes_events::m::ProjectUpdatedEvent {
-    let mut to_be_removed: Vec<u64> = vec![];
-    let mut before_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-    for episode in episodes {
-        let find_episode = project.find_episode(*episode);
-        if find_episode.is_some() {
-            to_be_removed.push(*episode);
-            before_project.add_progress(
-                showtimes_events::m::ProjectUpdatedEpisodeDataEvent::removed(*episode),
-            );
-        }
-    }
-
-    // Remove episodes marked
-    project
-        .progress
-        .retain(|ep| !to_be_removed.contains(&ep.number));
-
-    // Sort the episodes
-    project.sort_progress();
-
-    let after_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-    showtimes_events::m::ProjectUpdatedEvent::new(project.id, before_project, after_project)
 }
 
 pub async fn mutate_projects_episode_remove(
@@ -1896,7 +1696,8 @@ pub async fn mutate_projects_episode_remove(
     episodes: &[u64],
 ) -> async_graphql::Result<ProjectGQL> {
     change_episodes(ctx, user, *id, |project| {
-        Ok(remove_episodes(project, episodes))
+        project.progress.retain(|ep| !episodes.contains(&ep.number));
+        Ok(())
     })
     .await
 }

@@ -68,3 +68,10 @@ What changed, was replaced or was removed. Newest phase last.
 - The images for servers and projects without their own are stored when the server starts, and served at `/invalids`.
 - A post counts as sent when its ID or its link is known. The old bot only remembered links.
 - `tools/backup_fsrss.py` of the bot also saves the links of posts that were sent already.
+
+## Finer project events
+
+- One event for each thing that changes in a project, instead of one with everything before and after. They are found in
+  one place, `ProjectChange::find_all`, by comparing the project before and after a mutation. So a mutation cannot
+  forget one, and saving something that is the same already makes none.
+- What it looks like in the API is in [06](06-api-changes.md).

@@ -10,6 +10,7 @@ use showtimes_db::{
 };
 use showtimes_events::m::{
     CollabAcceptedEvent, CollabCreatedEvent, CollabRejectedEvent, CollabRetractedEvent, EventKind,
+    ProjectCreatedEvent,
 };
 use showtimes_gql_common::{
     DbErrorExt, GQLErrorCode, OkResponse, UlidGQL,
@@ -154,6 +155,7 @@ pub async fn mutate_collaborations_accept(
         found.cloned().ok_or_else(|| project_not_found(id))
     };
 
+    let mut events = events_by(user);
     let source = find(invite.source.project)?;
     let target = match invite.target.project {
         Some(target) => find(target)?,
@@ -162,6 +164,7 @@ pub async fn mutate_collaborations_accept(
             projects::save(&mut tx, &mut copy)
                 .await
                 .db_error(GQLErrorCode::ProjectCreateError)?;
+            events.push(EventKind::ProjectCreated, ProjectCreatedEvent::from(&copy));
             copy
         }
     };
@@ -193,7 +196,6 @@ pub async fn mutate_collaborations_accept(
         .await
         .db_error(GQLErrorCode::ServerSyncCreateError)?;
 
-    let mut events = events_by(user);
     events.push(
         EventKind::CollaborationAccepted,
         CollabAcceptedEvent::new(invite.id, sync.id),

@@ -15,8 +15,7 @@ use showtimes_gql_events_models::collaborations::{
 };
 use showtimes_gql_events_models::prelude::EventGQL;
 use showtimes_gql_events_models::projects::{
-    ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL, ProjectEpisodeUpdatedEventDataGQL,
-    ProjectUpdatedEventDataGQL,
+    ProjectChangedEventDataGQL, ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL,
 };
 use showtimes_gql_events_models::rss::RSSEventGQL;
 use showtimes_gql_events_models::servers::{
@@ -188,39 +187,22 @@ impl SubscriptionRoot {
         )
     }
 
-    /// Watch for project updates events
+    /// Watch for everything that changes in projects
     #[graphql(
-        name = "watchProjectUpdated",
+        name = "watchProjectChanged",
         guard = "guard::AuthUserMinimumGuard::new(UserKindGQL::Admin)",
         visible = "guard::visible_minimum_admin"
     )]
-    async fn watch_project_updated(
+    async fn watch_project_changed(
         &self,
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
-    ) -> impl Stream<Item = EventGQL<ProjectUpdatedEventDataGQL>> + use<> {
-        stream_events::<showtimes_events::m::ProjectUpdatedEvent, ProjectUpdatedEventDataGQL>(
+    ) -> impl Stream<Item = EventGQL<ProjectChangedEventDataGQL>> + use<> {
+        stream_events::<showtimes_events::m::ProjectChangedEvent, ProjectChangedEventDataGQL>(
             ctx,
             id,
-            showtimes_events::m::EventKind::ProjectUpdated,
+            showtimes_events::m::EventKind::ProjectChanged,
         )
-    }
-
-    /// Watch for project episodes update events
-    #[graphql(
-        name = "watchProjectEpisodeUpdated",
-        guard = "guard::AuthUserMinimumGuard::new(UserKindGQL::Admin)",
-        visible = "guard::visible_minimum_admin"
-    )]
-    async fn watch_project_episode_updated(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
-    ) -> impl Stream<Item = EventGQL<ProjectEpisodeUpdatedEventDataGQL>> + use<> {
-        stream_events::<
-            showtimes_events::m::ProjectEpisodeUpdatedEvent,
-            ProjectEpisodeUpdatedEventDataGQL,
-        >(ctx, id, showtimes_events::m::EventKind::ProjectEpisodes)
     }
 
     /// Watch for project deleted events
