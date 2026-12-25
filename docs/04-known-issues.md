@@ -85,6 +85,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Fields with an underscore, like `{media_thumbnail}`, do not work in a message | `showtimes_rss/src/template.rs` | Fixed, phase 3 |
 | Everything after a single `{` or `}` in a message is not filled in | `showtimes_rss/src/template.rs` | Fixed, phase 3 |
 | Imported feeds without a message send the default one, and their embeds get an author | `showtimes/src/import/rss.rs` | Fixed, phase 4 |
+| The message of a feed cannot be removed | `mutations/src/rss.rs` | Fixed, phase 4 |
 
 ## Speed
 

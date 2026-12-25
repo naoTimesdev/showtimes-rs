@@ -639,6 +639,15 @@ async fn premium_decides_how_many_feeds_are_enabled(db: DatabaseShared) {
         feeds[2].id
     );
     assert_eq!(api.run(&owner, &enable).await, Err(7024));
+    // An empty message sends only the embed
+    let silence = format!(
+        r#"mutation {{ updateRssFeed(id: "{}", input: {{ display: {{ message: "" }} }}) {{
+            display {{ message }}
+        }} }}"#,
+        feeds[2].id
+    );
+    let silenced = api.run(&owner, &silence).await.unwrap();
+    assert_eq!(silenced["updateRssFeed"]["display"]["message"], json!(null));
 
     let give = |seconds: i64| {
         format!(

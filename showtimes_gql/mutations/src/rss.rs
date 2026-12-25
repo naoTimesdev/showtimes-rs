@@ -160,7 +160,8 @@ impl RSSFeedDisplayUpdateInputGQL {
     /// Check if any field is set
     fn is_any_set(&self) -> bool {
         let is_embed_set = self.embed.as_ref().is_some_and(|d| d.is_any_set());
-        is_string_set(&self.message) || self.unset_embed.is_some() || is_embed_set
+        // An empty message removes it
+        self.message.is_some() || self.unset_embed.is_some() || is_embed_set
     }
 }
 
