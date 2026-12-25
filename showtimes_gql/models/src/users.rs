@@ -79,10 +79,14 @@ impl UserGQL {
     }
 
     /// The connected Discord user, this will be `null` if you're not *this* user.
-    async fn discord(&self) -> Option<DiscordUserGQL> {
+    async fn discord(&self, ctx: &async_graphql::Context<'_>) -> Option<DiscordUserGQL> {
+        // The bot needs this for everyone, also inside of a server or project
+        let is_staff = ctx
+            .data_opt::<showtimes_db::m::User>()
+            .is_some_and(|user| user.kind != UserKind::User);
         self.discord
             .as_ref()
-            .filter(|_| self.is_private_visible())
+            .filter(|_| is_staff || self.is_private_visible())
             .map(|discord| DiscordUserGQL {
                 id: discord.id.clone(),
                 username: discord.username.clone(),

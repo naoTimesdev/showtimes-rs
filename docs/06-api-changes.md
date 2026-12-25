@@ -35,7 +35,8 @@ The rules are in [09](09-accounts-and-login.md).
 - Passkeys in the browser: give `options` to `PublicKeyCredential.parseCreationOptionsFromJSON` (or
   `parseRequestOptionsFromJSON` for a login), and send `credential.toJSON()` back with `token`.
 - Discord returns to the same page after a login and after connecting. The UI has to remember which one it started.
-- `User` has `email`, `emailVerified`, `hasPassword`, `discord` and `passkeys`. They are `null` for other users.
+- `User` has `email`, `emailVerified`, `hasPassword`, `discord` and `passkeys`. They are `null` for other users,
+  but the master key and admins of Showtimes always see `discord`.
 - New error codes: `105` too many attempts, `1020` wrong email or password, `1021` log in with the password and connect
   Discord, `1022` another Discord user is connected, `1023` the Discord user belongs to an account with a password,
   `1024` the server cannot send emails, `1025` it has no passkeys, `1026` the passkey is unknown or was refused.

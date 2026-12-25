@@ -892,7 +892,7 @@ async fn the_bot_finds_servers_and_people_by_discord_id(db: DatabaseShared) {
         format!(
             r#"mutation {{ createServer(input: {{ name: "A server", owner: {}, integrations: [
                 {{ id: "{guild}", kind: DISCORD_GUILD, action: ADD }}
-            ] }}) {{ owners {{ user {{ id }} }} }} }}"#,
+            ] }}) {{ id owners {{ user {{ id }} }} }} }}"#,
             first["ensureDiscordUser"]["id"]
         )
     };
@@ -902,6 +902,25 @@ async fn the_bot_finds_servers_and_people_by_discord_id(db: DatabaseShared) {
         created["createServer"]["owners"][0]["user"]["id"],
         first["ensureDiscordUser"]["id"]
     );
+
+    // It also knows people by their Discord ID, other members do not see it
+    let member = api.user("member").await;
+    let add = format!(
+        r#"mutation {{ setServerMember(id: {}, userId: "{}", privilege: MANAGER) {{ id }} }}"#,
+        created["createServer"]["id"], member.id
+    );
+    api.run(&bot, &add).await.unwrap();
+    let query = format!(
+        "{{ servers(ids: [{}]) {{ nodes {{ owners {{ user {{ discord {{ id }} }} }} }} }} }}",
+        created["createServer"]["id"]
+    );
+    for (user, expected) in [(&bot, json!({ "id": "1" })), (&member, json!(null))] {
+        let found = api.run(user, &query).await.unwrap();
+        assert_eq!(
+            found["servers"]["nodes"][0]["owners"][0]["user"]["discord"],
+            expected
+        );
+    }
 }
 
 /// The bot has the rights to change all of FansubDB
