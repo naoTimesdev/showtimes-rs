@@ -8,7 +8,8 @@ use nom::{
     IResult, Parser,
     branch::alt,
     bytes::complete::tag,
-    character::complete::{alphanumeric1, digit1},
+    bytes::complete::{take, take_while1},
+    character::complete::digit1,
     combinator::{map, map_res, value},
     multi::many0,
     sequence::delimited,
@@ -127,17 +128,22 @@ fn take_until0_multiple<'a>(
 ///
 /// To escape use `{{` and `}}`
 pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, TemplateError> {
+    /// The names of the fields, some of them have an underscore
+    fn field_name(input: &str) -> IResult<&str, &str> {
+        take_while1(|c: char| c.is_ascii_alphanumeric() || c == '_').parse(input)
+    }
+
     fn parse_template_token_other(input: &str) -> IResult<&str, Template<'_>> {
         alt((
             map_res(digit1, |s: &str| s.parse().map(Template::Indexed)),
-            map(alphanumeric1, Template::Named),
+            map(field_name, Template::Named),
         ))
         .parse(input)
     }
 
     fn parse_template_token(input: &str) -> IResult<&str, Template<'_>> {
         let (rest, token) =
-            alt((tag("{}"), delimited(tag("{"), alphanumeric1, tag("}")))).parse(input)?;
+            alt((tag("{}"), delimited(tag("{"), field_name, tag("}")))).parse(input)?;
 
         if token == "{}" {
             Ok((rest, Template::Empty))
@@ -160,6 +166,11 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
         value(TemplateToken::Escaped('}'), tag("}}")).parse(input)
     }
 
+    /// A `{` or `}` that is not part of a template is just text
+    fn map_lonely(input: &str) -> IResult<&str, TemplateToken<'_>> {
+        map(take(1usize), TemplateToken::Standard).parse(input)
+    }
+
     fn map_standard(input: &str) -> IResult<&str, TemplateToken<'_>> {
         map(
             take_until0_multiple(&["{", "}", "{{", "}}"]),
@@ -177,13 +188,17 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
             )));
         }
 
-        let (rest, token) = alt((
-            map_escaped_open,
-            map_escaped_close,
-            map_template,
-            map_standard,
-        ))
-        .parse(input)?;
+        let (rest, token) = if input.starts_with(['{', '}']) {
+            alt((
+                map_escaped_open,
+                map_escaped_close,
+                map_template,
+                map_lonely,
+            ))
+            .parse(input)?
+        } else {
+            map_standard(input)?
+        };
 
         Ok((rest, token))
     }
@@ -382,6 +397,15 @@ mod tests {
                 TemplateToken::Standard(" final key"),
             ]
         );
+    }
+
+    #[test]
+    fn names_with_underscores_and_lonely_brackets() {
+        let kwargs = BTreeMap::from([("media_thumbnail".to_string(), "a.png")]);
+        let format = |text| format_text(text, &[], &kwargs).unwrap();
+        assert_eq!(format("{media_thumbnail}"), "a.png");
+        assert_eq!(format("{no_field} :{ } {a b}"), "{no_field} :{ } {a b}");
+        assert_eq!(format("}{media_thumbnail}{"), "}a.png{");
     }
 
     #[test]

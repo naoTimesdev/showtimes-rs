@@ -75,6 +75,8 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Changing the integrations of a feed checks those of the server | `mutations/src/rss.rs` | Fixed, phase 1 |
 | A feed that never answers is never given up on | `showtimes_rss/src/lib.rs` | Fixed, phase 1 |
 | Links in the text of an entry lose their address | `showtimes_rss/src/markdown.rs` | Fixed, phase 1 |
+| Fields with an underscore, like `{media_thumbnail}`, do not work in a message | `showtimes_rss/src/template.rs` | Fixed, phase 3 |
+| Everything after a single `{` or `}` in a message is not filled in | `showtimes_rss/src/template.rs` | Fixed, phase 3 |
 
 ## Speed
 
