@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use async_graphql::{Context, InputObject};
+use async_graphql::{Context, InputObject, Json};
 use showtimes_db::{
-    m::{DiscordUser, User},
+    m::{DiscordUser, Passkey, User},
+    passkeys,
     sqlx::{Postgres, Transaction},
     users,
 };
@@ -14,15 +15,18 @@ use showtimes_events::m::{
 use showtimes_gql_common::{
     ClientIp, DbErrorExt, GQLErrorCode, GQLErrorExt, OkResponse, errors::GQLError,
 };
-use showtimes_gql_models::users::{AccountMergeGQL, ConnectDiscordGQL, UserGQL, UserSessionGQL};
+use showtimes_gql_models::users::{
+    AccountMergeGQL, ConnectDiscordGQL, PasskeyChallengeGQL, PasskeyGQL, UserGQL, UserSessionGQL,
+};
 use showtimes_session::{
     ShowtimesAudience, ShowtimesUserClaims,
     mail::{Mailer, parse_address},
     manager::{SharedSessionManager, TokenKind},
     oauth2::discord::{DiscordClient, DiscordUser as DiscordProfile},
+    passkey::{self, Passkeys},
     password,
 };
-use showtimes_shared::ulid::Ulid;
+use showtimes_shared::{ulid::Ulid, ulid_serializer, ulid_to_uuid};
 
 use crate::{begin, events_by, users::lock_user};
 
@@ -224,6 +228,21 @@ pub async fn login(
     }
 }
 
+/// Someone who took over a session must not be able to stay, so changing how to log in needs the
+/// password if there is one
+async fn check_current_password(user: &User, current: Option<String>) -> async_graphql::Result<()> {
+    if user.password_hash.is_some()
+        && !password::verify(current.unwrap_or_default(), user.password_hash.clone()).await
+    {
+        return GQLError::new(
+            "The current password is wrong",
+            GQLErrorCode::UserWrongCredentials,
+        )
+        .into();
+    }
+    Ok(())
+}
+
 pub async fn set_password(
     ctx: &Context<'_>,
     requester: &User,
@@ -238,15 +257,7 @@ pub async fn set_password(
 
     let mut tx = begin(ctx).await?;
     let mut user = lock_user(&mut tx, requester.id).await?;
-    if user.password_hash.is_some()
-        && !password::verify(current.unwrap_or_default(), user.password_hash.clone()).await
-    {
-        return GQLError::new(
-            "The current password is wrong",
-            GQLErrorCode::UserWrongCredentials,
-        )
-        .into();
-    }
+    check_current_password(&user, current).await?;
     let is_new_email = email.is_some() && email != user.email;
     if is_new_email {
         user.email = email;
@@ -328,10 +339,19 @@ pub async fn verify_email(ctx: &Context<'_>, token: String) -> async_graphql::Re
 
 /// Whoever reads the emails may take over the account.
 ///
-/// Someone could have registered with the address of another person and connected their own Discord
-/// or made an API key. Those would still work after the reset, so that needs a verified address.
-fn can_reset_password(user: &User) -> bool {
-    user.email_verified_at.is_some() || (user.discord_meta.is_none() && user.api_key.is_empty())
+/// Someone could have registered with the address of another person and connected their own Discord,
+/// or added a passkey or an API key. Those would still work after the reset, so that needs a
+/// verified address.
+async fn can_reset_password(
+    db: impl showtimes_db::sqlx::PgExecutor<'_>,
+    user: &User,
+) -> showtimes_db::sqlx::Result<bool> {
+    if user.email_verified_at.is_some() {
+        return Ok(true);
+    }
+    Ok(user.discord_meta.is_none()
+        && user.api_key.is_empty()
+        && passkeys::find_by_user(db, user.id).await?.is_empty())
 }
 
 pub async fn request_password_reset(
@@ -349,8 +369,9 @@ pub async fn request_password_reset(
     tokio::spawn(async move {
         let sending = async {
             let user = users::find_by_email(&db, &email).await?;
-            if let Some(user) = user.filter(can_reset_password)
+            if let Some(user) = user
                 && let Some(email) = &user.email
+                && can_reset_password(&db, &user).await?
             {
                 let token = sessions
                     .create_token(TokenKind::ResetPassword, user.id, email)
@@ -379,7 +400,11 @@ pub async fn reset_password(
     let mut tx = begin(ctx).await?;
     let mut user = lock_user(&mut tx, id).await?;
     // Both could have changed since
-    if user.email != Some(email) || !can_reset_password(&user) {
+    if user.email != Some(email)
+        || !can_reset_password(&mut *tx, &user)
+            .await
+            .db_error(GQLErrorCode::UserRequestFails)?
+    {
         return invalid_token().into();
     }
     user.password_hash = Some(hash);
@@ -724,4 +749,171 @@ pub async fn disconnect_discord(
     }
     let requester = (&user).into();
     Ok(UserGQL::from(user).with_requester(requester))
+}
+
+fn need_passkeys<'a>(ctx: &Context<'a>) -> async_graphql::Result<&'a Passkeys> {
+    Ok(ctx.data_opt::<Passkeys>().ok_or_else(|| {
+        GQLError::new(
+            "This server has no passkeys",
+            GQLErrorCode::PasskeyNotAvailable,
+        )
+    })?)
+}
+
+fn passkey_refused() -> GQLError {
+    GQLError::new(
+        "This passkey is unknown or was refused",
+        GQLErrorCode::PasskeyRefused,
+    )
+}
+
+pub async fn start_passkey_registration(
+    ctx: &Context<'_>,
+    requester: &User,
+    current: Option<String>,
+) -> async_graphql::Result<PasskeyChallengeGQL> {
+    let checker = need_passkeys(ctx)?;
+    let id = requester.id.to_string();
+    limit(ctx, "password", &id, 10, 15 * MINUTE).await?;
+
+    let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+    // Not the user of the request: that can be one that does not exist, for the master key
+    let user = users::find_by_ids(db, &[requester.id])
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?
+        .pop()
+        .ok_or_else(|| GQLError::new("User not found", GQLErrorCode::UserNotFound))?;
+    check_current_password(&user, current).await?;
+    let known = passkeys::find_by_user(db, user.id)
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?;
+    if known.len() >= 20 {
+        return GQLError::new(
+            "Too many passkeys, remove one first",
+            GQLErrorCode::InvalidRequest,
+        )
+        .into();
+    }
+
+    let known: Vec<_> = known.iter().map(|p| p.credential_id.as_slice()).collect();
+    let (options, challenge) = checker
+        .start_registration(ulid_to_uuid(user.id).as_bytes(), &user.username, &known)
+        .map_err(|err| GQLError::new(err.to_string(), GQLErrorCode::InternalServerError))?;
+    let token = sessions(ctx)
+        .create_token(TokenKind::AddPasskey, user.id, &challenge)
+        .await
+        .extend_error(GQLErrorCode::SessionError, |_| {})?;
+    Ok(PasskeyChallengeGQL {
+        token,
+        options: Json(options),
+    })
+}
+
+pub async fn finish_passkey_registration(
+    ctx: &Context<'_>,
+    requester: &User,
+    token: String,
+    credential: serde_json::Value,
+    name: String,
+) -> async_graphql::Result<PasskeyGQL> {
+    let checker = need_passkeys(ctx)?;
+    let (id, challenge) = take_token::<String>(ctx, TokenKind::AddPasskey, &token).await?;
+    if id != requester.id {
+        return invalid_token().into();
+    }
+    let new = checker
+        .finish_registration(&credential, &challenge)
+        .map_err(|err| {
+            tracing::warn!("New passkey of user {id} was refused: {err}");
+            passkey_refused()
+        })?;
+
+    let passkey = Passkey {
+        id: ulid_serializer::default(),
+        user: id,
+        name,
+        credential_id: new.credential_id,
+        public_key: new.public_key,
+        counter: new.counter,
+        created: jiff::Timestamp::now(),
+        last_used: None,
+    };
+    let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+    passkeys::save(db, &passkey)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    Ok(passkey.into())
+}
+
+pub async fn start_passkey_login(ctx: &Context<'_>) -> async_graphql::Result<PasskeyChallengeGQL> {
+    let checker = need_passkeys(ctx)?;
+    // More than the others, a login page can ask for one before anyone wants to log in
+    limit_ip(ctx, "passkey-start", 200).await?;
+    let (options, challenge) = checker
+        .start_login()
+        .map_err(|err| GQLError::new(err.to_string(), GQLErrorCode::InternalServerError))?;
+    let token = sessions(ctx)
+        .create_token(
+            TokenKind::LoginPasskey,
+            ulid_serializer::default(),
+            &challenge,
+        )
+        .await
+        .extend_error(GQLErrorCode::SessionError, |_| {})?;
+    Ok(PasskeyChallengeGQL {
+        token,
+        options: Json(options),
+    })
+}
+
+pub async fn login_passkey(
+    ctx: &Context<'_>,
+    token: String,
+    credential: serde_json::Value,
+) -> async_graphql::Result<UserSessionGQL> {
+    let checker = need_passkeys(ctx)?;
+    limit_ip(ctx, "passkey", 50).await?;
+    let (_, challenge) = take_token::<String>(ctx, TokenKind::LoginPasskey, &token).await?;
+    let credential_id = passkey::credential_id(&credential).ok_or_else(passkey_refused)?;
+
+    let mut tx = begin(ctx).await?;
+    let mut saved = passkeys::find_for_update(&mut *tx, &credential_id)
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?
+        .ok_or_else(passkey_refused)?;
+    saved.counter = checker
+        .finish_login(&credential, &challenge, &saved.public_key, saved.counter)
+        .map_err(|err| {
+            tracing::warn!("Passkey {} was refused: {err}", saved.id);
+            passkey_refused()
+        })?;
+    saved.last_used = Some(jiff::Timestamp::now());
+    passkeys::save(&mut *tx, &saved)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    let user = users::find_by_ids(&mut *tx, &[saved.user])
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?
+        .pop()
+        .ok_or_else(passkey_refused)?;
+    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
+
+    start_session(ctx, &user, true).await
+}
+
+pub async fn remove_passkey(
+    ctx: &Context<'_>,
+    requester: &User,
+    id: Ulid,
+) -> async_graphql::Result<OkResponse> {
+    // There is always another way to log in: accounts start with a password or Discord, and
+    // Discord can only be disconnected when there is a password
+    let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+    let removed = passkeys::delete(db, requester.id, id)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    if !removed {
+        return Err(passkey_refused().into());
+    }
+    Ok(OkResponse::ok("The passkey is removed"))
 }

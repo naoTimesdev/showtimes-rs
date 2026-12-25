@@ -33,6 +33,21 @@ CREATE TABLE user_api_keys (
 );
 CREATE INDEX user_api_keys_user_id_idx ON user_api_keys (user_id);
 
+CREATE TABLE user_passkeys (
+    id            uuid PRIMARY KEY,
+    user_id       uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+    name          text NOT NULL,
+    -- Chosen by the device, the only thing known about a login before it is checked
+    credential_id bytea NOT NULL UNIQUE,
+    -- DER SubjectPublicKeyInfo
+    public_key    bytea NOT NULL,
+    -- How often it was used, to notice copies
+    counter       bigint NOT NULL,
+    created       timestamptz NOT NULL,
+    last_used     timestamptz
+);
+CREATE INDEX user_passkeys_user_id_idx ON user_passkeys (user_id);
+
 CREATE TABLE servers (
     id           uuid PRIMARY KEY,
     name         text NOT NULL,

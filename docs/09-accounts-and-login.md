@@ -39,6 +39,17 @@ One transaction. The signed-in account stays. It receives memberships (higher pr
 role assignments, API keys and the higher account kind. The other user is deleted and its sessions end. Old events keep
 the old ID, and a `UserMerged` event records the mapping.
 
+## Passkeys
+
+- Anyone who can log in can add passkeys, up to 20. If the account has a password, adding one asks for it, so that someone
+  who only took over a session cannot stay.
+- Logging in needs no name or email: the device knows which account it is for.
+- They are an extra way to log in, not the only one. An account starts with a password or Discord, so removing a passkey or
+  losing the device never locks anyone out.
+- They only work on the domain of `ui_url`. **Decide on the final domain before people add passkeys**: changing it makes
+  all of them useless. Staging has its own domain, so passkeys from there do not work in production.
+- A merge moves them to the account that stays.
+
 ## Rules
 
 - The OAuth `state` is tied to the signed-in user, so nobody can attach their Discord to another person's account.
@@ -47,7 +58,7 @@ the old ID, and a `UserMerged` event records the mapping.
   time. Attempts are limited per IP and per email. Changing or resetting a password ends the other sessions.
 - Attempts within 15 minutes: 10 for each email and 50 for each IP to log in, 10 registrations for each IP. **Behind a
   reverse proxy set `trusted_proxy = true`**, otherwise everyone counts as the same IP.
-- A password can be reset with an unverified address only if the account has no Discord and no API keys. Otherwise someone
+- A password can be reset with an unverified address only if the account has no Discord, passkeys or API keys. Otherwise someone
   could register with the address of another person, connect their own Discord, and wait.
 - An address that is on an account cannot be registered again, also when it is not verified. An admin has to help then.
 - Email is optional (SMTP). Without it, registration and login work, but addresses stay unverified and a forgotten

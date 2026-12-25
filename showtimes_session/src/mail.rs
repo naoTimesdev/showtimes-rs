@@ -27,11 +27,11 @@ pub struct Mailer {
 
 impl Mailer {
     /// Create a new mailer, this does not connect yet
-    pub fn new(config: &Email) -> Result<Self, MailError> {
+    pub fn new(config: &Email, ui_url: &str) -> Result<Self, MailError> {
         Ok(Self {
             transport: AsyncSmtpTransport::<Tokio1Executor>::from_url(&config.smtp_url)?.build(),
             from: config.from.parse()?,
-            ui_url: config.ui_url.trim_end_matches('/').into(),
+            ui_url: ui_url.trim_end_matches('/').into(),
         })
     }
 

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub mod mail;
 pub mod manager;
 pub mod oauth2;
+pub mod passkey;
 pub mod password;
 pub mod signer;
 

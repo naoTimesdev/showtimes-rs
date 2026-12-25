@@ -3584,6 +3584,7 @@ version = "0.1.0"
 dependencies = [
  "async-graphql",
  "jiff",
+ "serde_json",
  "showtimes-db",
  "showtimes-derive",
  "showtimes-gql-common",
@@ -3598,7 +3599,9 @@ name = "showtimes-gql-mutations"
 version = "0.1.0"
 dependencies = [
  "async-graphql",
+ "aws-lc-rs",
  "axum",
+ "base64 0.23.1",
  "jiff",
  "redis",
  "reqwest",
@@ -3621,6 +3624,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3688,6 +3692,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
+ "base64 0.23.1",
  "jiff",
  "jsonwebtoken",
  "lettre",

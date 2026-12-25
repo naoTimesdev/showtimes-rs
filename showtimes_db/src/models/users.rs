@@ -321,6 +321,23 @@ impl User {
     }
 }
 
+/// A passkey that a user can log in with
+#[derive(Debug, Clone)]
+pub struct Passkey {
+    pub id: showtimes_shared::ulid::Ulid,
+    pub user: showtimes_shared::ulid::Ulid,
+    /// The name that the user gave it
+    pub name: String,
+    /// The ID that the device gave it
+    pub credential_id: Vec<u8>,
+    /// The public key, as a DER `SubjectPublicKeyInfo`
+    pub public_key: Vec<u8>,
+    /// How often it was used, always 0 for the ones that are synced between devices
+    pub counter: u32,
+    pub created: jiff::Timestamp,
+    pub last_used: Option<jiff::Timestamp>,
+}
+
 #[derive(Debug, Clone)]
 pub enum APIKeyHashed {
     Unhashed(showtimes_shared::APIKey),

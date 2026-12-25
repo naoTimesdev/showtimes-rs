@@ -234,7 +234,7 @@ pub async fn insert_placeholder(db: impl PgExecutor<'_>, user: &User) -> sqlx::R
     .map(|result| result.rows_affected() == 1)
 }
 
-/// Move the memberships and roles of one user to another, then delete the first one.
+/// Move the memberships, roles and passkeys of one user to another, then delete the first one.
 ///
 /// The rest of the user (API keys, Discord, ...) is part of [`User`]: change and save `keep` after
 /// this. Both have to be locked with [`find_for_update`].
@@ -272,6 +272,11 @@ pub async fn merge(db: &mut PgConnection, keep: Ulid, gone: Ulid) -> sqlx::Resul
     .execute(&mut *db)
     .await?;
     sqlx::query("UPDATE project_roles SET assignee_id = $1 WHERE assignee_id = $2")
+        .bind(keep)
+        .bind(gone)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("UPDATE user_passkeys SET user_id = $1 WHERE user_id = $2")
         .bind(keep)
         .bind(gone)
         .execute(&mut *db)

@@ -29,6 +29,10 @@ pub enum TokenKind {
     ResetPassword,
     /// Merge another account into this one
     MergeAccount,
+    /// Create a passkey, with the challenge that was sent
+    AddPasskey,
+    /// Log in with a passkey. Nobody knows yet who it is, so this is for a random ID
+    LoginPasskey,
 }
 
 impl TokenKind {
@@ -37,6 +41,8 @@ impl TokenKind {
             Self::VerifyEmail => "verify-email",
             Self::ResetPassword => "reset-password",
             Self::MergeAccount => "merge-account",
+            Self::AddPasskey => "add-passkey",
+            Self::LoginPasskey => "login-passkey",
         };
         format!("showtimes:token:{name}:{user}")
     }
@@ -46,6 +52,7 @@ impl TokenKind {
             Self::VerifyEmail => 24 * 60 * 60,
             Self::ResetPassword => 60 * 60,
             Self::MergeAccount => 10 * 60,
+            Self::AddPasskey | Self::LoginPasskey => 5 * 60,
         }
     }
 }

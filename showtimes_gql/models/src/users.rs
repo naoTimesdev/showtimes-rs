@@ -95,6 +95,21 @@ impl UserGQL {
         self.registered
     }
 
+    /// The passkeys to log in with, this will be `null` if you're not *this* user.
+    async fn passkeys(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<Vec<PasskeyGQL>>> {
+        if !self.is_private_visible() {
+            return Ok(None);
+        }
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        let passkeys = showtimes_db::passkeys::find_by_user(db, self.id)
+            .await
+            .db_error(GQLErrorCode::UserRequestFails)?;
+        Ok(Some(passkeys.into_iter().map(PasskeyGQL::from).collect()))
+    }
+
     /// The user's avatar
     async fn avatar(&self) -> Option<ImageMetadataGQL> {
         self.avatar.clone().map(|a| a.into())
@@ -312,4 +327,39 @@ impl ConnectDiscordGQL {
     pub fn new(user: UserGQL, merge: Option<AccountMergeGQL>) -> Self {
         Self { user, merge }
     }
+}
+
+/// A passkey to log in with
+#[derive(SimpleObject)]
+pub struct PasskeyGQL {
+    /// The ID, to remove it
+    id: UlidGQL,
+    /// The name that the user gave it
+    name: String,
+    /// When it was added
+    created: DateTimeGQL,
+    /// When it was used to log in the last time
+    #[graphql(name = "lastUsed")]
+    last_used: Option<DateTimeGQL>,
+}
+
+impl From<showtimes_db::m::Passkey> for PasskeyGQL {
+    fn from(passkey: showtimes_db::m::Passkey) -> Self {
+        Self {
+            id: passkey.id.into(),
+            name: passkey.name,
+            created: passkey.created.into(),
+            last_used: passkey.last_used.map(DateTimeGQL::from),
+        }
+    }
+}
+
+/// A challenge for the passkey of a user
+#[derive(SimpleObject)]
+pub struct PasskeyChallengeGQL {
+    /// Send this back together with the answer of the browser, it works once and for 5 minutes
+    pub token: String,
+    /// The options for `PublicKeyCredential.parseCreationOptionsFromJSON` or
+    /// `parseRequestOptionsFromJSON` in the browser
+    pub options: async_graphql::Json<serde_json::Value>,
 }

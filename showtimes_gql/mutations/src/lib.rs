@@ -26,7 +26,9 @@ use showtimes_gql_models::{
     projects::ProjectGQL,
     rss::RSSFeedGQL,
     servers::{ServerGQL, ServerPremiumGQL, UserPrivilegeGQL},
-    users::{APIKeyDataGQL, ConnectDiscordGQL, UserGQL, UserSessionGQL},
+    users::{
+        APIKeyDataGQL, ConnectDiscordGQL, PasskeyChallengeGQL, PasskeyGQL, UserGQL, UserSessionGQL,
+    },
 };
 use showtimes_session::{ShowtimesUserSession, manager::SharedSessionManager};
 
@@ -151,6 +153,84 @@ impl MutationRoot {
         password: String,
     ) -> async_graphql::Result<UserSessionGQL> {
         accounts::reset_password(ctx, token, password).await
+    }
+
+    /// Start to add a passkey to this account
+    #[graphql(
+        name = "startPasskeyRegistration",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn start_passkey_registration(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(
+            name = "currentPassword",
+            desc = "The current password, needed if there is one",
+            validator(chars_max_length = 128)
+        )]
+        current_password: Option<String>,
+    ) -> async_graphql::Result<PasskeyChallengeGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::start_passkey_registration(ctx, user, current_password).await
+    }
+
+    /// Add the passkey that the browser created
+    #[graphql(
+        name = "finishPasskeyRegistration",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn finish_passkey_registration(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The token from `startPasskeyRegistration`")] token: String,
+        #[graphql(desc = "The answer of the browser, from `credential.toJSON()`")]
+        credential: async_graphql::Json<serde_json::Value>,
+        #[graphql(
+            desc = "A name to recognize it later",
+            validator(min_length = 1, chars_max_length = 64)
+        )]
+        name: String,
+    ) -> async_graphql::Result<PasskeyGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::finish_passkey_registration(ctx, user, token, credential.0, name).await
+    }
+
+    /// Remove a passkey from this account
+    #[graphql(
+        name = "removePasskey",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn remove_passkey(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The passkey ID")] id: showtimes_gql_common::UlidGQL,
+    ) -> async_graphql::Result<OkResponse> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::remove_passkey(ctx, user, *id).await
+    }
+
+    /// Start to log in with a passkey, there is no need to ask who it is
+    #[graphql(name = "startPasskeyLogin")]
+    async fn start_passkey_login(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<PasskeyChallengeGQL> {
+        accounts::start_passkey_login(ctx).await
+    }
+
+    /// Log in with a passkey
+    #[graphql(name = "loginWithPasskey")]
+    async fn login_with_passkey(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The token from `startPasskeyLogin`")] token: String,
+        #[graphql(desc = "The answer of the browser, from `credential.toJSON()`")]
+        credential: async_graphql::Json<serde_json::Value>,
+    ) -> async_graphql::Result<UserSessionGQL> {
+        accounts::login_passkey(ctx, token, credential.0).await
     }
 
     /// Get the page of Discord to connect a Discord user to this account

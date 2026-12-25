@@ -4,6 +4,7 @@
 - **Several server instances**: live events stay inside one process. PostgreSQL `LISTEN/NOTIFY` or Valkey streams would
   allow more than one.
 - **Encrypt stored Discord tokens**, or stop storing them if nothing beyond login needs them.
+- **Accounts with only a passkey**: registering needs a password or Discord for now.
 - **Emails in Indonesian**: the two emails for accounts are only in English.
 - **Log changes of the email and password**: they are not in the event log, since events are shared with others.
 - **Full UI parity**: see [07](07-ui-backlog.md).

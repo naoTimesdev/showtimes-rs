@@ -193,6 +193,10 @@ pub enum GQLErrorCode {
     UserDiscordTaken = 1023,
     /// The server has no configuration to send emails
     EmailNotAvailable = 1024,
+    /// The server has no configuration for passkeys
+    PasskeyNotAvailable = 1025,
+    /// The passkey is unknown or was refused
+    PasskeyRefused = 1026,
 
     // --> Server related
     /// Failed when requesting server

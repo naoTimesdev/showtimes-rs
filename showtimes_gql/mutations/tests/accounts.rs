@@ -4,8 +4,15 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use async_graphql::{EmptySubscription, Request, Schema, dataloader::DataLoader};
+use async_graphql::{EmptySubscription, Request, Schema, Variables, dataloader::DataLoader};
+use aws_lc_rs::{
+    digest::{SHA256, digest},
+    encoding::AsDer,
+    rand::SystemRandom,
+    signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair},
+};
 use axum::{Form, Json, Router, http::HeaderMap, routing};
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
 use serde_json::{Value, json};
 use showtimes_db::{DatabaseShared, MIGRATOR, m::*, projects, servers, users};
 use showtimes_gql_common::{ClientIp, data_loader::*};
@@ -16,6 +23,7 @@ use showtimes_session::{
     mail::Mailer,
     manager::{SessionKind, SessionManager, SharedSessionManager},
     oauth2::discord::DiscordClient,
+    passkey::Passkeys,
     signer::Signer,
 };
 use showtimes_shared::{Config, config::Email, ulid::Ulid};
@@ -26,6 +34,7 @@ use tokio::{
 };
 
 const PASSWORD: &str = "correct horse";
+const SITE: &str = "https://ui.example.com";
 
 struct Api {
     db: DatabaseShared,
@@ -117,12 +126,11 @@ impl Api {
         let sessions = Arc::new(sessions);
         let discord = DiscordClient::new("id", "secret").with_base_url(fake_discord().await);
         let (sender, mails) = mpsc::unbounded_channel();
-        let mailer = Mailer::new(&Email {
+        let email = Email {
             smtp_url: fake_mail_server(sender).await,
             from: "Test <test@example.com>".into(),
-            ui_url: "https://example.com/".into(),
-        })
-        .unwrap();
+        };
+        let mailer = Mailer::new(&email, SITE).unwrap();
 
         let schema = Schema::build(QueryRoot, MutationRoot, EmptySubscription)
             .data(db.clone())
@@ -130,6 +138,7 @@ impl Api {
             .data(sessions.clone())
             .data(Arc::new(discord))
             .data(mailer)
+            .data(Passkeys::new(SITE).unwrap())
             .data(DataLoader::new(UserDataLoader::new(&db), tokio::spawn))
             .data(DataLoader::new(ServerDataLoader::new(&db), tokio::spawn))
             .data(DataLoader::new(ProjectDataLoader::new(&db), tokio::spawn))
@@ -156,7 +165,18 @@ impl Api {
 
     /// The first field of the answer, or the code of the first error (0 if it has none)
     async fn run(&self, token: Option<&str>, query: &str) -> Result<Value, i64> {
-        let mut request = Request::new(query).data(ClientIp(self.name.clone()));
+        self.run_with(token, query, json!({})).await
+    }
+
+    async fn run_with(
+        &self,
+        token: Option<&str>,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, i64> {
+        let mut request = Request::new(query)
+            .variables(Variables::from_json(variables))
+            .data(ClientIp(self.name.clone()));
         if let Some(token) = token {
             let session = self.session(token).await.expect("the session ended");
             let id = Ulid::from_string(session.get_claims().get_metadata()).unwrap();
@@ -290,6 +310,144 @@ impl Api {
     }
 }
 
+/// The part of a phone or computer that has the passkeys, written by hand after the specification
+struct Device {
+    id: [u8; 16],
+    key: EcdsaKeyPair,
+    counter: u32,
+    site: &'static str,
+    /// It checked who the user is, with a PIN or a fingerprint
+    verified: bool,
+}
+
+impl Device {
+    fn new() -> Self {
+        Self {
+            id: *uuid::Uuid::new_v4().as_bytes(),
+            key: EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).unwrap(),
+            counter: 0,
+            site: SITE,
+            verified: true,
+        }
+    }
+
+    /// What the browser adds, the challenge comes from the options
+    fn client_data(&self, kind: &str, options: &Value) -> Vec<u8> {
+        let data = json!({
+            "type": kind, "challenge": options["challenge"], "origin": self.site,
+            "crossOrigin": false,
+        });
+        data.to_string().into_bytes()
+    }
+
+    fn auth_data(&mut self, flags: u8) -> Vec<u8> {
+        self.counter += 1;
+        let mut data = digest(&SHA256, b"ui.example.com").as_ref().to_vec();
+        data.push(
+            flags
+                | if self.verified {
+                    0b0000_0101
+                } else {
+                    0b0000_0001
+                },
+        );
+        data.extend(self.counter.to_be_bytes());
+        data
+    }
+
+    fn create(&mut self, options: &Value) -> Value {
+        // There is a new key
+        let mut auth_data = self.auth_data(0b0100_0000);
+        auth_data.extend([0; 16]);
+        auth_data.extend([0, 16]);
+        auth_data.extend(self.id);
+        // The key in COSE format follows here, which the server does not read
+        let public_key = self.key.public_key().as_der().unwrap();
+
+        let id = BASE64.encode(self.id);
+        json!({
+            "id": id, "rawId": id, "type": "public-key", "clientExtensionResults": {},
+            "authenticatorAttachment": "platform",
+            "response": {
+                "authenticatorData": BASE64.encode(auth_data),
+                "publicKey": BASE64.encode(public_key.as_ref()),
+                "publicKeyAlgorithm": -7,
+                "clientDataJSON": BASE64.encode(self.client_data("webauthn.create", options)),
+                "transports": ["internal"],
+            },
+        })
+    }
+
+    fn sign(&mut self, options: &Value) -> Value {
+        let auth_data = self.auth_data(0);
+        let client_data = self.client_data("webauthn.get", options);
+        let mut message = auth_data.clone();
+        message.extend(digest(&SHA256, &client_data).as_ref());
+        let signature = self.key.sign(&SystemRandom::new(), &message).unwrap();
+
+        let id = BASE64.encode(self.id);
+        json!({
+            "id": id, "rawId": id, "type": "public-key", "clientExtensionResults": {},
+            "authenticatorAttachment": "platform",
+            "response": {
+                "authenticatorData": BASE64.encode(auth_data),
+                "clientDataJSON": BASE64.encode(client_data),
+                "signature": BASE64.encode(signature),
+                "userHandle": null,
+            },
+        })
+    }
+}
+
+impl Api {
+    async fn start_passkey(&self, session: &str, password: &str) -> Result<Value, i64> {
+        let query = format!(
+            r#"mutation {{ startPasskeyRegistration(currentPassword: "{password}") {{
+                token options
+            }} }}"#
+        );
+        self.run(Some(session), &query).await
+    }
+
+    async fn finish_passkey(
+        &self,
+        session: &str,
+        started: &Value,
+        answer: Value,
+    ) -> Result<Value, i64> {
+        let query = "mutation($token: String!, $credential: JSON!) {
+            finishPasskeyRegistration(token: $token, credential: $credential, name: \"Phone\") { id }
+        }";
+        let variables = json!({ "token": started["token"], "credential": answer });
+        self.run_with(Some(session), query, variables).await
+    }
+
+    async fn add_passkey(&self, session: &str, device: &mut Device) -> Value {
+        let started = self.start_passkey(session, PASSWORD).await.unwrap();
+        let answer = device.create(&started["options"]);
+        self.finish_passkey(session, &started, answer)
+            .await
+            .unwrap()
+    }
+
+    async fn login_passkey(&self, device: &mut Device) -> Result<(Ulid, String), i64> {
+        let started = self.run(None, "mutation { startPasskeyLogin { token options } }");
+        let started = started.await.unwrap();
+        let answer = device.sign(&started["options"]);
+        self.send_passkey(&started, answer).await
+    }
+
+    async fn send_passkey(&self, started: &Value, answer: Value) -> Result<(Ulid, String), i64> {
+        let query = "mutation($token: String!, $credential: JSON!) {
+            loginWithPasskey(token: $token, credential: $credential) { token user { id } }
+        }";
+        let variables = json!({ "token": started["token"], "credential": answer });
+        self.run_with(None, query, variables)
+            .await
+            .map(login_result)
+    }
+}
+
 fn login_result(result: Value) -> (Ulid, String) {
     let id = Ulid::from_string(result["user"]["id"].as_str().unwrap()).unwrap();
     (id, result["token"].as_str().unwrap().to_string())
@@ -351,12 +509,13 @@ async fn others_do_not_see_the_login(db: DatabaseShared) {
     api.server(members.to_vec()).await;
 
     let query = "{ servers { nodes { owners { user {
-        username email emailVerified hasPassword discord { id }
+        username email emailVerified hasPassword discord { id } passkeys { id }
     } } } } }";
     let seen = api.run(Some(&session), query).await.unwrap();
     let seen = &seen["nodes"][0]["owners"][1]["user"];
     let expected = json!({
-        "username": "bob", "email": null, "emailVerified": null, "hasPassword": null, "discord": null
+        "username": "bob", "email": null, "emailVerified": null, "hasPassword": null,
+        "discord": null, "passkeys": null
     });
     assert_eq!(seen, &expected);
 }
@@ -675,4 +834,105 @@ async fn a_merge_is_checked_again_when_confirmed(db: DatabaseShared) {
     );
     api.run(Some(&other), &password).await.unwrap();
     assert_eq!(api.confirm(&session, token).await, Err(1023));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn log_in_with_a_passkey(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, session) = api.register("alice").await;
+    let (_, other) = api.register("bob").await;
+    let mut device = Device::new();
+
+    // Whoever has only the session cannot add one
+    assert_eq!(api.start_passkey(&session, "wrong").await, Err(1020));
+    let started = api.start_passkey(&session, PASSWORD).await.unwrap();
+    let selection = &started["options"]["authenticatorSelection"];
+    assert_eq!(selection["residentKey"], json!("required"));
+    assert_eq!(selection["userVerification"], json!("required"));
+    let answer = device.create(&started["options"]);
+    assert_eq!(api.finish_passkey(&other, &started, answer).await, Err(130));
+    let passkey = api.add_passkey(&session, &mut device).await;
+
+    assert_eq!(api.login_passkey(&mut device).await.unwrap().0, id);
+    let (_, session) = api.login_passkey(&mut device).await.unwrap();
+    let query = "{ current { user { passkeys { id name lastUsed } } } }";
+    let current = api.run(Some(&session), query).await.unwrap();
+    let listed = &current["user"]["passkeys"][0];
+    assert_eq!(listed["id"], passkey["id"]);
+    assert_eq!(listed["name"], json!("Phone"));
+    assert!(listed["lastUsed"].is_string());
+
+    let id = passkey["id"].as_str().unwrap();
+    let remove = format!(r#"mutation {{ removePasskey(id: "{id}") {{ success }} }}"#);
+    assert_eq!(api.run(Some(&other), &remove).await, Err(1026));
+    api.run(Some(&session), &remove).await.unwrap();
+    assert_eq!(api.login_passkey(&mut device).await, Err(1026));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_wrong_passkey_is_refused(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (_, session) = api.register("alice").await;
+    let mut device = Device::new();
+    api.add_passkey(&session, &mut device).await;
+
+    // Someone who knows the ID, but not the key
+    let mut forged = Device::new();
+    forged.id = device.id;
+    forged.counter = 10;
+    assert_eq!(api.login_passkey(&mut forged).await, Err(1026));
+    // An unknown one
+    assert_eq!(api.login_passkey(&mut Device::new()).await, Err(1026));
+    // Signed on another site that passed on our challenge
+    device.site = "https://ui.example.com.evil.example";
+    assert_eq!(api.login_passkey(&mut device).await, Err(1026));
+    device.site = SITE;
+    // Someone found the device, but cannot unlock it
+    device.verified = false;
+    assert_eq!(api.login_passkey(&mut device).await, Err(1026));
+    device.verified = true;
+    // Not even an answer
+    let started = api.run(None, "mutation { startPasskeyLogin { token options } }");
+    let started = started.await.unwrap();
+    let nothing = json!({ "rawId": "", "response": {} });
+    assert_eq!(api.send_passkey(&started, nothing).await, Err(1026));
+
+    // An answer works once, and not for another challenge
+    let start = "mutation { startPasskeyLogin { token options } }";
+    let first = api.run(None, start).await.unwrap();
+    let second = api.run(None, start).await.unwrap();
+    let answer = device.sign(&first["options"]);
+    api.send_passkey(&first, answer.clone()).await.unwrap();
+    assert_eq!(api.send_passkey(&first, answer.clone()).await, Err(130));
+    assert_eq!(api.send_passkey(&second, answer).await, Err(1026));
+
+    // A copy of the key is behind the original
+    device.counter -= 1;
+    assert_eq!(api.login_passkey(&mut device).await, Err(1026));
+    api.login_passkey(&mut device).await.unwrap();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn passkeys_move_with_a_merge(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (_, other) = api.login_discord("1").await.unwrap();
+    let mut device = Device::new();
+    api.add_passkey(&other, &mut device).await;
+
+    let (id, session) = api.register("alice").await;
+    let result = api.connect(&session, "1").await.unwrap();
+    let token = result["merge"]["token"].as_str().unwrap();
+    api.confirm(&session, token).await.unwrap();
+    assert_eq!(api.login_passkey(&mut device).await.unwrap().0, id);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_passkey_cannot_be_part_of_a_trap(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    // Someone else's address, see `an_unverified_address_cannot_be_used_for_a_trap`
+    let (_, session) = api.register("victim").await;
+    api.mail().await;
+    api.add_passkey(&session, &mut Device::new()).await;
+    api.request_reset(&api.email("victim")).await;
+    api.no_mail().await;
 }

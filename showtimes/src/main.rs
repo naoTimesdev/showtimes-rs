@@ -191,8 +191,15 @@ async fn main() -> color_eyre::Result<()> {
         .data(session.clone())
         .data(discord.clone())
         .data(Arc::new(Mutex::new(anilist_provider)));
+    if let Some(ui_url) = &config.ui_url {
+        let passkeys = showtimes_session::passkey::Passkeys::new(ui_url)
+            .map_err(|err| eyre!("ui_url is wrong: {err}"))?;
+        schema = schema.data(passkeys);
+    }
     if let Some(email) = &config.email {
-        let mailer = showtimes_session::mail::Mailer::new(email)
+        let ui_url = config.ui_url.as_ref();
+        let ui_url = ui_url.ok_or_eyre("Sending emails needs ui_url")?;
+        let mailer = showtimes_session::mail::Mailer::new(email, ui_url)
             .map_err(|err| eyre!("The [email] configuration is wrong: {err}"))?;
         schema = schema.data(mailer);
     }

@@ -5,6 +5,7 @@ mod convert;
 pub mod errors;
 pub mod models;
 pub mod page;
+pub mod passkeys;
 pub mod premiums;
 pub mod projects;
 pub mod rss;

@@ -51,7 +51,10 @@ What changed, was replaced or was removed. Newest phase last.
 
 - Accounts with an email and password, and connecting, merging and disconnecting Discord. See
   [09](09-accounts-and-login.md).
-- New settings: `trusted_proxy`, and `[email]` to send emails. Both are optional.
-- Two new crates: `argon2` for passwords and `lettre` for emails.
+- Passkeys, as another way to log in.
+- New settings, all optional: `trusted_proxy`, `ui_url` for passkeys and the links in emails, and `[email]`.
+- Two new crates: `argon2` for passwords and `lettre` for emails. Passkeys are checked in
+  `showtimes_session/src/passkey.rs` with AWS-LC, which is there already: `webauthn-rs` brings 93 crates, mostly a second
+  crypto stack to check the brand of a device.
 - Staff can mark their own role as done, and the QC can release, like the bot allows today.
 - Members of a server can be managed, and the bot can find servers and people by their Discord ID.

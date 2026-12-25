@@ -106,8 +106,6 @@ pub struct Email {
     pub smtp_url: String,
     /// Who the emails are from
     pub from: String,
-    /// The address of the UI, for the links in the emails
-    pub ui_url: String,
 }
 
 // The URL has a password
@@ -115,7 +113,6 @@ impl std::fmt::Debug for Email {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Email")
             .field("from", &self.from)
-            .field("ui_url", &self.ui_url)
             .finish_non_exhaustive()
     }
 }
@@ -240,6 +237,9 @@ pub struct Config {
     pub database: Database,
     /// The Discord OAuth2 configuration
     pub discord: DiscordOAuth2,
+    /// The address of the UI, needed for passkeys and for the links in emails
+    #[serde(default)]
+    pub ui_url: Option<String>,
     /// Sending emails, optional
     #[serde(default)]
     pub email: Option<Email>,
