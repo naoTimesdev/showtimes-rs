@@ -14,7 +14,7 @@ pub mod queries;
 
 pub use async_graphql::Response as GQLResponse;
 /// Re-exports of the async_graphql crate
-pub use async_graphql::http::{ALL_WEBSOCKET_PROTOCOLS, GraphiQLSource};
+pub use async_graphql::http::ALL_WEBSOCKET_PROTOCOLS;
 pub use async_graphql::{Data, Error, Result, Schema, SchemaBuilder, dataloader::DataLoader};
 /// Re-exports of the errors enums
 pub use errors::{DbErrorExt, GQLErrorCode, GQLErrorExt};

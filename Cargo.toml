@@ -94,7 +94,6 @@ axum = { version = "0.8", default-features = false, features = [
 ] }
 async-graphql = { git = "https://github.com/async-graphql/async-graphql", rev = "82cd1f15c2a66c6134be6b93e3ac6331847934c6", default-features = false, features = [
     "dataloader",
-    "graphiql",
     "tempfile",
     "tokio",
 ] }

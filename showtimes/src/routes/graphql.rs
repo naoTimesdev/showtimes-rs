@@ -12,8 +12,7 @@ use axum::{
 use showtimes_db::{DatabaseShared, m::User, users};
 use showtimes_gql_common::{
     ALL_WEBSOCKET_PROTOCOLS, ClientIp, Data as GQLData, DbErrorExt, Error, GQLErrorCode,
-    GQLErrorExt, GQLResponse, GraphiQLSource, Result as GQLResult, SchemaBuilder, data_loader,
-    errors::GQLError,
+    GQLErrorExt, GQLResponse, Result as GQLResult, SchemaBuilder, data_loader, errors::GQLError,
 };
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
@@ -74,13 +73,7 @@ pub async fn graphql_sdl(State(state): State<SharedShowtimesState>) -> impl Into
 }
 
 pub async fn graphql_playground() -> impl IntoResponse {
-    let source = GraphiQLSource::build()
-        .endpoint(GRAPHQL_ROUTE)
-        .subscription_endpoint(GRAPHQL_WS_ROUTE)
-        .title("GraphiQL Playground")
-        .finish();
-
-    Html(source)
+    Html(include_str!("../../assets/graphiql.html"))
 }
 
 fn get_token_or_bearer(headers: &HeaderMap, config: &Config) -> Option<(SessionKind, String)> {

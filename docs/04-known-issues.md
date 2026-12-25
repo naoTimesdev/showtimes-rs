@@ -96,4 +96,5 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | The UI connects subscriptions to `/graphql` instead of `/graphql/ws` | `../naoTimesUIV3/nuxt.config.ts` | Open |
 | A request for TMDb or VNDB metadata panics when that service is not configured | `mutations/src/projects.rs` | Fixed, phase 1 |
 | An unexpected Anilist or TMDb reply with Japanese text can crash the request | `showtimes_metadata/src/errors.rs` | Fixed, phase 1 |
+| The playground at `/graphql` stays on "Loading", because it loads the newest version of some scripts | `showtimes/assets/graphiql.html` | Fixed, phase 3 |
 | The default images are never stored and have no route, so their links do not work | `showtimes/src/main.rs` | Fixed, phase 3 |
