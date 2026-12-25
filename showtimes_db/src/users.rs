@@ -1,20 +1,54 @@
 //! Queries for users and their API keys
 
-use showtimes_shared::{ulid::Ulid, ulid_to_uuid};
+use serde::{Deserialize, Serialize};
+use showtimes_shared::{ulid::Ulid, ulid_to_uuid, uuid_to_ulid};
 use sqlx::{
     FromRow, PgConnection, PgExecutor, Postgres, QueryBuilder, Row, postgres::PgRow, types::Json,
 };
+use uuid::Uuid;
 
 use crate::{
     convert::{RowExt, enum_text, to_uuids},
-    m::{APIKeyHashed, DiscordUser, User},
+    m::{APIKey, APIKeyCapability, APIKeyHashed, DiscordUser, User},
     page::Page,
 };
 
 const SELECT: &str = "SELECT t.*, coalesce((
-    SELECT jsonb_agg(jsonb_build_object('key', k.key_hash, 'capabilities', to_jsonb(k.capabilities)) ORDER BY k.key_hash)
+    SELECT jsonb_agg(to_jsonb(k) - 'user_id' ORDER BY k.created, k.id)
     FROM user_api_keys k WHERE k.user_id = t.id
 ), '[]') AS api_keys FROM users t WHERE ";
+
+/// The model has the ID as an ULID
+#[derive(Serialize, Deserialize)]
+struct KeyRow {
+    id: Uuid,
+    name: String,
+    created: jiff::Timestamp,
+    key_hash: APIKeyHashed,
+    capabilities: Vec<APIKeyCapability>,
+}
+
+impl KeyRow {
+    fn into_model(self) -> APIKey {
+        APIKey {
+            id: uuid_to_ulid(self.id),
+            name: self.name,
+            created: self.created,
+            key: self.key_hash,
+            capabilities: self.capabilities,
+        }
+    }
+
+    fn from_model(key: &APIKey) -> Self {
+        Self {
+            id: ulid_to_uuid(key.id),
+            name: key.name.clone(),
+            created: key.created,
+            key_hash: key.key.clone(),
+            capabilities: key.capabilities.clone(),
+        }
+    }
+}
 
 impl FromRow<'_, PgRow> for User {
     fn from_row(row: &PgRow) -> sqlx::Result<Self> {
@@ -26,17 +60,19 @@ impl FromRow<'_, PgRow> for User {
                 access_token: row.try_get("discord_access_token")?,
                 refresh_token: row.try_get("discord_refresh_token")?,
                 expires_at: row.try_get("discord_expires_at")?,
+                scopes: row.try_get("discord_scopes")?,
             }),
             None => None,
         };
 
+        let keys: Vec<KeyRow> = row.json("api_keys")?;
         Ok(User {
             id: row.ulid("id")?,
             username: row.try_get("username")?,
             avatar: row
                 .try_get::<Option<Json<_>>, _>("avatar")?
                 .map(|Json(avatar)| avatar),
-            api_key: row.json("api_keys")?,
+            api_key: keys.into_iter().map(KeyRow::into_model).collect(),
             kind: row.enumeration("kind")?,
             discord_meta,
             email: row.try_get("email")?,
@@ -200,8 +236,10 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
         "INSERT INTO users (
             id, username, avatar, kind, registered, discord_id, discord_username, discord_avatar,
             discord_access_token, discord_refresh_token, discord_expires_at, created, updated,
-            email, email_verified_at, password_hash
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            email, email_verified_at, password_hash, discord_scopes
+        ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+        )
         ON CONFLICT (id) DO UPDATE SET
             username = excluded.username,
             avatar = excluded.avatar,
@@ -216,6 +254,7 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
             email = excluded.email,
             email_verified_at = excluded.email_verified_at,
             password_hash = excluded.password_hash,
+            discord_scopes = excluded.discord_scopes,
             updated = excluded.updated",
     )
     .bind(ulid_to_uuid(user.id))
@@ -234,20 +273,24 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
     .bind(&user.email)
     .bind(user.email_verified_at.map(jiff_sqlx::Timestamp::from))
     .bind(&user.password_hash)
+    .bind(discord.map_or(&[][..], |d| &d.scopes))
     .execute(&mut *db)
     .await?;
 
+    let keys: Vec<KeyRow> = user.api_key.iter().map(KeyRow::from_model).collect();
     sqlx::query("DELETE FROM user_api_keys WHERE user_id = $1")
         .bind(ulid_to_uuid(user.id))
         .execute(&mut *db)
         .await?;
     sqlx::query(
-        "INSERT INTO user_api_keys (key_hash, user_id, capabilities)
-        SELECT k.key, $1, k.capabilities
-        FROM jsonb_to_recordset($2) AS k (key text, capabilities text[])",
+        "INSERT INTO user_api_keys (id, name, created, key_hash, user_id, capabilities)
+        SELECT k.id, k.name, k.created, k.key_hash, $1, k.capabilities
+        FROM jsonb_to_recordset($2) AS k (
+            id uuid, name text, created timestamptz, key_hash text, capabilities text[]
+        )",
     )
     .bind(ulid_to_uuid(user.id))
-    .bind(Json(&user.api_key))
+    .bind(Json(keys))
     .execute(db)
     .await?;
 

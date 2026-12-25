@@ -637,7 +637,7 @@ async fn users_cannot_reach_other_accounts(db: DatabaseShared) {
     );
     assert_eq!(api.run(&user, &session).await, Err(1005));
     let key = format!(
-        r#"mutation {{ createAPIKey(id: "{}") {{ apiKey }} }}"#,
+        r#"mutation {{ createAPIKey(id: "{}", name: "x") {{ apiKey }} }}"#,
         other.id
     );
     assert_eq!(api.run(&user, &key).await, Err(1004));
@@ -653,7 +653,7 @@ async fn api_keys_work_within_their_limits_and_stay_secret(db: DatabaseShared) {
     let created = api
         .run(
             &user,
-            "mutation { createAPIKey(input: [QUERY_SERVERS]) { apiKey } }",
+            r#"mutation { createAPIKey(name: " My bot ", input: [QUERY_SERVERS]) { apiKey } }"#,
         )
         .await
         .unwrap();
@@ -670,12 +670,37 @@ async fn api_keys_work_within_their_limits_and_stay_secret(db: DatabaseShared) {
     let projects = "{ projects { nodes { id } } }";
     assert_eq!(api.run_as(&found[0], session(), projects).await, Err(133));
 
+    // A key cannot make a stronger one, or remove others
+    let id = found[0].api_key[0].id;
+    let create = r#"mutation { createAPIKey(name: "x", input: [MANAGE_USERS]) { id } }"#;
+    let delete = |user: &User| {
+        format!(
+            r#"mutation {{ deleteAPIKey(id: "{id}", userId: "{}") {{ success }} }}"#,
+            user.id
+        )
+    };
+    for query in [create, &delete(&user)] {
+        assert_eq!(api.run_as(&found[0], session(), query).await, Err(134));
+    }
+    let other = api.user("other").await;
+    assert_eq!(api.run(&other, &delete(&user)).await, Err(1004));
+    assert_eq!(api.run(&other, &delete(&other)).await, Err(132));
+
     let events: Vec<String> = sqlx::query_scalar("SELECT data::text FROM events")
         .fetch_all(&api.db)
         .await
         .unwrap();
     assert_eq!(events.len(), 1);
     assert!(!events[0].contains(key));
+
+    let user = found.into_iter().next().unwrap();
+    let list = "{ current { user { apiKey { id name apiKey capabilities } } } }";
+    let listed = api.run(&user, list).await.unwrap();
+    let expected = json!([{ "id": id.to_string(), "name": "My bot", "apiKey": null, "capabilities": ["QUERY_SERVERS"] }]);
+    assert_eq!(listed["current"]["user"]["apiKey"], expected);
+    api.run(&user, &delete(&user)).await.unwrap();
+    let found = users::find_by_api_keys(&api.db, &[parsed]).await.unwrap();
+    assert!(found.is_empty());
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

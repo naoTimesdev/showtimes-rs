@@ -430,19 +430,46 @@ impl MutationRoot {
     }
 
     /// Create a new API key for the user
+    ///
+    /// This is the only time that the key is shown. An API key cannot make another one.
     #[graphql(
         name = "createAPIKey",
-        guard = "AuthUserMinimumGuard::new(UserKindGQL::User)"
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
     )]
     async fn create_api_key(
         &self,
         ctx: &Context<'_>,
         #[graphql(desc = "The user ID to update, when NOT provided will use the current user")] id: Option<showtimes_gql_common::UlidGQL>,
+        #[graphql(
+            desc = "What to call it, to recognize it later",
+            validator(chars_min_length = 1, chars_max_length = 64)
+        )]
+        name: String,
         #[graphql(desc = "The API key capabilities")] input: Option<Vec<APIKeyCapabilityGQL>>,
     ) -> async_graphql::Result<APIKeyDataGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        users::mutate_users_create_api_key(ctx, user, id.map(|id| *id), input).await
+        users::mutate_users_create_api_key(ctx, user, id.map(|id| *id), name, input).await
+    }
+
+    /// Delete an API key, it stops working right away
+    #[graphql(
+        name = "deleteAPIKey",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn delete_api_key(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The ID of the API key")] id: showtimes_gql_common::UlidGQL,
+        #[graphql(
+            name = "userId",
+            desc = "Whose key it is, when NOT provided will use the current user"
+        )]
+        user_id: Option<showtimes_gql_common::UlidGQL>,
+    ) -> async_graphql::Result<OkResponse> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        users::mutate_users_delete_api_key(ctx, user, *id, user_id.map(|id| *id)).await
     }
 
     /// Update server information

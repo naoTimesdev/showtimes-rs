@@ -144,6 +144,18 @@ The rules are in [09](09-accounts-and-login.md).
 - `updateProject` takes a `title` for each episode in `progress`, at most 128 characters. An empty one goes back to only
   the number. Only people who manage the project can set it, not its staff.
 
+## API keys
+
+- `createAPIKey` needs a `name`, at most 64 characters. The answer is the only time that the key is shown.
+- `UserGQL.apiKey` has the `id`, `name` and `created` of each key. `deleteAPIKey(id, userId)` removes one.
+- `updateUser(input: { apiKeys })` is gone: it could only find a key by its secret. To reset one, delete it and make another.
+- An API key cannot make or delete keys.
+
+## Discord scopes
+
+- `DiscordUserGQL.reconnect` is true if the user allowed less than we ask for now. Send them through Discord again. It is
+  true once for everyone who logged in before this was saved.
+
 ## Images
 
 - `ImageMetadataGQL.url` of a default image, `/invalids/<server or project>/default.png`, now works on the server too.

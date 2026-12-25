@@ -50,7 +50,8 @@ struct Api {
 async fn fake_discord() -> String {
     let token = |Form(form): Form<HashMap<String, String>>| async move {
         Json(json!({
-            "access_token": form["code"], "token_type": "Bearer", "expires_in": 3600, "scope": ""
+            "access_token": form["code"], "token_type": "Bearer", "expires_in": 3600,
+            "scope": "identify email guilds guilds.members.read"
         }))
     };
     let me = |headers: HeaderMap| async move {
@@ -656,7 +657,7 @@ async fn a_new_password_ends_other_sessions(db: DatabaseShared) {
     let mut user = api.reload(id).await;
     let key = showtimes_shared::APIKey::new();
     user.api_key
-        .push(APIKey::new(key, APIKeyCapability::all().to_vec()));
+        .push(APIKey::new("key", key, APIKeyCapability::all().to_vec()));
     let session = api
         .sessions
         .get_session(key.to_string(), SessionKind::APIKey);
@@ -834,9 +835,11 @@ async fn a_placeholder_is_merged_right_away(db: DatabaseShared) {
     let placeholder = User::new("1".into(), Some(DiscordUser::new("1", "1")));
     let mut placeholder = placeholder.with_unregistered();
     let key = showtimes_shared::APIKey::new();
-    placeholder
-        .api_key
-        .push(APIKey::new(key, APIKeyCapability::queries().to_vec()));
+    placeholder.api_key.push(APIKey::new(
+        "key",
+        key,
+        APIKeyCapability::queries().to_vec(),
+    ));
     placeholder.kind = UserKind::Admin;
     api.save(&mut placeholder).await;
 
@@ -1106,7 +1109,17 @@ async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
         .await
         .unwrap();
     assert_eq!(api.run(Some(&on_discord), list).await, Err(1027));
+
+    // Someone who allowed less than we ask for now has to connect again
+    let reconnect = "{ current { user { discord { reconnect } } } }";
+    let needed = |needed: bool| Ok(json!({ "user": { "discord": { "reconnect": needed } } }));
+    let less = "UPDATE users SET discord_scopes = '{identify,email}' WHERE discord_id = '100'";
+    sqlx::query(less).execute(&api.db).await.unwrap();
+    let asked = api.run(Some(&on_discord), reconnect).await;
+    assert_eq!(asked, needed(true));
     let (_, on_discord) = api.login_discord("100").await.unwrap();
+    let asked = api.run(Some(&on_discord), reconnect).await;
+    assert_eq!(asked, needed(false));
     assert_eq!(api.run(Some(&on_discord), list).await, guilds(true));
 
     // Without Discord there is nobody to ask

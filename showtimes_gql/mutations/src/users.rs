@@ -6,7 +6,7 @@ use showtimes_db::{
 };
 use showtimes_events::m::{EventKind, UserCreatedEvent, UserUpdatedDataEvent, UserUpdatedEvent};
 use showtimes_gql_common::{
-    APIKeyCapabilityGQL, APIKeyGQL, DbErrorExt, GQLErrorCode, UserKindGQL,
+    APIKeyCapabilityGQL, DbErrorExt, GQLErrorCode, OkResponse, UserKindGQL,
     data_loader::UserDataLoader, errors::GQLError,
 };
 use showtimes_gql_models::users::{APIKeyDataGQL, UserGQL};
@@ -16,43 +16,6 @@ use crate::{
     accounts::{HOUR, limit},
     begin, events_by, is_string_set, server_with_privilege, store_image,
 };
-
-/// The input information of an API key
-#[derive(InputObject)]
-#[graphql(name = "UserAPIKeyInputGQL")]
-pub struct UserAPIKeyInputGQL {
-    /// The current API key to be reset or match with
-    ///
-    /// If not provided, we're assuming we're creating a new key
-    /// so make sure to set `capabilities`
-    key: Option<APIKeyGQL>,
-    /// Reset the API key
-    reset: Option<bool>,
-    /// Remove the API key
-    remove: Option<bool>,
-    /// The privilege level of the API key
-    #[graphql(validator(min_items = 1))]
-    capabilities: Option<Vec<APIKeyCapabilityGQL>>,
-}
-
-impl UserAPIKeyInputGQL {
-    /// Check if any field is set
-    fn is_any_set(&self) -> bool {
-        self.reset.is_some_and(|d| d)
-            || self.capabilities.is_some()
-            || self.key.is_some()
-            || self.remove.is_some_and(|d| d)
-    }
-
-    fn capabilities(&self) -> Option<Vec<showtimes_db::m::APIKeyCapability>> {
-        self.capabilities.as_ref().map(|capabilities| {
-            capabilities
-                .iter()
-                .map(|d| (*d).into())
-                .collect::<Vec<showtimes_db::m::APIKeyCapability>>()
-        })
-    }
-}
 
 /// The user input object on what to update
 ///
@@ -75,18 +38,12 @@ pub struct UserInputGQL {
     kind: Option<UserKindGQL>,
     /// The user's avatar
     avatar: Option<Upload>,
-    /// Modify the user's API keys
-    api_keys: Option<Vec<UserAPIKeyInputGQL>>,
 }
 
 impl UserInputGQL {
     /// Check if any field is set
     fn is_any_set(&self) -> bool {
-        let is_api_set = self
-            .api_keys
-            .as_ref()
-            .is_some_and(|d| d.iter().any(|d| d.is_any_set()));
-        is_string_set(&self.username) || self.kind.is_some() || self.avatar.is_some() || is_api_set
+        is_string_set(&self.username) || self.kind.is_some() || self.avatar.is_some()
     }
 }
 
@@ -149,44 +106,10 @@ fn hash_keys(keys: &[APIKey]) -> async_graphql::Result<Vec<APIKey>> {
             })?;
             Ok(APIKey {
                 key: APIKeyHashed::MaybeHashed(hash),
-                capabilities: key.capabilities.clone(),
+                ..key.clone()
             })
         })
         .collect()
-}
-
-fn update_api_keys(keys: &mut Vec<APIKey>, changes: &[UserAPIKeyInputGQL]) -> bool {
-    let mut any_changes = false;
-
-    for change in changes {
-        let Some(key) = &change.key else {
-            let capabilities = change
-                .capabilities()
-                .unwrap_or_else(|| APIKeyCapability::all().to_vec());
-            keys.push(APIKey::new(showtimes_shared::APIKey::new(), capabilities));
-            any_changes = true;
-            continue;
-        };
-
-        let Some(index) = keys.iter().position(|k| k.key == **key) else {
-            continue;
-        };
-        if change.remove == Some(true) {
-            keys.remove(index);
-            any_changes = true;
-            continue;
-        }
-        if change.reset == Some(true) {
-            keys[index].update_key(showtimes_shared::APIKey::new());
-            any_changes = true;
-        }
-        if let Some(capabilities) = change.capabilities() {
-            keys[index].capabilities = capabilities;
-            any_changes = true;
-        }
-    }
-
-    any_changes
 }
 
 pub async fn mutate_users_update(
@@ -242,15 +165,6 @@ pub async fn mutate_users_update(
         after.set_kind(user.kind);
     }
 
-    let old_keys = user.api_key.clone();
-    if update_api_keys(
-        &mut user.api_key,
-        input.api_keys.as_deref().unwrap_or_default(),
-    ) {
-        before.set_api_key(&old_keys);
-        after.set_api_key(&hash_keys(&user.api_key)?);
-    }
-
     if let Some(avatar) = avatar {
         if let Some(old_avatar) = &user.avatar {
             before.set_avatar(old_avatar);
@@ -279,6 +193,7 @@ pub async fn mutate_users_create_api_key(
     ctx: &async_graphql::Context<'_>,
     requester: &User,
     id: Option<Ulid>,
+    name: String,
     capabilities: Option<Vec<APIKeyCapabilityGQL>>,
 ) -> async_graphql::Result<APIKeyDataGQL> {
     let capabilities: Vec<APIKeyCapability> = match capabilities {
@@ -291,16 +206,52 @@ pub async fn mutate_users_create_api_key(
     };
 
     let target = load_target(ctx, requester, id).await?;
+    let key = APIKey::new(name.trim(), showtimes_shared::APIKey::new(), capabilities);
+    change_api_keys(ctx, requester, target.id, |keys| {
+        keys.push(key.clone());
+        Ok(())
+    })
+    .await?;
 
+    Ok(APIKeyDataGQL::from(key))
+}
+
+pub async fn mutate_users_delete_api_key(
+    ctx: &async_graphql::Context<'_>,
+    requester: &User,
+    id: Ulid,
+    user: Option<Ulid>,
+) -> async_graphql::Result<OkResponse> {
+    let target = load_target(ctx, requester, user).await?;
+    change_api_keys(ctx, requester, target.id, |keys| {
+        let before = keys.len();
+        keys.retain(|key| key.id != id);
+        if keys.len() == before {
+            return Err(GQLError::new(
+                "API key not found",
+                GQLErrorCode::APIKeyNotFound,
+            ));
+        }
+        Ok(())
+    })
+    .await?;
+
+    Ok(OkResponse::ok("API key deleted"))
+}
+
+async fn change_api_keys(
+    ctx: &async_graphql::Context<'_>,
+    requester: &User,
+    id: Ulid,
+    change: impl FnOnce(&mut Vec<APIKey>) -> Result<(), GQLError>,
+) -> async_graphql::Result<()> {
     let mut tx = begin(ctx).await?;
-    let mut user = lock_user(&mut tx, target.id).await?;
+    let mut user = lock_user(&mut tx, id).await?;
     let mut before = UserUpdatedDataEvent::default();
     let mut after = UserUpdatedDataEvent::default();
 
-    let new_key = showtimes_shared::APIKey::new();
     before.set_api_key(&user.api_key);
-    user.api_key
-        .push(APIKey::new(new_key, capabilities.clone()));
+    change(&mut user.api_key)?;
     after.set_api_key(&hash_keys(&user.api_key)?);
 
     users::save(&mut tx, &mut user)
@@ -315,8 +266,7 @@ pub async fn mutate_users_create_api_key(
         .commit(tx)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
-
-    Ok(APIKeyDataGQL::new(new_key, capabilities))
+    Ok(())
 }
 
 /// Get the account of a Discord user, or create one that waits for them to log in.

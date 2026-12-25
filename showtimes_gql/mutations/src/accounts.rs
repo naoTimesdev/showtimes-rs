@@ -504,6 +504,7 @@ async fn load_discord(
         access_token: Some(access_token),
         refresh_token,
         expires_at: Some(expires_at.as_second()),
+        scopes: exchanged.scope.split_whitespace().map(Into::into).collect(),
     };
     Ok((profile, discord_user))
 }

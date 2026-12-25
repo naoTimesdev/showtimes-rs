@@ -7,7 +7,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 const BASE_URL: &str = "https://discord.com/api/v10";
+/// What we ask for. After adding one here, everyone is asked to connect Discord again.
 const SCOPES: &str = "identify email guilds guilds.members.read";
+
+/// If a user allowed everything that we ask for now
+pub fn has_every_scope(granted: &[String]) -> bool {
+    SCOPES
+        .split(' ')
+        .all(|scope| granted.iter().any(|granted| granted == scope))
+}
 
 /// The Discord token received when exchanging code
 #[derive(Debug, Clone, Serialize, Deserialize)]

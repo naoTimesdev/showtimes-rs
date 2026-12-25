@@ -163,7 +163,7 @@ async fn users_round_trip_and_api_keys(db: DatabaseShared) {
     let mut alice = user(&db, "alice").await;
     let bob = user(&db, "bob").await;
     let key = showtimes_shared::APIKey::new();
-    alice.api_key = vec![APIKey::new(key, vec![APIKeyCapability::ManageRSS])];
+    alice.api_key = vec![APIKey::new("bot", key, vec![APIKeyCapability::ManageRSS])];
     let cipher = cipher();
     let secret = Secret::DiscordAccessToken("discord-alice");
     let token = cipher.encrypt(secret, "token").unwrap();
@@ -175,6 +175,8 @@ async fn users_round_trip_and_api_keys(db: DatabaseShared) {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, alice.id);
     assert!(found[0].api_key[0].key == key);
+    assert_eq!(found[0].api_key[0].id, alice.api_key[0].id);
+    assert_eq!(found[0].api_key[0].name, "bot");
     assert_eq!(
         found[0].api_key[0].capabilities,
         [APIKeyCapability::ManageRSS]

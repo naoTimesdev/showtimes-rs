@@ -5,6 +5,7 @@ use errors::GQLError;
 use showtimes_db::m::{APIKeyCapability, UserKind};
 use showtimes_db::servers::ServerFilter;
 use showtimes_gql_common::{queries::ServerQueryUser, *};
+use showtimes_session::oauth2::discord::has_every_scope;
 
 use crate::common::PaginatedGQL;
 
@@ -32,6 +33,12 @@ pub struct UserGQL {
 #[derive(SimpleObject)]
 #[graphql(name = "APIKeyDataGQL")]
 pub struct APIKeyDataGQL {
+    /// The ID, to delete it without knowing the key
+    id: UlidGQL,
+    /// What the user calls it
+    name: String,
+    /// When it was created
+    created: DateTimeGQL,
     /// The API key, when you just reset or create a new API key
     ///
     /// This will be available.
@@ -91,6 +98,7 @@ impl UserGQL {
                 id: discord.id.clone(),
                 username: discord.username.clone(),
                 avatar: discord.avatar.clone(),
+                reconnect: self.registered && !has_every_scope(&discord.scopes),
             })
     }
 
@@ -196,22 +204,12 @@ impl From<&showtimes_db::m::User> for UserGQL {
     }
 }
 
-impl APIKeyDataGQL {
-    /// Create a new API key data object
-    pub fn new(
-        api_key: showtimes_shared::APIKey,
-        capabilities: Vec<showtimes_db::m::APIKeyCapability>,
-    ) -> Self {
-        APIKeyDataGQL {
-            api_key: Some(api_key.into()),
-            capabilities: capabilities.iter().map(|&c| c.into()).collect(),
-        }
-    }
-}
-
 impl From<showtimes_db::m::APIKey> for APIKeyDataGQL {
     fn from(key: showtimes_db::m::APIKey) -> Self {
         APIKeyDataGQL {
+            id: key.id.into(),
+            name: key.name.clone(),
+            created: key.created.into(),
             api_key: match key.key {
                 showtimes_db::m::APIKeyHashed::Unhashed(api_key) => Some(APIKeyGQL::from(api_key)),
                 _ => None,
@@ -224,6 +222,9 @@ impl From<showtimes_db::m::APIKey> for APIKeyDataGQL {
 impl From<&showtimes_db::m::APIKey> for APIKeyDataGQL {
     fn from(key: &showtimes_db::m::APIKey) -> Self {
         APIKeyDataGQL {
+            id: key.id.into(),
+            name: key.name.clone(),
+            created: key.created.into(),
             api_key: match key.key {
                 showtimes_db::m::APIKeyHashed::Unhashed(api_key) => Some(APIKeyGQL::from(api_key)),
                 _ => None,
@@ -288,6 +289,8 @@ pub struct DiscordUserGQL {
     username: String,
     /// The hash of the avatar on Discord
     avatar: Option<String>,
+    /// If the user has to connect Discord again, because we ask for more than what they allowed
+    reconnect: bool,
 }
 
 /// Another account that will be merged, once it is confirmed

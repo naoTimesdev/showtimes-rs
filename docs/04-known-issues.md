@@ -22,6 +22,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | The UI keeps its login where any script on the page can read it | `../naoTimesUIV3` | Fixed, phase 5: cookies that scripts cannot read |
 | The UI exposes the Meilisearch private key to browsers | `../naoTimesUIV3/nuxt.config.ts` | Fixed, phase 5: Meilisearch is gone |
 | An invalid `redirect_url` makes the Discord authorize route panic | `showtimes/src/routes/oauth2.rs` | Fixed, phase 1 |
+| An API key can make another one that is allowed to do more | `mutations/src/lib.rs` | Fixed, phase 5 |
 | New API keys are sent to everyone who listens to user events | `mutations/src/users.rs` | Fixed, phase 1 |
 | `previewRssFeed` has no permission check | `mutations/src/rss.rs` | Fixed, phase 1 |
 | Adding a feed makes the server fetch any address, also ones inside its own network | `showtimes_rss/src/client.rs` | Fixed, phase 5: only public addresses, also after a redirect. Debug builds allow local ones |

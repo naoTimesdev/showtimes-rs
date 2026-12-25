@@ -109,3 +109,6 @@ In `../naoTimesUIV3`, on `refactor/postgresql`. What is still missing is in [07]
   browser that started it.
 - The server has the error codes `1027` and `1028` for linking a Discord server. The `reason` that was meant for this never
   arrived, because the name of the code replaced it.
+- The database has what each user allowed at Discord (`users.discord_scopes`). When we ask for more later, they are told
+  to connect it again.
+- API keys have a name and a date, and can be deleted without knowing the key.

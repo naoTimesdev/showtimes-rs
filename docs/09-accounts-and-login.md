@@ -26,6 +26,9 @@ Someone can work on projects without an account of their own, through the bot:
 
 An account that already has a different Discord must disconnect it first.
 
+What we ask Discord for is in `SCOPES` in `showtimes_session/src/oauth2/discord.rs`, and what the user allowed is saved with
+the account. After adding a scope, everyone is asked to connect again. Until then only what needs that scope fails.
+
 ## Signing in with Discord
 
 - A known Discord ID signs in, and activates a placeholder.

@@ -140,6 +140,14 @@ impl APIKeyCapability {
 /// A model to hold API key information
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct APIKey {
+    /// To refer to a key without knowing it. Events from before this was added have none.
+    #[serde(default = "ulid_serializer::default", with = "ulid_serializer")]
+    pub id: showtimes_shared::ulid::Ulid,
+    /// What the user calls it
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub created: jiff::Timestamp,
     /// The API key itself
     pub key: APIKeyHashed,
     /// The API key capabilities
@@ -151,8 +159,15 @@ impl APIKey {
     ///
     /// The provided capabilities should be a subset of the capabilities
     /// returned by `APIKeyCapability::all()`.
-    pub fn new(key: showtimes_shared::APIKey, capabilities: Vec<APIKeyCapability>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        key: showtimes_shared::APIKey,
+        capabilities: Vec<APIKeyCapability>,
+    ) -> Self {
         APIKey {
+            id: ulid_serializer::default(),
+            name: name.into(),
+            created: jiff::Timestamp::now(),
             key: key.into(),
             capabilities,
         }
@@ -171,28 +186,6 @@ impl APIKey {
     /// Check if API key has any of the following capabilities
     pub fn can_any(&self, capabilities: &[APIKeyCapability]) -> bool {
         capabilities.iter().any(|c| self.can(*c))
-    }
-
-    /// Stub an API key
-    pub fn stub() -> Self {
-        APIKey {
-            key: showtimes_shared::APIKey::new().into(),
-            capabilities: Vec::new(),
-        }
-    }
-
-    /// Update API key
-    pub fn update_key<T: Into<APIKeyHashed>>(&mut self, key: T) {
-        self.key = key.into();
-    }
-}
-
-impl Default for APIKey {
-    fn default() -> Self {
-        APIKey {
-            key: showtimes_shared::APIKey::new().into(),
-            capabilities: APIKeyCapability::all().to_vec(),
-        }
     }
 }
 
@@ -216,6 +209,9 @@ pub struct DiscordUser {
     /// When the access token expires, as an UNIX timestamp
     #[serde(skip)]
     pub expires_at: Option<i64>,
+    /// What the user allowed when they logged in, empty if that is not known
+    #[serde(skip)]
+    pub scopes: Vec<String>,
 }
 
 impl DiscordUser {
@@ -228,6 +224,7 @@ impl DiscordUser {
             access_token: None,
             refresh_token: None,
             expires_at: None,
+            scopes: Vec::new(),
         }
     }
 }
