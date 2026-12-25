@@ -24,7 +24,8 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | An invalid `redirect_url` makes the Discord authorize route panic | `showtimes/src/routes/oauth2.rs` | Fixed, phase 1 |
 | New API keys are sent to everyone who listens to user events | `mutations/src/users.rs` | Fixed, phase 1 |
 | `previewRssFeed` has no permission check | `mutations/src/rss.rs` | Fixed, phase 1 |
-| Adding a feed makes the server fetch any address, also ones inside its own network | `showtimes_rss/src/lib.rs` | Open |
+| Adding a feed makes the server fetch any address, also ones inside its own network | `showtimes_rss/src/client.rs` | Fixed, phase 5: only public addresses, also after a redirect. Debug builds allow local ones |
+| A wrong template with Japanese text can crash the request that uses it | `showtimes_rss/src/template.rs` | Fixed, phase 5 |
 | The state of a Discord login is not tied to the browser that started it, so someone can be logged in to the account of another person without noticing | `showtimes/src/routes/oauth2.rs` | Fixed, phase 5: the UI only accepts a login that it started itself |
 | A login reply from Discord that cannot be parsed is printed with its tokens | `showtimes_session/src/oauth2/discord.rs` | Fixed, phase 1 |
 | **With local storage, `/images/..%2F..%2F/config.toml` returns any file the server can read, without a login** | `showtimes_fs/src/lib.rs`, `make_file_path` | Fixed, phase 1 |

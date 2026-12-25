@@ -273,6 +273,9 @@ async fn validate_rss_feed(url: &str, server_id: Ulid) -> Result<(), GQLError> {
                 showtimes_rss::RSSError::Reqwest(_) => {
                     f.set("kind", "http_request");
                 }
+                showtimes_rss::RSSError::PrivateAddress => {
+                    f.set("kind", "private_address");
+                }
             }
         })
     })?;

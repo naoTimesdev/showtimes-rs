@@ -1,6 +1,7 @@
 #![warn(missing_docs, clippy::empty_docs, rustdoc::broken_intra_doc_links)]
 #![doc = include_str!("../README.md")]
 
+mod client;
 pub mod manager;
 pub mod markdown;
 pub mod template;
@@ -10,20 +11,6 @@ use markdown::expand_url;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::HashMap};
 pub use template::{VecString, format_text};
-
-fn create_client() -> Result<reqwest::Client, reqwest::Error> {
-    let ua = format!(
-        "showtimes-rss-rs/{} (+https://github.com/naoTimesdev/showtimes-rs)",
-        env!("CARGO_PKG_VERSION")
-    );
-
-    reqwest::ClientBuilder::new()
-        .user_agent(ua)
-        // One feed that hangs would hold up all the others
-        .timeout(std::time::Duration::from_secs(30))
-        .http2_adaptive_window(true)
-        .build()
-}
 
 fn create_parser(url: &str) -> feed_rs::parser::Parser {
     feed_rs::parser::Builder::new()
@@ -36,9 +23,8 @@ fn create_parser(url: &str) -> feed_rs::parser::Parser {
 pub async fn test_feed_validity(feed_url: impl AsRef<str>) -> Result<bool, RSSError> {
     let url = feed_url.as_ref();
     let parsed_url = reqwest::Url::parse(url)?;
-    let client = create_client()?;
 
-    let data = client.get(parsed_url.clone()).send().await?;
+    let data = client::get(parsed_url.clone())?.send().await?;
 
     if data.status().is_success() {
         let text = data.text().await?;
@@ -207,10 +193,8 @@ pub async fn parse_feed<'a>(
 ) -> Result<Option<FeedParsed<'a>>, RSSError> {
     let url = feed_url.as_ref();
     let parsed_url = reqwest::Url::parse(url)?;
-    let client = create_client()?;
 
-    let data = client
-        .get(parsed_url.clone())
+    let data = client::get(parsed_url.clone())?
         .headers(headers.unwrap_or_default())
         .send()
         .await?
@@ -410,6 +394,8 @@ pub enum RSSError {
     Feed(feed_rs::parser::ParseFeedError),
     /// Failed to parse URL
     InvalidUrl(url::ParseError),
+    /// The feed is inside the network of the server
+    PrivateAddress,
 }
 
 impl From<reqwest::Error> for RSSError {
@@ -436,6 +422,7 @@ impl std::fmt::Display for RSSError {
             RSSError::Reqwest(e) => e.fmt(f),
             RSSError::Feed(e) => e.fmt(f),
             RSSError::InvalidUrl(e) => e.fmt(f),
+            RSSError::PrivateAddress => f.write_str("the address is not public"),
         }
     }
 }
@@ -446,6 +433,7 @@ impl std::fmt::Debug for RSSError {
             RSSError::Reqwest(e) => e.fmt(f),
             RSSError::Feed(e) => e.fmt(f),
             RSSError::InvalidUrl(e) => e.fmt(f),
+            RSSError::PrivateAddress => f.write_str("the address is not public"),
         }
     }
 }

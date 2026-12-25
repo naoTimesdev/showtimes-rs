@@ -37,14 +37,13 @@ fn throw_nom_error(error: nom::Err<nom::error::Error<&str>>) -> TemplateError {
     // clone the error to avoid lifetime issues
     match &error {
         nom::Err::Error(e) | nom::Err::Failure(e) => {
-            // get like 64 bytes of data to show in the error message
+            // get like 64 characters of data to show in the error message
             let str_data = if let nom::Err::Error(_) = &error {
                 "Error"
             } else {
                 "Failure"
             };
-            let data = e.input;
-            let data = if data.len() > 64 { &data[..64] } else { data };
+            let data: String = e.input.chars().take(64).collect();
 
             TemplateError::NomError(format!("{}: {:?}, data: {:?}", str_data, e.code, data))
         }
@@ -373,6 +372,15 @@ impl<'de> Deserialize<'de> for VecString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_do_not_cut_characters() {
+        // The 64th byte is in the middle of a character
+        let input = format!("{{{}", "あ".repeat(40));
+        let error = nom::error::Error::new(input.as_str(), nom::error::ErrorKind::Char);
+        let error = throw_nom_error(nom::Err::Error(error));
+        assert!(error.to_string().contains("ああ"));
+    }
 
     #[test]
     fn test_parse_template() {
