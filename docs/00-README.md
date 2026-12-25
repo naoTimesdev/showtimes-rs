@@ -27,4 +27,4 @@ Start here if you are picking this work up in a fresh session.
 | 6. Staging | Not started |
 | 7. Cut-off, all projects at once | Not started |
 
-All work is on the `refactor/postgresql` branch, and on `refactor/full-api` in the bot. They are released together.
+All work is on the `refactor/postgresql` branch, and on `refactor/full-api` in the bot and the UI. They are released together.

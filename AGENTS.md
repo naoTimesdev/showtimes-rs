@@ -50,8 +50,8 @@ Run clippy, fmt and the tests before every commit that touches code.
 
 ## Git
 
-- Work on `refactor/postgresql`, never directly on `master`. The bot uses `refactor/full-api`, the UI uses the
-  same name as here.
+- Work on `refactor/postgresql`, never directly on `master`. The bot and the UI use
+  `refactor/full-api`.
 - Agents may commit on their own when a piece of work is finished and passing.
 - Use [Conventional Commits](https://www.conventionalcommits.org): `feat:`, `fix:`, `refactor:`, `docs:`, `test:`,
   `chore:`, `build:`. One logical change per commit.

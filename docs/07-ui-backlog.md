@@ -41,13 +41,13 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Color picker for the embeds of a feed | Yes, or typed | |
 | All collaborations of a server in one place | Yes, a page for its managers. Leaving one is on the page of the project | |
 | See the newest entry of a feed before adding it | Yes, as soon as its address is filled in | |
-| Statistics as cards on the front page | No, one line in the server settings | Optional |
-| Banner for news, like a new feature | No | Optional |
-| Changelog, and the version in the menu | No | Optional |
+| Statistics as cards on the front page | Yes, of the chosen server or all of them | |
+| Banner for news, like a new feature | Yes, admins write them under "Berita" in their menu | |
+| Changelog, and the version in the menu | Yes, from `CHANGELOG.md` of the UI, only in Indonesian | |
 | RSS preview in the dark and the compact mode of Discord | No | Optional |
 | Trakteer button | Only a link on the about page | Optional |
-| Link to the guide for the size of the embed | No | Optional |
-| Search for a member of the Discord server when adding a person | No | Idea, now their ID has to be typed |
+| Link to the guide for the size of the embed | Yes, next to the code | |
+| Search for a member of the Discord server when adding a person | Yes, needs `bot_token` in the config of the API. Without it, and for people who are not in there, their ID works | |
 
 Left out on purpose:
 
