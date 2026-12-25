@@ -6,6 +6,7 @@ use async_graphql::{Context, Object, dataloader::DataLoader};
 mod accounts;
 mod collaborations;
 mod common;
+mod news;
 mod projects;
 mod rss;
 mod servers;
@@ -24,6 +25,7 @@ use showtimes_gql_common::{
 use showtimes_gql_events_models::rss::RSSFeedRenderedGQL;
 use showtimes_gql_models::{
     collaborations::{CollaborationInviteGQL, CollaborationSyncGQL},
+    news::NewsGQL,
     projects::ProjectGQL,
     rss::RSSFeedGQL,
     servers::{ServerGQL, ServerPremiumGQL, UserPrivilegeGQL},
@@ -839,6 +841,60 @@ impl MutationRoot {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
         servers::mutate_servers_premium_delete(ctx, user, id).await
+    }
+
+    /// Tell everyone who uses the dashboard something
+    #[graphql(
+        name = "createNews",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)"
+    )]
+    async fn create_news(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(
+            desc = "What happened",
+            validator(min_length = 1, chars_max_length = 300)
+        )]
+        message: String,
+        #[graphql(desc = "Where to read more", validator(custom = "ValidateLink"))] link: Option<
+            String,
+        >,
+    ) -> async_graphql::Result<NewsGQL> {
+        news::mutate_news_create(ctx, message, link).await
+    }
+
+    /// Replace the message and the link of news, without a link it has none afterwards
+    #[graphql(
+        name = "updateNews",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)"
+    )]
+    async fn update_news(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The news ID to change")] id: showtimes_gql_common::UlidGQL,
+        #[graphql(
+            desc = "What happened",
+            validator(min_length = 1, chars_max_length = 300)
+        )]
+        message: String,
+        #[graphql(desc = "Where to read more", validator(custom = "ValidateLink"))] link: Option<
+            String,
+        >,
+    ) -> async_graphql::Result<NewsGQL> {
+        news::mutate_news_update(ctx, id, message, link).await
+    }
+
+    /// Delete news
+    #[graphql(
+        name = "deleteNews",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)"
+    )]
+    async fn delete_news(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The news ID to delete")] id: showtimes_gql_common::UlidGQL,
+    ) -> async_graphql::Result<OkResponse> {
+        news::mutate_news_delete(ctx, id).await
     }
 
     /// Preview RSS feed template or display.

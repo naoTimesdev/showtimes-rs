@@ -91,6 +91,19 @@ pub struct DiscordChannel {
     pub category: Option<String>,
 }
 
+/// Someone in a guild
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscordMember {
+    /// The ID of the user
+    pub id: String,
+    /// The name of the account
+    pub username: String,
+    /// What they are called in the guild, if it is something else
+    pub nickname: Option<String>,
+    /// The avatar of the user
+    pub avatar: Option<String>,
+}
+
 /// The main Discord client for OAuth2 purpose
 #[derive(Clone)]
 pub struct DiscordClient {
@@ -307,6 +320,49 @@ impl DiscordClient {
             name: channel.name.clone(),
             category: category.map(|category| category.name.clone()),
         });
+        Ok(Some(found.collect()))
+    }
+
+    /// People whose username or nickname starts with this, without bots. `None` without a bot token.
+    ///
+    /// Unlike listing all of them, Discord allows this without the members intent.
+    pub async fn search_members(
+        &self,
+        guild: &str,
+        name: &str,
+    ) -> Result<Option<Vec<DiscordMember>>, reqwest::Error> {
+        #[derive(Deserialize)]
+        struct User {
+            id: String,
+            username: String,
+            global_name: Option<String>,
+            avatar: Option<String>,
+            #[serde(default)]
+            bot: bool,
+        }
+        #[derive(Deserialize)]
+        struct Member {
+            user: User,
+            nick: Option<String>,
+        }
+
+        let Some(request) = self.as_bot(reqwest::Method::GET, guild, "members/search") else {
+            return Ok(None);
+        };
+        let request = request.query(&[("query", name), ("limit", "20")]);
+        let members: Vec<Member> = request.send().await?.error_for_status()?.json().await?;
+        let found =
+            members
+                .into_iter()
+                .filter(|member| !member.user.bot)
+                .map(|Member { user, nick }| DiscordMember {
+                    nickname: nick
+                        .or(user.global_name)
+                        .filter(|name| *name != user.username),
+                    id: user.id,
+                    username: user.username,
+                    avatar: user.avatar,
+                });
         Ok(Some(found.collect()))
     }
 

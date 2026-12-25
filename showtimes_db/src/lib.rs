@@ -5,6 +5,7 @@ mod convert;
 pub mod encryption;
 pub mod errors;
 pub mod models;
+pub mod news;
 pub mod page;
 pub mod passkeys;
 pub mod premiums;

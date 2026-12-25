@@ -18,7 +18,9 @@ use showtimes_gql_common::{
     },
     *,
 };
-use showtimes_session::oauth2::discord::{DiscordChannel, DiscordClient, DiscordPartialGuild};
+use showtimes_session::oauth2::discord::{
+    DiscordChannel, DiscordClient, DiscordMember, DiscordPartialGuild,
+};
 
 use crate::common::PaginatedGQL;
 
@@ -128,6 +130,37 @@ pub struct DiscordChannelGQL {
 impl From<DiscordChannel> for DiscordChannelGQL {
     fn from(DiscordChannel { id, name, category }: DiscordChannel) -> Self {
         Self { id, name, category }
+    }
+}
+
+/// Someone in a Discord server
+#[derive(SimpleObject)]
+#[graphql(name = "DiscordMemberGQL")]
+pub struct DiscordMemberGQL {
+    /// Their ID on Discord
+    id: String,
+    /// The name of their account
+    username: String,
+    /// What they are called in the Discord server, if it is something else
+    nickname: Option<String>,
+    /// The address of their avatar
+    avatar: Option<String>,
+}
+
+impl From<DiscordMember> for DiscordMemberGQL {
+    fn from(member: DiscordMember) -> Self {
+        let avatar = member.avatar.map(|avatar| {
+            format!(
+                "https://cdn.discordapp.com/avatars/{}/{avatar}.webp?size=80",
+                member.id
+            )
+        });
+        Self {
+            id: member.id,
+            username: member.username,
+            nickname: member.nickname,
+            avatar,
+        }
     }
 }
 
@@ -408,17 +441,49 @@ impl ServerGQL {
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<Option<Vec<DiscordChannelGQL>>> {
         self.require_privilege(ctx, UserPrivilege::Admin)?;
-        let mut guilds = self.integrations.iter();
-        let Some(guild) = guilds.find(|i| *i.kind() == IntegrationType::DiscordGuild) else {
+        let Some(guild) = self.discord_guild() else {
             return Ok(None);
         };
         let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
-        let channels = discord.get_text_channels(guild.id()).await;
+        let channels = discord.get_text_channels(guild).await;
         let channels = channels.unwrap_or_else(|err| {
             tracing::warn!("Failed to get the Discord channels of {}: {err}", self.id);
             None
         });
         Ok(channels.map(|found| found.into_iter().map(DiscordChannelGQL::from).collect()))
+    }
+
+    /// Find people in the linked Discord server by the start of their name, only for members of this
+    /// server. At most 20, without bots.
+    ///
+    /// `null` if they cannot be looked up, mostly because the bot is not in there
+    #[graphql(
+        name = "discordMembers",
+        guard = "guard::AuthAPIKeyMinimumGuard::new(guard::APIKeyVerify::Any(&[APIKeyCapability::ManageServers, APIKeyCapability::ManageProjects]))"
+    )]
+    async fn discord_members(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        #[graphql(
+            desc = "The start of the username or the nickname",
+            validator(min_length = 1, chars_max_length = 32)
+        )]
+        search: String,
+    ) -> async_graphql::Result<Option<Vec<DiscordMemberGQL>>> {
+        // The lowest one, everyone who can add people here
+        self.require_privilege(ctx, UserPrivilege::ProjectManager)?;
+        let Some(guild) = self.discord_guild() else {
+            return Ok(None);
+        };
+        let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
+        let members = discord.search_members(guild, search.trim()).await;
+        let members = members.unwrap_or_else(|err| {
+            // Not the whole error, the address in it has what someone typed
+            let err = err.without_url();
+            tracing::warn!("Failed to search the Discord members of {}: {err}", self.id);
+            None
+        });
+        Ok(members.map(|found| found.into_iter().map(DiscordMemberGQL::from).collect()))
     }
 
     /// The collaborations that wait for an answer, from and to this server, only for its managers
@@ -499,6 +564,13 @@ impl ServerGQL {
 }
 
 impl ServerGQL {
+    /// The ID of the linked Discord server
+    fn discord_guild(&self) -> Option<&str> {
+        let mut guilds = self.integrations.iter();
+        let guild = guilds.find(|i| *i.kind() == IntegrationType::DiscordGuild)?;
+        Some(guild.id())
+    }
+
     /// Refuse someone who is not at least this on the server
     fn require_privilege(
         &self,

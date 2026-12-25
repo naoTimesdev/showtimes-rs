@@ -10,7 +10,7 @@ use aws_lc_rs::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair},
 };
-use axum::{Form, Json, Router, http::HeaderMap, routing};
+use axum::{Form, Json, Router, extract::Query, http::HeaderMap, routing};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
 use redis::AsyncCommands;
 use serde_json::{Value, json};
@@ -86,8 +86,22 @@ async fn fake_discord() -> String {
         assert_eq!(role["permissions"], "0");
         Json(json!({ "id": "777", "name": role["name"] }))
     };
+    // Every name in there starts with "n"
+    let members = |headers: HeaderMap, Query(query): Query<HashMap<String, String>>| async move {
+        assert_eq!(headers["authorization"], "Bot bot-token");
+        let member = |id: &str, nick: Value, bot: bool| json!({ "nick": nick, "user": { "id": id, "username": format!("n{id}"), "global_name": format!("N{id}"), "avatar": null, "bot": bot } });
+        Json(match query["query"].as_str() {
+            "n &limit=1" => json!([
+                member("5", json!("Nick"), false),
+                member("6", Value::Null, false),
+                member("7", Value::Null, true)
+            ]),
+            _ => json!([]),
+        })
+    };
     let app = Router::new()
         .route("/guilds/100/channels", routing::get(channels))
+        .route("/guilds/100/members/search", routing::get(members))
         .route("/guilds/100/roles", routing::post(role))
         .route("/oauth2/token", routing::post(token))
         .route("/users/@me/guilds", routing::get(guilds))
@@ -1125,6 +1139,15 @@ async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
         .await
         .unwrap();
     assert_eq!(api.run(Some(&manager), channels).await, Err(1005));
+
+    // Everyone who works there can find people to add, what they type stays one value
+    let members = r#"{ servers { nodes { discordMembers(search: "n &limit=1 ") { id username nickname } } } }"#;
+    let expected = json!([
+        { "id": "5", "username": "n5", "nickname": "Nick" },
+        { "id": "6", "username": "n6", "nickname": "N6" },
+    ]);
+    let found = api.run(Some(&manager), members).await.unwrap();
+    assert_eq!(found["nodes"][0]["discordMembers"], expected);
 
     // The same goes for a server that is there already
     let update = format!(

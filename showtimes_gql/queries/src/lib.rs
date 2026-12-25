@@ -4,13 +4,14 @@
 use async_graphql::{Context, Object, dataloader::DataLoader};
 
 use showtimes_db::{
+    DatabaseShared,
     m::{APIKeyCapability, IntegrationId, UserKind},
     projects::ProjectFilter,
     servers::ServerFilter,
     users::UserFilter,
 };
 use showtimes_gql_common::{
-    GQLErrorCode, UserKindGQL,
+    DbErrorExt, GQLErrorCode, UserKindGQL,
     cookies::LoginCookies,
     data_loader::{ServerAndOwnerId, ServerDataLoader},
     errors::GQLError,
@@ -19,10 +20,11 @@ use showtimes_gql_common::{
 use showtimes_gql_events::QueryEventsRoot;
 use showtimes_gql_models::{
     common::PaginatedGQL,
+    news::NewsGQL,
     projects::{ProjectGQL, ProjectStatusGQL},
     search::QuerySearchRoot,
     servers::{DiscordGuildGQL, ServerGQL, ServerPreviewGQL},
-    stats::StatsGQL,
+    stats::{StatsGQL, StatsProjectsGQL},
     users::{UserGQL, UserSessionGQL},
 };
 use showtimes_session::ShowtimesUserSession;
@@ -226,6 +228,45 @@ impl QueryRoot {
         })?;
 
         Ok(StatsGQL::new(server))
+    }
+
+    /// The numbers of every project that `projects` would find
+    #[graphql(
+        name = "projectStats",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::QueryStats))"
+    )]
+    async fn project_stats(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(name = "serverIds", desc = "Limit projects to specific server IDs")]
+        server_ids: Option<Vec<showtimes_gql_common::UlidGQL>>,
+    ) -> async_graphql::Result<StatsProjectsGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+        let filter = ProjectFilter {
+            servers: server_ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
+            member: (user.kind == UserKind::User).then_some(user.id),
+            ..Default::default()
+        };
+
+        StatsProjectsGQL::count(ctx, &filter).await
+    }
+
+    /// The latest news for people who use the dashboard, the newest first
+    #[graphql(guard = "AuthUserMinimumGuard::new(UserKindGQL::User)")]
+    async fn news(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(
+            desc = "The number of news to return",
+            default = 20,
+            validator(minimum = 1, maximum = 100)
+        )]
+        limit: u32,
+    ) -> async_graphql::Result<Vec<NewsGQL>> {
+        let news = showtimes_db::news::latest(ctx.data_unchecked::<DatabaseShared>(), limit)
+            .await
+            .db_error(GQLErrorCode::NewsRequestFails)?;
+        Ok(news.into_iter().map(NewsGQL::from).collect())
     }
 
     /// Do a external searvice metadata search

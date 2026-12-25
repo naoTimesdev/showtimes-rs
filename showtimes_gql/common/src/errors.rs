@@ -346,6 +346,20 @@ pub enum GQLErrorCode {
     RSSFeedInvalidURL = 7023,
     /// RSS feed limit reached
     RSSFeedLimitReached = 7024,
+
+    // -> News related
+    /// Failed when requesting news
+    NewsRequestFails = 8000,
+    /// News not found in database
+    NewsNotFound = 8001,
+    /// News without a message
+    NewsEmpty = 8003,
+    /// Failed to create news
+    NewsCreateError = 8010,
+    /// Failed to update news
+    NewsUpdateError = 8012,
+    /// Failed to delete news
+    NewsDeleteError = 8014,
 }
 
 impl GQLErrorCode {

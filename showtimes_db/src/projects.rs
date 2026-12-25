@@ -321,21 +321,33 @@ pub async fn delete(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Result<u64> {
     Ok(result.rows_affected())
 }
 
-/// How many projects a server has, and how many of those have every episode released
+/// The numbers of some projects
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRow)]
 pub struct ProjectStats {
     pub total: i64,
+    /// With every episode released
     pub finished: i64,
+    /// Active, and not finished
+    pub ongoing: i64,
+    pub released_episodes: i64,
+    /// Episodes of active projects that aired, but are not released
+    pub waiting_episodes: i64,
 }
 
-pub async fn stats(db: impl PgExecutor<'_>, server: Ulid) -> sqlx::Result<ProjectStats> {
-    sqlx::query_as(
-        "SELECT count(*) AS total, count(*) FILTER (WHERE NOT EXISTS (
-            SELECT 1 FROM project_episodes e WHERE e.project_id = p.id AND NOT e.finished
-        )) AS finished
-        FROM projects p WHERE p.server_id = $1",
-    )
-    .bind(ulid_to_uuid(server))
-    .fetch_one(db)
-    .await
+pub async fn stats(db: impl PgExecutor<'_>, filter: &ProjectFilter) -> sqlx::Result<ProjectStats> {
+    let mut query = QueryBuilder::new(
+        "SELECT count(*) AS total,
+            count(*) FILTER (WHERE e.open = 0) AS finished,
+            count(*) FILTER (WHERE e.open > 0 AND t.status = 'ACTIVE') AS ongoing,
+            coalesce(sum(e.released), 0)::bigint AS released_episodes,
+            coalesce(sum(e.waiting) FILTER (WHERE t.status = 'ACTIVE'), 0)::bigint AS waiting_episodes
+        FROM projects t CROSS JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE finished) AS released,
+                count(*) FILTER (WHERE NOT finished) AS open,
+                count(*) FILTER (WHERE NOT finished AND aired <= now()) AS waiting
+            FROM project_episodes WHERE project_id = t.id
+        ) e WHERE ",
+    );
+    filter.push_to(&mut query)?;
+    query.build_query_as().fetch_one(db).await
 }

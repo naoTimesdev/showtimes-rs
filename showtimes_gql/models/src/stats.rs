@@ -1,7 +1,10 @@
 //! A stats models list
 
 use async_graphql::{Object, SimpleObject};
-use showtimes_db::{DatabaseShared, projects};
+use showtimes_db::{
+    DatabaseShared,
+    projects::{self, ProjectFilter},
+};
 use showtimes_gql_common::{DbErrorExt, GQLErrorCode};
 
 /// The stats object for projects
@@ -10,14 +13,34 @@ use showtimes_gql_common::{DbErrorExt, GQLErrorCode};
 pub struct StatsProjectsGQL {
     /// The total projects
     total: u64,
-    /// Total of finished projects
-    ///
-    /// This depends if all the project has "released" or "finished" status toggled
+    /// Total of projects with every episode released
     finished: u64,
-    /// Total of projects in progress
-    ///
-    /// Inverse of finished projects
-    unfinished: u64,
+    /// Total of active projects that are not finished, so without paused and archived ones
+    ongoing: u64,
+    /// Total of released episodes
+    released_episodes: u64,
+    /// Total of episodes that aired but are not released, only of active projects
+    waiting_episodes: u64,
+}
+
+impl StatsProjectsGQL {
+    /// Count the projects that this filter finds
+    pub async fn count(
+        ctx: &async_graphql::Context<'_>,
+        filter: &ProjectFilter,
+    ) -> async_graphql::Result<Self> {
+        let stats = projects::stats(ctx.data_unchecked::<DatabaseShared>(), filter)
+            .await
+            .db_error(GQLErrorCode::ProjectRequestFails)?;
+
+        Ok(Self {
+            total: stats.total as u64,
+            finished: stats.finished as u64,
+            ongoing: stats.ongoing as u64,
+            released_episodes: stats.released_episodes as u64,
+            waiting_episodes: stats.waiting_episodes as u64,
+        })
+    }
 }
 
 /// The stats object
@@ -37,16 +60,11 @@ impl StatsGQL {
         &self,
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<StatsProjectsGQL> {
-        let db = ctx.data_unchecked::<DatabaseShared>();
-        let stats = projects::stats(db, self.server.id)
-            .await
-            .db_error(GQLErrorCode::ProjectRequestFails)?;
-
-        Ok(StatsProjectsGQL {
-            total: stats.total as u64,
-            finished: stats.finished as u64,
-            unfinished: (stats.total - stats.finished) as u64,
-        })
+        let filter = ProjectFilter {
+            servers: Some(vec![self.server.id]),
+            ..Default::default()
+        };
+        StatsProjectsGQL::count(ctx, &filter).await
     }
 }
 

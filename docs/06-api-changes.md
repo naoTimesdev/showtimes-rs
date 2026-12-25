@@ -166,9 +166,24 @@ These need `bot_token` under `[discord]` in the config, the same token as the bo
 
 - `ServerGQL.discordChannels` has the text channels of the linked Discord server, for admins. It is `null` if they cannot
   be looked up, so let people type an ID then.
+- `ServerGQL.discordMembers(search)` finds people in the linked Discord server by the start of their username or
+  nickname, for everyone who can add people there. Bots are left out, and it is `null` like the channels. Discord
+  allows this without the members intent.
 - `createProject(input: { createDiscordRole: true })` makes a role with the title of the project. If that fails, the
   project is still created, but without a `DISCORD_ROLE` integration.
 - `watchProjectDeleted` has the `integrations` of the project, and `shared` if it was in a collaboration.
+
+## Statistics
+
+- `projectStats(serverIds)` counts the projects that `projects` would find: `total`, `finished`, `ongoing`,
+  `releasedEpisodes`, and `waitingEpisodes` that aired but are not released.
+- `stats.projects` has the same numbers. `unfinished` is gone, `ongoing` leaves out paused and archived projects.
+
+## News
+
+- `news` has the latest news for everyone who is logged in, the newest first.
+- `createNews`, `updateNews` and `deleteNews` are only for admins. The message has at most 300 characters, the link is
+  optional and has to be `http` or `https`. The error codes are `8000` to `8014`.
 
 ## Images
 

@@ -39,8 +39,9 @@ use showtimes_shared::{ulid::Ulid, ulid_serializer};
 use tokio::sync::Mutex;
 
 use crate::{
-    IntegrationInputGQL, IntegrationValidator, begin, events_by, is_string_set, is_vec_set,
-    push_collab_left, server_with_privilege, store_image, store_image_content, update_integrations,
+    IntegrationInputGQL, IntegrationValidator, ValidateLink, begin, events_by, is_string_set,
+    is_vec_set, push_collab_left, server_with_privilege, store_image, store_image_content,
+    update_integrations,
 };
 
 static JST_TZ: LazyLock<jiff::tz::TimeZone> =
@@ -64,23 +65,6 @@ pub struct ProjectCreateMetadataInputGQL {
 }
 
 struct ValidateRole;
-
-/// Only links for a browser, an empty one is for removing it
-struct ValidateLink;
-
-impl CustomValidator<String> for ValidateLink {
-    fn check(&self, value: &String) -> Result<(), async_graphql::InputValueError<String>> {
-        let value = value.trim();
-        let is_link = url::Url::parse(value)
-            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.as_str().len() <= 512);
-        if value.is_empty() || is_link {
-            return Ok(());
-        }
-        Err(async_graphql::InputValueError::custom(
-            "Must be a http or https link, at most 512 characters",
-        ))
-    }
-}
 
 impl CustomValidator<String> for ValidateRole {
     fn check(&self, value: &String) -> Result<(), async_graphql::InputValueError<String>> {

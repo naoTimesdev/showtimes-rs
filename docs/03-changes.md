@@ -121,3 +121,6 @@ In `../naoTimesUIV3`, on `refactor/postgresql`. What is still missing is in [07]
 - With the token of the bot in the config, channels are chosen by name instead of typing an ID, and a new project can get
   its own Discord role. The legacy UI asked the bot for this.
 - API keys have a name and a date, and can be deleted without knowing the key.
+- News for the dashboard are in the database (`news`) and written by admins. In the legacy UI they were a part of its
+  code.
+- People are found by their name on Discord when they are added, with the token of the bot.

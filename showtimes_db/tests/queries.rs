@@ -5,8 +5,11 @@ use showtimes_db::{
     DatabaseShared, MIGRATOR, collabs,
     encryption::{Cipher, Secret, encrypt_old},
     m::*,
+    news,
     page::{Page, SortBy},
-    premiums, projects, rss, servers, users,
+    premiums,
+    projects::{self, ProjectFilter, ProjectStats},
+    rss, servers, users,
 };
 use showtimes_shared::ulid::Ulid;
 
@@ -605,8 +608,64 @@ async fn stats_count_finished_projects(db: DatabaseShared) {
     done.progress.iter_mut().for_each(|e| e.set_finished(true));
     save(&db, &mut done).await;
 
-    let stats = projects::stats(&db, srv.id).await.unwrap();
-    assert_eq!((stats.total, stats.finished), (2, 1));
+    // Nobody works on this one, so its episode does not wait for anything
+    let mut paused = project(&db, &srv, "Paused", 1).await;
+    paused.status = ProjectStatus::Paused;
+    let aired = jiff::Timestamp::now() - 1.hour();
+    paused.progress[0].set_aired(Some(aired));
+    save(&db, &mut paused).await;
+    let mut ongoing = project(&db, &srv, "Late", 3).await;
+    ongoing.progress[0].set_finished(true);
+    ongoing.progress[1].set_aired(Some(aired));
+    ongoing.progress[2].set_aired(Some(aired + 48.hours()));
+    save(&db, &mut ongoing).await;
+    let other = server(&db, "other", vec![]).await;
+    project(&db, &other, "Elsewhere", 1).await;
+
+    let count = async |server: Ulid| {
+        let filter = ProjectFilter {
+            servers: Some(vec![server]),
+            ..Default::default()
+        };
+        projects::stats(&db, &filter).await.unwrap()
+    };
+    let expected = ProjectStats {
+        total: 4,
+        finished: 1,
+        ongoing: 2,
+        released_episodes: 3,
+        waiting_episodes: 1,
+    };
+    assert_eq!(count(srv.id).await, expected);
+    // Without any project
+    assert_eq!(count(Ulid::default()).await.released_episodes, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_newest_news_come_first(db: DatabaseShared) {
+    let first = News::new("First", None);
+    let second = News::new("Second", Some("https://example.com/".into()));
+    for item in [&first, &second] {
+        news::insert(&db, item).await.unwrap();
+    }
+    let ids = async |limit| {
+        let found = news::latest(&db, limit).await.unwrap();
+        found.iter().map(|item| item.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(9).await, [second.id, first.id]);
+    assert_eq!(ids(1).await, [second.id]);
+
+    let changed = news::update(&db, second.id, "Changed", None).await.unwrap();
+    let changed = changed.unwrap();
+    assert_eq!((changed.message.as_str(), changed.link), ("Changed", None));
+    assert!(news::delete(&db, first.id).await.unwrap());
+    assert!(!news::delete(&db, first.id).await.unwrap());
+    let gone = news::update(&db, first.id, "Gone", None).await.unwrap();
+    assert_eq!(gone, None);
+
+    // Whatever gets here, a browser never runs it
+    let script = News::new("Script", Some("javascript:alert(1)".into()));
+    assert!(news::insert(&db, &script).await.is_err());
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

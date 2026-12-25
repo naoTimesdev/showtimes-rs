@@ -260,6 +260,23 @@ impl CustomValidator<Option<Vec<String>>> for NonEmptyValidator {
     }
 }
 
+/// Only links for a browser, an empty one is for removing it
+pub(crate) struct ValidateLink;
+
+impl CustomValidator<String> for ValidateLink {
+    fn check(&self, value: &String) -> Result<(), async_graphql::InputValueError<String>> {
+        let value = value.trim();
+        let is_link = url::Url::parse(value)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.as_str().len() <= 512);
+        if value.is_empty() || is_link {
+            return Ok(());
+        }
+        Err(async_graphql::InputValueError::custom(
+            "Must be a http or https link, at most 512 characters",
+        ))
+    }
+}
+
 /// Start the transaction of a change
 pub(crate) async fn begin(
     ctx: &async_graphql::Context<'_>,

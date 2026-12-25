@@ -50,7 +50,7 @@ The schema is in `showtimes_db/migrations/`, with comments. The server applies m
 
 | Where | What |
 |---|---|
-| `showtimes_db/src/{users,servers,projects,collabs,premiums,rss}.rs` | One module of query functions for each model |
+| `showtimes_db/src/{users,servers,projects,collabs,premiums,rss,news}.rs` | One module of query functions for each model |
 | `showtimes_db/src/page.rs` | Paging: `Page` in, one page of rows and the total out |
 | `showtimes_events/src/lib.rs` | `Events` collects events, saves them with the change, publishes them after the commit |
 

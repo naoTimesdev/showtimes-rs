@@ -1365,3 +1365,71 @@ async fn a_new_picture_has_a_new_address(db: DatabaseShared) {
     // Browsers keep images for days
     assert_eq!(urls.len(), 2);
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn only_admins_write_news(db: DatabaseShared) {
+    let api = Api::new(db);
+    let user = api.user("user").await;
+    let mut admin = api.user("admin").await;
+    admin.kind = UserKind::Admin;
+    let create = |message: &str, link: &str| {
+        format!(
+            r#"mutation {{ createNews(message: "{message}", link: "{link}") {{ id message link }} }}"#
+        )
+    };
+
+    let news = create(" New ", "https://example.com/new");
+    let made = api.run(&admin, &news).await.unwrap()["createNews"].clone();
+    assert_eq!(made["message"], "New");
+    let id = made["id"].as_str().unwrap();
+    let update =
+        format!(r#"mutation {{ updateNews(id: "{id}", message: "Newer") {{ message link }} }}"#);
+    let delete = format!(r#"mutation {{ deleteNews(id: "{id}") {{ success }} }}"#);
+    for refused in [&news, &update, &delete] {
+        assert_eq!(api.run(&user, refused).await, Err(1005));
+    }
+    assert_eq!(api.run(&admin, &create("  ", "")).await, Err(8003));
+    let script = Request::new(create("Script", "javascript:alert(1)"));
+    let response = api.schema.execute(script).await;
+    assert!(response.errors[0].message.contains("http or https"));
+
+    let changed = api.run(&admin, &update).await.unwrap();
+    assert_eq!(
+        changed["updateNews"],
+        json!({ "message": "Newer", "link": null })
+    );
+    let list = "{ news { message } }";
+    let read = api.run(&user, list).await.unwrap();
+    assert_eq!(read, json!({ "news": [{ "message": "Newer" }] }));
+    api.run(&admin, &delete).await.unwrap();
+    assert_eq!(api.run(&user, list).await.unwrap(), json!({ "news": [] }));
+    assert_eq!(api.run(&admin, &delete).await, Err(8001));
+    assert_eq!(api.run(&admin, &update).await, Err(8001));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn stats_count_what_the_user_can_see(db: DatabaseShared) {
+    let api = Api::new(db);
+    let (owner, other) = (api.user("owner").await, api.user("other").await);
+    let server = api.server(&owner).await;
+    api.project(&server).await;
+    let theirs = api.server(&other).await;
+    api.project(&theirs).await;
+    let mut admin = api.user("admin").await;
+    admin.kind = UserKind::Admin;
+
+    let all = "{ projectStats { total ongoing waitingEpisodes } }";
+    let one = json!({ "projectStats": { "total": 1, "ongoing": 1, "waitingEpisodes": 1 } });
+    assert_eq!(api.run(&owner, all).await, Ok(one));
+    let of = format!(
+        r#"{{ projectStats(serverIds: ["{}"]) {{ total }} }}"#,
+        theirs.id
+    );
+    let total = |n: u8| Ok(json!({ "projectStats": { "total": n } }));
+    assert_eq!(api.run(&owner, &of).await, total(0));
+    assert_eq!(api.run(&other, &of).await, total(1));
+    assert_eq!(
+        api.run(&admin, "{ projectStats { total } }").await,
+        total(2)
+    );
+}
