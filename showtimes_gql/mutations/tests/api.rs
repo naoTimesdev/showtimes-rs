@@ -451,3 +451,248 @@ async fn premium_decides_how_many_feeds_are_enabled(db: DatabaseShared) {
     let enabled: Vec<bool> = feeds.iter().map(|f| f.enabled).collect();
     assert_eq!(enabled, [true, true, false]);
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
+    let api = Api::new(db);
+    let [owner, translator, checker] = [
+        api.user("owner").await,
+        api.user("translator").await,
+        api.user("checker").await,
+    ];
+    let server = api.server(&owner).await;
+    let mut project = api.project(&server).await;
+    let other_project = api.project(&server).await;
+    for assignee in &mut project.assignees {
+        match assignee.key() {
+            "TL" => assignee.set_actor(Some(translator.id)),
+            "QC" => assignee.set_actor(Some(checker.id)),
+            _ => {}
+        }
+    }
+    let mut conn = api.db.acquire().await.unwrap();
+    projects::save(&mut conn, &mut project).await.unwrap();
+    drop(conn);
+
+    let translated = r#"number: 1, statuses: [{ role: "TL", finished: true }]"#;
+    let checked = r#"number: 1, finished: true, statuses: [{ role: "QC", finished: true }]"#;
+    api.run(&translator, &set_progress(&project, translated))
+        .await
+        .unwrap();
+    api.run(&checker, &set_progress(&project, checked))
+        .await
+        .unwrap();
+    assert!(api.reload(&project).await.progress[0].is_finished());
+
+    for (user, episode) in [
+        // Not their role, also not hidden next to their own
+        (&translator, checked),
+        (&translator, "number: 1, finished: false"),
+        (
+            &translator,
+            r#"number: 1, statuses: [{ role: "TL", finished: false }, { role: "ED", finished: true }]"#,
+        ),
+        (&checker, translated),
+        // Nothing else of the episode
+        (
+            &checker,
+            r#"number: 1, finished: false, delayReason: "Busy""#,
+        ),
+        (&checker, "number: 1, finished: false, unsetDelay: true"),
+        (&checker, "number: 1, finished: false, silent: true"),
+        (&checker, r#"number: 1, aired: "2026-01-01T00:00:00Z""#),
+    ] {
+        let query = set_progress(&project, episode);
+        assert_eq!(api.run(user, &query).await, Err(1005), "{episode}");
+    }
+    // Nothing else of the project, and no other project
+    let query = format!(
+        r#"mutation {{ updateProject(id: "{}", input: {{
+            title: "Mine", progress: [{{ {translated} }}]
+        }}) {{ id }} }}"#,
+        project.id
+    );
+    assert_eq!(api.run(&translator, &query).await, Err(1005));
+    let query = set_progress(&other_project, translated);
+    assert_eq!(api.run(&translator, &query).await, Err(1005));
+    let saved = api.reload(&project).await;
+    assert_eq!(saved.title, "A project");
+    assert!(saved.progress[0].is_finished());
+
+    // They see the project, but not the rest of the server
+    let seen = api.run(&translator, "{ projects { nodes { id } } }").await;
+    let expected = json!([{ "id": project.id.to_string() }]);
+    assert_eq!(seen.unwrap()["projects"]["nodes"], expected);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn members_are_managed_from_above(db: DatabaseShared) {
+    let api = Api::new(db);
+    let [owner, admin, manager, outsider] = [
+        api.user("owner").await,
+        api.user("admin").await,
+        api.user("manager").await,
+        api.user("outsider").await,
+    ];
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    let elsewhere = api.project(&api.server(&outsider).await).await;
+    let set = |user: &User, privilege: &str, projects: &str| {
+        format!(
+            r#"mutation {{ setServerMember(
+                id: "{}", userId: "{}", privilege: {privilege}, projectIds: [{projects}]
+            ) {{ owners {{ user {{ id }} privilege }} }} }}"#,
+            server.id, user.id
+        )
+    };
+    let remove = |user: &User| {
+        format!(
+            r#"mutation {{ removeServerMember(id: "{}", userId: "{}") {{ id }} }}"#,
+            server.id, user.id
+        )
+    };
+
+    assert_eq!(
+        api.run(&outsider, &set(&outsider, "ADMIN", "")).await,
+        Err(1005)
+    );
+    api.run(&owner, &set(&admin, "ADMIN", "")).await.unwrap();
+    let projects = format!(r#""{}""#, project.id);
+    let result = api
+        .run(&admin, &set(&manager, "PROJECT_MANAGER", &projects))
+        .await
+        .unwrap();
+    assert_eq!(
+        result["setServerMember"]["owners"][2],
+        json!({
+            "user": { "id": manager.id.to_string() }, "privilege": "PROJECT_MANAGER"
+        })
+    );
+
+    let found = servers::find_by_ids(&api.db, &[server.id]).await.unwrap();
+    assert_eq!(found[0].owners[2].extras, [project.id]);
+
+    // Not above or beside, and not higher than yourself
+    for (user, query) in [
+        (&admin, set(&owner, "MANAGER", "")),
+        (&admin, set(&admin, "OWNER", "")),
+        (&admin, set(&manager, "ADMIN", "")),
+        (&admin, remove(&owner)),
+        (&manager, set(&outsider, "PROJECT_MANAGER", "")),
+        (&manager, remove(&admin)),
+        (&outsider, remove(&outsider)),
+    ] {
+        assert_eq!(api.run(user, &query).await, Err(1005), "{query}");
+    }
+    // Only projects of this server, and only for project managers
+    let projects = format!(r#""{}""#, elsewhere.id);
+    let query = set(&manager, "PROJECT_MANAGER", &projects);
+    assert_eq!(api.run(&owner, &query).await, Err(3001));
+    let projects = format!(r#""{}""#, project.id);
+    let query = set(&manager, "MANAGER", &projects);
+    assert_eq!(api.run(&owner, &query).await, Err(102));
+    let nobody = User::stub();
+    let query = set(&nobody, "MANAGER", "");
+    assert_eq!(api.run(&owner, &query).await, Err(1001));
+
+    // Leaving is fine, but someone has to own the server
+    api.run(&manager, &remove(&manager)).await.unwrap();
+    assert_eq!(api.run(&owner, &remove(&owner)).await, Err(102));
+    api.run(&owner, &set(&admin, "OWNER", "")).await.unwrap();
+    let found = servers::find_by_ids(&api.db, &[server.id]).await.unwrap();
+    let members: Vec<_> = found[0]
+        .owners
+        .iter()
+        .map(|o| (o.id, o.privilege))
+        .collect();
+    assert_eq!(
+        members,
+        [
+            (owner.id, UserPrivilege::Admin),
+            (admin.id, UserPrivilege::Owner)
+        ]
+    );
+    api.run(&owner, &remove(&owner)).await.unwrap();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_bot_finds_servers_and_people_by_discord_id(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    api.server(&owner).await;
+    let guild = IntegrationId::new("42".to_string(), IntegrationType::DiscordGuild);
+    let member = ServerUser::new(owner.id, UserPrivilege::Owner);
+    let mut server = Server::new("On Discord", vec![member]).with_integration(guild);
+    api.save_server(&mut server).await;
+    let bot = User::stub_owner();
+
+    let find = |id: &str| {
+        format!(
+            r#"{{ servers(integration: {{ id: "{id}", kind: DISCORD_GUILD }}) {{ nodes {{ name }} }} }}"#
+        )
+    };
+    let found = api.run(&bot, &find("42")).await.unwrap();
+    assert_eq!(found["servers"]["nodes"], json!([{ "name": "On Discord" }]));
+    let found = api.run(&bot, &find("4")).await.unwrap();
+    assert_eq!(found["servers"]["nodes"], json!([]));
+    // It is no way around the permissions
+    let outsider = api.user("outsider").await;
+    let found = api.run(&outsider, &find("42")).await.unwrap();
+    assert_eq!(found["servers"]["nodes"], json!([]));
+
+    let ensure = |id: &str| {
+        format!(
+            r#"mutation {{ ensureDiscordUser(id: "{id}", username: "someone") {{ id registered }} }}"#
+        )
+    };
+    assert_eq!(api.run(&owner, &ensure("1")).await, Err(1005));
+    assert_eq!(api.run(&bot, &ensure("not an id")).await, Err(102));
+    let (first, second) = (ensure("1"), ensure("1"));
+    let (first, second) = tokio::join!(api.run(&bot, &first), api.run(&bot, &second));
+    let first = first.unwrap();
+    assert_eq!(first["ensureDiscordUser"]["registered"], json!(false));
+    assert_eq!(first, second.unwrap());
+    assert_eq!(api.events().await, ["user_created"]);
+}
+
+/// Someone who never signs up, and only uses the bot
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    let translated = r#"number: 1, statuses: [{ role: "TL", finished: true }]"#;
+
+    let ensure = r#"mutation { ensureDiscordUser(id: "42", username: "ghost") { id } }"#;
+    let ghost = api.run(&User::stub_owner(), ensure).await.unwrap();
+    let assign = format!(
+        r#"mutation {{ updateProject(id: "{}", input: {{
+            assignees: [{{ role: "TL", id: {} }}]
+        }}) {{ id }} }}"#,
+        project.id, ghost["ensureDiscordUser"]["id"]
+    );
+    api.run(&owner, &assign).await.unwrap();
+
+    // This is who `X-Orchestrator: Discord 42` makes the request as
+    let ids = ["42".to_string()];
+    let mut found = users::find_by_discord_ids(&api.db, &ids).await.unwrap();
+    let ghost = found.pop().unwrap();
+    api.run(&ghost, &set_progress(&project, translated))
+        .await
+        .unwrap();
+    let saved = api.reload(&project).await;
+    assert!(saved.progress[0].statuses.iter().any(|s| s.finished()));
+    let actor: Option<String> =
+        sqlx::query_scalar("SELECT actor FROM events WHERE kind = 'project_episodes'")
+            .fetch_one(&api.db)
+            .await
+            .unwrap();
+    assert_eq!(actor, Some(ghost.id.to_string()));
+    let release = set_progress(&project, "number: 1, finished: true");
+    assert_eq!(api.run(&ghost, &release).await, Err(1005));
+
+    // They are still not registered
+    let found = users::find_by_ids(&api.db, &[ghost.id]).await.unwrap();
+    assert!(!found[0].registered);
+}

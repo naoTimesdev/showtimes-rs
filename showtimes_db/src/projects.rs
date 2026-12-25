@@ -75,8 +75,8 @@ impl FromRow<'_, PgRow> for Project {
 pub struct ProjectFilter {
     pub ids: Option<Vec<Ulid>>,
     pub servers: Option<Vec<Ulid>>,
-    /// Only projects this user may see: everything in their servers, or just
-    /// the assigned projects where they are a project manager.
+    /// Only projects this user may see: everything in their servers, just the
+    /// managed projects where they are a project manager, and where they have a role.
     pub member: Option<Ulid>,
     /// Only projects with this text in the title or in an alias
     pub search: Option<String>,
@@ -99,9 +99,11 @@ impl ProjectFilter {
         }
         if let Some(member) = self.member {
             query
-                .push(" AND EXISTS (SELECT 1 FROM server_members s WHERE s.server_id = t.server_id AND (s.privilege <> 'ProjectManager' OR t.id = ANY(s.extras)) AND s.user_id = ")
+                .push(" AND (EXISTS (SELECT 1 FROM server_members s WHERE s.server_id = t.server_id AND (s.privilege <> 'ProjectManager' OR t.id = ANY(s.extras)) AND s.user_id = ")
                 .push_bind(ulid_to_uuid(member))
-                .push(")");
+                .push(") OR EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = ")
+                .push_bind(ulid_to_uuid(member))
+                .push("))");
         }
         if let Some(search) = &self.search {
             query

@@ -642,6 +642,15 @@ pub enum UserKindGQL {
     Owner,
 }
 
+/// An integration to search for
+#[derive(async_graphql::InputObject)]
+pub struct IntegrationFilterGQL {
+    /// The ID of the integration, like the ID of a Discord server
+    pub id: String,
+    /// The type of the integration
+    pub kind: IntegrationTypeGQL,
+}
+
 /// The address that a request comes from, to limit attempts
 #[derive(Debug, Clone)]
 pub struct ClientIp(pub String);

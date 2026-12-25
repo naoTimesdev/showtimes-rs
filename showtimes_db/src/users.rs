@@ -214,6 +214,26 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// Insert someone who never logged in, unless that Discord ID is known already.
+///
+/// Returns if there is a new user. Two of these at the same time do not make two users.
+pub async fn insert_placeholder(db: impl PgExecutor<'_>, user: &User) -> sqlx::Result<bool> {
+    let discord = user.discord_meta.as_ref();
+    sqlx::query(
+        "INSERT INTO users (id, username, registered, discord_id, discord_username, created, updated)
+        VALUES ($1, $2, false, $3, $4, $5, $6) ON CONFLICT (discord_id) DO NOTHING",
+    )
+    .bind(ulid_to_uuid(user.id))
+    .bind(&user.username)
+    .bind(discord.map(|d| &d.id))
+    .bind(discord.map(|d| &d.username))
+    .bind(jiff_sqlx::Timestamp::from(user.created))
+    .bind(jiff_sqlx::Timestamp::from(user.updated))
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
 /// Move the memberships and roles of one user to another, then delete the first one.
 ///
 /// The rest of the user (API keys, Discord, ...) is part of [`User`]: change and save `keep` after

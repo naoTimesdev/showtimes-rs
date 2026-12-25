@@ -789,18 +789,75 @@ fn project_not_found(id: Ulid) -> GQLError {
         .extend(|e| e.set("id", id.to_string()))
 }
 
+/// Everyone on a project may mark their own role as done, and the QC may release. Nothing else.
+fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL) -> bool {
+    // Every field is listed, so a new one is not allowed by accident
+    let ProjectUpdateInputGQL {
+        title: None,
+        aliases: None,
+        roles: None,
+        assignees: None,
+        integrations: None,
+        poster: None,
+        poster_color: None,
+        status: None,
+        sync_metadata: false,
+        progress: Some(episodes),
+    } = input
+    else {
+        return false;
+    };
+    let has_role = |key: &str| {
+        let mut assignees = project.assignees.iter();
+        assignees.any(|assignee| assignee.key() == key && assignee.actor() == Some(user))
+    };
+
+    episodes.iter().all(|episode| {
+        let ProjectProgressUpdateInputGQL {
+            number: _,
+            finished,
+            aired: None,
+            delay_reason: None,
+            unset_delay: None,
+            statuses,
+            silent: false,
+        } = episode
+        else {
+            return false;
+        };
+        let mut statuses = statuses.iter().flatten();
+        (finished.is_none() || has_role("QC")) && statuses.all(|status| has_role(&status.role))
+    })
+}
+
+async fn find_project(
+    ctx: &async_graphql::Context<'_>,
+    id: Ulid,
+) -> async_graphql::Result<Project> {
+    let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
+    Ok(loader
+        .load_one(id)
+        .await?
+        .ok_or_else(|| project_not_found(id))?)
+}
+
 /// Get a project, but only if the user may change it
 async fn load_project(
     ctx: &async_graphql::Context<'_>,
     user: &User,
     id: Ulid,
 ) -> async_graphql::Result<Project> {
-    let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-    let project = loader
-        .load_one(id)
-        .await?
-        .ok_or_else(|| project_not_found(id))?;
+    let project = find_project(ctx, id).await?;
+    refuse_outsider(ctx, user, &project).await?;
+    Ok(project)
+}
 
+async fn refuse_outsider(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    project: &Project,
+) -> async_graphql::Result<()> {
+    let id = project.id;
     let server =
         server_with_privilege(ctx, user, project.creator, UserPrivilege::ProjectManager).await?;
     let member = server.owners.iter().find(|o| o.id == user.id);
@@ -819,7 +876,7 @@ async fn load_project(
         .into();
     }
 
-    Ok(project)
+    Ok(())
 }
 
 fn refuse_archived(project: &Project) -> async_graphql::Result<()> {
@@ -1526,7 +1583,10 @@ pub async fn mutate_projects_update(
     }
 
     let usr_loader = ctx.data_unchecked::<DataLoader<UserDataLoader>>();
-    let prj_info = load_project(ctx, user, *id).await?;
+    let prj_info = find_project(ctx, *id).await?;
+    if !staff_may_update(&prj_info, user.id, &input) {
+        refuse_outsider(ctx, user, &prj_info).await?;
+    }
 
     // A new status is applied on its own, the other fields are ignored
     if let Some(status) = input.status.map(ProjectStatus::from)

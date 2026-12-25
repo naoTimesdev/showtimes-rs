@@ -1,10 +1,10 @@
 use async_graphql::{InputObject, Upload, dataloader::DataLoader};
 use showtimes_db::{
-    m::{APIKey, APIKeyCapability, APIKeyHashed, User, UserKind},
+    m::{APIKey, APIKeyCapability, APIKeyHashed, DiscordUser, User, UserKind},
     sqlx::PgConnection,
     users,
 };
-use showtimes_events::m::{EventKind, UserUpdatedDataEvent, UserUpdatedEvent};
+use showtimes_events::m::{EventKind, UserCreatedEvent, UserUpdatedDataEvent, UserUpdatedEvent};
 use showtimes_gql_common::{
     APIKeyCapabilityGQL, APIKeyGQL, DbErrorExt, GQLErrorCode, UserKindGQL,
     data_loader::UserDataLoader, errors::GQLError,
@@ -312,4 +312,39 @@ pub async fn mutate_users_create_api_key(
         .db_error(GQLErrorCode::UserUpdateError)?;
 
     Ok(APIKeyDataGQL::new(new_key, capabilities))
+}
+
+/// Get the account of a Discord user, or create one that waits for them to log in
+pub async fn mutate_users_ensure_discord(
+    ctx: &async_graphql::Context<'_>,
+    requester: &User,
+    id: String,
+    username: String,
+) -> async_graphql::Result<UserGQL> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return GQLError::new("Invalid Discord ID", GQLErrorCode::InvalidRequest).into();
+    }
+
+    let mut placeholder = User::new(username.clone(), Some(DiscordUser::new(&id, username)));
+    placeholder.registered = false;
+
+    let mut tx = begin(ctx).await?;
+    let created = users::insert_placeholder(&mut *tx, &placeholder)
+        .await
+        .db_error(GQLErrorCode::UserCreateError)?;
+    let mut events = events_by(requester);
+    if created {
+        events.push(EventKind::UserCreated, UserCreatedEvent::from(&placeholder));
+    }
+    let user = users::find_by_discord_ids(&mut *tx, &[id])
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?
+        .pop()
+        .ok_or_else(|| user_not_found(placeholder.id))?;
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserCreateError)?;
+
+    Ok(UserGQL::from(user).with_requester(requester.into()))
 }

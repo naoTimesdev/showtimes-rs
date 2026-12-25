@@ -25,7 +25,7 @@ use showtimes_gql_models::{
     collaborations::{CollaborationInviteGQL, CollaborationSyncGQL},
     projects::ProjectGQL,
     rss::RSSFeedGQL,
-    servers::{ServerGQL, ServerPremiumGQL},
+    servers::{ServerGQL, ServerPremiumGQL, UserPrivilegeGQL},
     users::{APIKeyDataGQL, ConnectDiscordGQL, UserGQL, UserSessionGQL},
 };
 use showtimes_session::{ShowtimesUserSession, manager::SharedSessionManager};
@@ -343,6 +343,73 @@ impl MutationRoot {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
         servers::mutate_servers_update(ctx, user, id, input).await
+    }
+
+    /// Add a member to a server, or change what a member may do
+    ///
+    /// You need to be an admin of the server, and can only change members below you. The owner can
+    /// make someone else the owner, and becomes an admin.
+    #[graphql(
+        name = "setServerMember",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::ManageServers))"
+    )]
+    async fn set_server_member(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The server ID to update")] id: showtimes_gql_common::UlidGQL,
+        #[graphql(name = "userId", desc = "The user to add or change")]
+        user_id: showtimes_gql_common::UlidGQL,
+        #[graphql(desc = "What the member may do")] privilege: UserPrivilegeGQL,
+        #[graphql(
+            name = "projectIds",
+            desc = "The projects that a project manager may manage, this replaces the current list",
+            default
+        )]
+        project_ids: Vec<showtimes_gql_common::UlidGQL>,
+    ) -> async_graphql::Result<ServerGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+        let managed = project_ids.into_iter().map(|id| *id).collect();
+
+        servers::mutate_servers_member(ctx, user, id, *user_id, Some(privilege), managed).await
+    }
+
+    /// Remove a member from a server, or leave it yourself
+    #[graphql(
+        name = "removeServerMember",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::ManageServers))"
+    )]
+    async fn remove_server_member(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The server ID to update")] id: showtimes_gql_common::UlidGQL,
+        #[graphql(name = "userId", desc = "The member to remove")]
+        user_id: showtimes_gql_common::UlidGQL,
+    ) -> async_graphql::Result<ServerGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        servers::mutate_servers_member(ctx, user, id, *user_id, None, vec![]).await
+    }
+
+    /// Get the account of a Discord user, or create one that waits for them to log in
+    ///
+    /// This is for the bot, so people who never logged in can get a role in a project.
+    #[graphql(
+        name = "ensureDiscordUser",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Owner)"
+    )]
+    async fn ensure_discord_user(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The Discord ID", validator(max_length = 20))] id: String,
+        #[graphql(
+            desc = "The username on Discord",
+            validator(min_length = 1, chars_max_length = 128)
+        )]
+        username: String,
+    ) -> async_graphql::Result<UserGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        users::mutate_users_ensure_discord(ctx, user, id, username).await
     }
 
     /// Update project information

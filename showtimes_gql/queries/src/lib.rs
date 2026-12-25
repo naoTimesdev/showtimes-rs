@@ -4,7 +4,7 @@
 use async_graphql::{Context, Object, dataloader::DataLoader};
 
 use showtimes_db::{
-    m::{APIKeyCapability, UserKind},
+    m::{APIKeyCapability, IntegrationId, UserKind},
     projects::ProjectFilter,
     servers::ServerFilter,
     users::UserFilter,
@@ -55,6 +55,9 @@ impl QueryRoot {
         #[graphql(desc = "Specify server IDs to query")] ids: Option<
             Vec<showtimes_gql_common::UlidGQL>,
         >,
+        #[graphql(desc = "Only servers with this integration")] integration: Option<
+            showtimes_gql_common::IntegrationFilterGQL,
+        >,
         #[graphql(
             name = "perPage",
             desc = "The number of servers to return, default to 20",
@@ -71,7 +74,7 @@ impl QueryRoot {
         let filter = ServerFilter {
             ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
             member: (user.kind == UserKind::User).then_some(user.id),
-            integration: None,
+            integration: integration.map(|i| IntegrationId::new(i.id, i.kind.into())),
         };
         let page = sort.unwrap_or_default().into_page(cursor, per_page);
 

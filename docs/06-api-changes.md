@@ -38,12 +38,20 @@ The rules are in [09](09-accounts-and-login.md).
 
 - `projects` has a `search` argument: part of the title or of an alias, ignoring case and full-width or half-width forms.
 - `projects(unpaged:)` is optional.
+- `projects` also returns projects where the user has a role, without being a member of the server.
+- `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - Filters are combined with *and*. Asking for project IDs and servers used to return either for admins.
 - Page cursors follow the sort order, and `pageInfo.total` counts what the filter matches.
 - A user without any server gets an empty list instead of an error.
 
 ## Mutations
 
+- `updateProject` works for staff, but only for `progress`: everyone may change `statuses` of their own roles, and the QC
+  may change `finished`. Anything else in the same request, `silent` too, refuses all of it.
+- `setServerMember` adds or changes a member, `removeServerMember` removes one. It needs an admin of the server, who can
+  only change members below them. Everyone can leave. Making someone the owner turns the old owner into an admin.
+- `ensureDiscordUser` returns the user with this Discord ID, or creates one that waits for them to log in. It needs the
+  master key **without** `X-Orchestrator`.
 - `createSession` needs an admin or the master key.
 - `createServer` has no `owners` input anymore. It was ignored: the owner is whoever makes the request.
 - `deleteServerPremium` takes the ID of the premium.

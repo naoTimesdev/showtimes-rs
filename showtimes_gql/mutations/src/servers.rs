@@ -4,7 +4,7 @@ use async_graphql::{InputObject, Upload, dataloader::DataLoader};
 use showtimes_db::{
     collabs,
     m::{ImageMetadata, Server, ServerPremium, ServerUser, User, UserKind, UserPrivilege},
-    premiums, projects, rss, servers,
+    premiums, projects, rss, servers, users,
 };
 use showtimes_events::m::{
     CollabRetractedEvent, EventKind, ProjectDeletedEvent, ServerCreatedEvent, ServerDeletedEvent,
@@ -15,7 +15,7 @@ use showtimes_gql_common::{
     DateTimeGQL, DbErrorExt, GQLErrorCode, OkResponse, UlidGQL, data_loader::ServerPremiumLoader,
     errors::GQLError,
 };
-use showtimes_gql_models::servers::{ServerGQL, ServerPremiumGQL};
+use showtimes_gql_models::servers::{ServerGQL, ServerPremiumGQL, UserPrivilegeGQL};
 use showtimes_shared::ulid::Ulid;
 
 use crate::{
@@ -161,6 +161,134 @@ pub async fn mutate_servers_update(
         after.set_avatar(&avatar);
         server.avatar = Some(avatar);
     }
+
+    servers::save(&mut tx, &mut server)
+        .await
+        .db_error(GQLErrorCode::ServerUpdateError)?;
+    let mut events = events_by(user);
+    events.push(
+        EventKind::ServerUpdated,
+        ServerUpdatedEvent::new(server.id, before, after),
+    );
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ServerUpdateError)?;
+
+    Ok(ServerGQL::from(server).with_current_user(user.id))
+}
+
+/// Change what a member of a server may do, add them, or remove them when `privilege` is `None`
+///
+/// A member can only change others that are below them, and only to something below them. Leaving is
+/// always possible. A server has one owner, who can pass that on and becomes an admin.
+pub async fn mutate_servers_member(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    id: UlidGQL,
+    member: Ulid,
+    privilege: Option<UserPrivilegeGQL>,
+    managed: Vec<Ulid>,
+) -> async_graphql::Result<ServerGQL> {
+    let privilege = privilege.map(UserPrivilege::from);
+    if !managed.is_empty() && privilege != Some(UserPrivilege::ProjectManager) {
+        return GQLError::new(
+            "Only project managers have a list of projects, others manage all of them",
+            GQLErrorCode::InvalidRequest,
+        )
+        .into();
+    }
+
+    let mut tx = begin(ctx).await?;
+    let mut server = servers::find_for_update(&mut tx, &[*id])
+        .await
+        .db_error(GQLErrorCode::ServerRequestFails)?
+        .pop()
+        .ok_or_else(|| server_not_found(*id))?;
+
+    let privilege_of = |id: Ulid| {
+        server
+            .owners
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.privilege)
+    };
+    let (own, current) = (privilege_of(user.id), privilege_of(member));
+    let is_leaving = member == user.id && current.is_some() && privilege.is_none();
+    let is_above = own >= Some(UserPrivilege::Admin)
+        && current < own
+        && (privilege < own || own == Some(UserPrivilege::Owner));
+    if user.kind == UserKind::User && !is_leaving && !is_above {
+        return GQLError::new(
+            "User does not have permission to change this member",
+            GQLErrorCode::UserInsufficientPrivilege,
+        )
+        .extend(|e| {
+            e.set("id", id.to_string());
+            e.set("member", member.to_string());
+        })
+        .into();
+    }
+    if current.is_none() && privilege.is_none() {
+        return GQLError::new(
+            "User is not a member of this server",
+            GQLErrorCode::UserNotFound,
+        )
+        .extend(|e| e.set("id", member.to_string()))
+        .into();
+    }
+    if privilege.is_some()
+        && users::find_by_ids(&mut *tx, &[member])
+            .await
+            .db_error(GQLErrorCode::UserRequestFails)?
+            .is_empty()
+    {
+        return GQLError::new("User not found", GQLErrorCode::UserNotFound)
+            .extend(|e| e.set("id", member.to_string()))
+            .into();
+    }
+    let found = projects::find_by_ids(&mut *tx, &managed)
+        .await
+        .db_error(GQLErrorCode::ProjectRequestFails)?;
+    let is_here = |id: &Ulid| found.iter().any(|p| p.id == *id && p.creator == server.id);
+    if let Some(missing) = managed.iter().find(|id| !is_here(id)) {
+        return GQLError::new(
+            "Project not found in this server",
+            GQLErrorCode::ProjectNotFound,
+        )
+        .extend(|e| e.set("id", missing.to_string()))
+        .into();
+    }
+
+    let mut before = ServerUpdatedDataEvent::default();
+    let mut after = ServerUpdatedDataEvent::default();
+    before.set_owners(&server.owners);
+    match privilege {
+        Some(privilege) => {
+            if privilege == UserPrivilege::Owner {
+                let owners = server.owners.iter_mut();
+                owners
+                    .filter(|o| o.privilege == UserPrivilege::Owner)
+                    .for_each(|o| o.privilege = UserPrivilege::Admin);
+            }
+            let mut changed = ServerUser::new(member, privilege);
+            changed.extras = managed;
+            match server.owners.iter_mut().find(|o| o.id == member) {
+                Some(existing) => *existing = changed,
+                None => server.add_owner(changed),
+            }
+        }
+        None => server.owners.retain(|o| o.id != member),
+    }
+    let mut owners = server.owners.iter();
+    if !owners.any(|o| o.privilege == UserPrivilege::Owner) {
+        return GQLError::new(
+            "A server needs an owner, choose another one first",
+            GQLErrorCode::InvalidRequest,
+        )
+        .into();
+    }
+    after.set_owners(&server.owners);
 
     servers::save(&mut tx, &mut server)
         .await

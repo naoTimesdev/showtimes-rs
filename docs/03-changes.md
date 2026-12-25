@@ -47,9 +47,11 @@ What changed, was replaced or was removed. Newest phase last.
 - The old `showtimes_migrate` is not built anymore. It becomes the importer in phase 3.
 - `showtimes_gql/mutations/tests/api.rs` tests permissions, collaborations and deletes through the API.
 
-## Phase 2: accounts
+## Phase 2: accounts and API additions
 
 - Accounts with an email and password, and connecting, merging and disconnecting Discord. See
   [09](09-accounts-and-login.md).
 - New settings: `trusted_proxy`, and `[email]` to send emails. Both are optional.
 - Two new crates: `argon2` for passwords and `lettre` for emails.
+- Staff can mark their own role as done, and the QC can release, like the bot allows today.
+- Members of a server can be managed, and the bot can find servers and people by their Discord ID.

@@ -2,6 +2,18 @@
 
 How it works. The code is in `showtimes_gql/mutations/src/accounts.rs`, and every row below has a test.
 
+## People who never sign up
+
+Someone can work on projects without an account of their own, through the bot:
+
+1. The bot calls `ensureDiscordUser` when an admin gives them a role. That creates a placeholder: a user with a Discord ID
+   that never logged in (`registered` is `false`).
+2. For their commands the bot sends the master key with `X-Orchestrator: Discord <ID>`. The request then has exactly the
+   permissions of the placeholder: marking their own role as done, and releasing as the QC. As a member of the server they
+   can do more, like everyone else.
+3. This can stay like that forever. If they log in with Discord one day, the placeholder becomes their account. If they
+   register with an email and connect Discord, it is merged into that account.
+
 ## Connecting Discord to a signed-in account
 
 | That Discord ID is... | Result |

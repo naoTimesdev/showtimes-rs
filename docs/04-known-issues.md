@@ -29,9 +29,9 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | WebSocket connections never load the user, so every guarded subscription is refused | `routes/graphql.rs`, `on_ws_init` | Fixed, phase 1 |
 | `X-Orchestrator: Discord <id>` keeps a leading space, so the user is never found | `common/src/lib.rs` | Fixed, phase 1 |
 | Sessions stop working two minutes before they expire | `showtimes_session/src/manager.rs` | Fixed, phase 1 |
-| Staff cannot update their own role, only server owners and managers can | `mutations/src/projects.rs`, `check_permissions` | Open |
+| Staff cannot update their own role, only server owners and managers can | `mutations/src/projects.rs`, `check_permissions` | Fixed, phase 2 |
 | A refreshed session is never saved, so it is refused | `routes/graphql.rs` | Fixed, phase 1 |
-| No mutation can add or remove server members | `mutations/src/servers.rs` | Open |
+| No mutation can add or remove server members | `mutations/src/servers.rs` | Fixed, phase 2 |
 | Logging in twice within a second deletes the new session | `showtimes_session/src/manager.rs` | Fixed, phase 2 |
 | Restarting Valkey breaks every login until the server restarts too | `showtimes_session/src/manager.rs` | Fixed, phase 1 |
 
