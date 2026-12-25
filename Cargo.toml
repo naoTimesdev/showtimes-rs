@@ -49,7 +49,6 @@ jiff = { version = "1.1", default-features = false, features = [
 ] }
 ulid = "3"
 uuid = { version = "1.30", default-features = false, features = ["v4", "v7", "fast-rng", "serde"] }
-rustc-hash = { version = "2", features = ["std"] }
 
 # Serde
 serde = { version = "1", features = ["derive"] }
@@ -71,7 +70,13 @@ mime_guess = "2"
 rusty-s3 = { version = "0.12", features = ["full"] }
 
 # Image related
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+gambaran = { git = "https://github.com/noaione/gambaran-python.git", rev = "50abc71844029ce0c2574397a93e2bb66d66304f", default-features = false, features = [
+    "gif",
+    "jpeg",
+    "jxl",
+    "png",
+    "webp",
+] }
 kmeans_colors = { version = "0.7", default-features = false, features = ["palette_color"] }
 palette = { version = "0.7", default-features = false, features = ["std"] }
 

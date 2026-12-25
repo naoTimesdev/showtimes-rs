@@ -1,6 +1,15 @@
 //! A simple image/avatar handling
 
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use std::num::NonZeroUsize;
+
+use gambaran::{
+    OpenOptions,
+    core::{
+        decoder::Source,
+        identify::{Format, identify},
+    },
+};
+use tokio::io::AsyncReadExt;
 
 /// The maximum image size in bytes
 pub const MAX_IMAGE_SIZE: u64 = 2 * 1024 * 1024;
@@ -18,6 +27,8 @@ pub enum ImageFormatMini {
     Gif,
     /// WEBP
     WebP,
+    /// JPEG XL
+    Jxl,
 }
 
 impl ImageFormatMini {
@@ -28,6 +39,7 @@ impl ImageFormatMini {
             Self::Jpeg => "image/jpeg",
             Self::Gif => "image/gif",
             Self::WebP => "image/webp",
+            Self::Jxl => "image/jxl",
         }
     }
 
@@ -38,91 +50,85 @@ impl ImageFormatMini {
             Self::Jpeg => "jpg",
             Self::Gif => "gif",
             Self::WebP => "webp",
+            Self::Jxl => "jxl",
         }
     }
 }
 
-impl From<ImageFormatMini> for image::ImageFormat {
-    fn from(format: ImageFormatMini) -> Self {
-        match format {
-            ImageFormatMini::Png => image::ImageFormat::Png,
-            ImageFormatMini::Jpeg => image::ImageFormat::Jpeg,
-            ImageFormatMini::Gif => image::ImageFormat::Gif,
-            ImageFormatMini::WebP => image::ImageFormat::WebP,
-        }
+/// Detect the image format from the first bytes
+pub fn detect_format(data: &[u8]) -> Option<ImageFormatMini> {
+    match identify(data)? {
+        Format::Png => Some(ImageFormatMini::Png),
+        Format::Jpeg => Some(ImageFormatMini::Jpeg),
+        Format::Gif => Some(ImageFormatMini::Gif),
+        Format::Webp => Some(ImageFormatMini::WebP),
+        Format::Jxl => Some(ImageFormatMini::Jxl),
+        _ => None,
     }
 }
 
-static MAGIC_BYTES: [(&[u8], ImageFormatMini); 5] = [
-    (b"\x89PNG\r\n\x1a\n", ImageFormatMini::Png),
-    (&[0xff, 0xd8, 0xff], ImageFormatMini::Jpeg),
-    (b"GIF89a", ImageFormatMini::Gif),
-    (b"GIF87a", ImageFormatMini::Gif),
-    (b"RIFF", ImageFormatMini::WebP), // TODO: better magic byte detection, see https://github.com/image-rs/image/issues/660
-];
-
-/// Detect the image format from the magic bytes
-///
-/// Returns `None` if the magic bytes are invalid
+/// Read an uploaded image, and check that it can be decoded
 ///
 /// # Errors
 /// - Image is too large (2MB max)
 /// - Invalid image format when loading
 /// - Image width/height too large (2048px max)
-pub async fn detect_upload_data(
-    image_data: &mut tokio::fs::File,
-) -> Result<ImageFormatMini, std::io::Error> {
-    // Check file size, since we limit image size to just 2MB
-    let metadata = image_data.metadata().await?;
-    if metadata.len() > MAX_IMAGE_SIZE {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Image size too large, max 2MB",
-        ));
+pub async fn read_upload_data(
+    image_data: tokio::fs::File,
+) -> std::io::Result<(ImageFormatMini, Vec<u8>)> {
+    let mut data = Vec::new();
+    // One byte more than allowed, to notice when it is too large
+    image_data
+        .take(MAX_IMAGE_SIZE + 1)
+        .read_to_end(&mut data)
+        .await?;
+
+    tokio::task::spawn_blocking(move || check_image(&data).map(|format| (format, data)))
+        .await?
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+fn check_image(data: &[u8]) -> Result<ImageFormatMini, String> {
+    if data.len() as u64 > MAX_IMAGE_SIZE {
+        return Err("Image size too large, max 2MB".to_string());
     }
+    let format = detect_format(data).ok_or("Invalid image format")?;
 
-    let mut buffer = [0u8; 20];
-    image_data.read_exact(&mut buffer).await?;
+    let options = OpenOptions {
+        threads: NonZeroUsize::MIN,
+        ..OpenOptions::default()
+    };
+    // This only reads the header, so a huge image is refused before it is decoded
+    let image = gambaran::open(Source::from_bytes(data), options)
+        .map_err(|e| format!("Invalid image: {e}"))?;
+    if image.height() > MAX_IMAGE_DIMENSION {
+        return Err("Image height too large, max 2048px".to_string());
+    }
+    if image.width() > MAX_IMAGE_DIMENSION {
+        return Err("Image width too large, max 2048px".to_string());
+    }
+    image.load().map_err(|e| format!("Invalid image: {e}"))?;
 
-    // Seek back to the start of the file
-    image_data.seek(std::io::SeekFrom::Start(0)).await?;
+    Ok(format)
+}
 
-    for (magic_bytes, format) in MAGIC_BYTES.iter() {
-        if buffer.starts_with(magic_bytes) {
-            // Complete buffer
-            let mut complete_buffer = Vec::new();
-            image_data.read_to_end(&mut complete_buffer).await?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-            let read_img = image::load_from_memory_with_format(&complete_buffer, (*format).into())
-                .map_err(|e| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("Invalid image format: {e}"),
-                    )
-                })?;
+    #[test]
+    fn test_check_image() {
+        let png = include_bytes!("../../../showtimes_metadata/tests/images/cover.png");
+        let jxl = include_bytes!("../../../showtimes_metadata/tests/images/cover.jxl");
+        assert_eq!(check_image(png), Ok(ImageFormatMini::Png));
+        assert_eq!(check_image(jxl), Ok(ImageFormatMini::Jxl));
 
-            // Check image dimensions
-            if read_img.height() > MAX_IMAGE_DIMENSION {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "Image height too large, max 2048px",
-                ));
-            }
-
-            if read_img.width() > MAX_IMAGE_DIMENSION {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "Image width too large, max 2048px",
-                ));
-            }
-
-            // Return the format
-            return Ok(*format);
+        // 4096 pixels wide, according to its header
+        let mut wide = png.to_vec();
+        wide[16..20].copy_from_slice(&4096u32.to_be_bytes());
+        let too_large = vec![0; MAX_IMAGE_SIZE as usize + 1];
+        for bad in [&png[..40], b"BM not supported", b"", &wide, &too_large] {
+            assert!(check_image(bad).is_err());
         }
     }
-
-    Err(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        "Invalid image format",
-    ))
 }

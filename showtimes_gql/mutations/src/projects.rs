@@ -21,6 +21,7 @@ use showtimes_gql_common::{
     DateTimeGQL, DbErrorExt, GQLErrorCode, GQLErrorExt, OkResponse, UlidGQL,
     data_loader::{ProjectDataLoader, UserDataLoader},
     errors::GQLError,
+    image::detect_format,
 };
 use showtimes_gql_models::{
     projects::{ProjectGQL, ProjectStatusGQL},
@@ -989,7 +990,7 @@ pub async fn mutate_projects_create(
         }
         (None, Some(url)) => {
             let content = download_cover(&url).await?;
-            let extension = url.split('.').next_back().unwrap_or("jpg");
+            let extension = detect_format(&content).map_or("jpg", |f| f.as_extension());
             let image = store_image_content(
                 ctx,
                 content.clone(),
@@ -1006,7 +1007,10 @@ pub async fn mutate_projects_create(
     let (image, color) = match uploaded {
         Some((image, content)) => {
             // A cover without a color is still fine
-            let colors = showtimes_metadata::image::get_dominant_colors(&content);
+            let colors = tokio::task::spawn_blocking(move || {
+                showtimes_metadata::image::get_dominant_colors(&content)
+            })
+            .await?;
             (image, colors.ok().and_then(|c| c.first().copied()))
         }
         None => (

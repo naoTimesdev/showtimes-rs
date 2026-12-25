@@ -18,6 +18,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | `previewRssFeed` has no permission check | `mutations/src/rss.rs` | Fixed, phase 1 |
 | Adding a feed makes the server fetch any address, also ones inside its own network | `showtimes_rss/src/lib.rs` | Open |
 | A login reply from Discord that cannot be parsed is printed with its tokens | `showtimes_session/src/oauth2/discord.rs` | Fixed, phase 1 |
+| **With local storage, `/images/..%2F..%2F/config.toml` returns any file the server can read, without a login** | `showtimes_fs/src/lib.rs`, `make_file_path` | Fixed, phase 1 |
 
 ## Login and access
 
@@ -45,6 +46,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Deleting a project that was copied by a collaboration deletes the poster of the original | `mutations/src/projects.rs` | Fixed, phase 1 |
 | Deleting a server only removes one of its projects from a collaboration | `mutations/src/servers.rs` | Fixed, phase 1 |
 | An invite can be answered twice at the same time | `mutations/src/collaborations.rs` | Fixed, phase 1 |
+| Local storage never creates the folder of a new server or project, so uploads fail | `showtimes_fs/src/local.rs` | Fixed, phase 1 |
 
 ## Wrong results
 
@@ -58,6 +60,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Deleting a project logs the wrong event data | `mutations/src/projects.rs` | Fixed, phase 1 |
 | Changing only the status of a project is refused as "no fields" | `mutations/src/projects.rs` | Fixed, phase 1 |
 | A project cannot have its aliases cleared | `mutations/src/projects.rs` | Fixed, phase 1 |
+| The automatic poster color is `0xRRGGBBAA` instead of `0xRRGGBB`, so it is a different color | `showtimes_metadata/src/image.rs` | Fixed, phase 1 |
 
 ## RSS
 

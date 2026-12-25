@@ -1,6 +1,6 @@
 //! A collection of errors data
 
-use image::ImageError;
+use gambaran::core::error::ImgSeqError;
 
 use crate::models::{AnilistError, TMDbError, TMDbErrorResponse, VNDBError};
 
@@ -26,7 +26,7 @@ pub enum MetadataError {
 #[derive(Debug)]
 pub enum MetadataImageError {
     /// Failed to read image
-    LoadError(ImageError),
+    LoadError(ImgSeqError),
     /// No dominant color found
     NoDominantColor,
     /// Invalid hex color string, the input is the string input
@@ -55,8 +55,8 @@ impl std::fmt::Display for MetadataImageError {
     }
 }
 
-impl From<ImageError> for MetadataImageError {
-    fn from(e: ImageError) -> Self {
+impl From<ImgSeqError> for MetadataImageError {
+    fn from(e: ImgSeqError) -> Self {
         MetadataImageError::LoadError(e)
     }
 }

@@ -17,10 +17,9 @@ use showtimes_events::{
 use showtimes_fs::{FsFileKind, FsPool};
 use showtimes_gql_common::{
     DbErrorExt, GQLErrorCode, IntegrationTypeGQL, data_loader::ServerDataLoader, errors::GQLError,
-    image::detect_upload_data,
+    image::read_upload_data,
 };
 use showtimes_shared::ulid::Ulid;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 /// The list of possible integrations actions.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
@@ -366,11 +365,8 @@ pub(crate) async fn store_image(
         .extend(|e| e.set("id", id.to_string()))
     };
 
-    let mut file = tokio::fs::File::from_std(upload.value(ctx).map_err(read_error)?.content);
-    let format = detect_upload_data(&mut file).await.map_err(read_error)?;
-    file.rewind().await.map_err(read_error)?;
-    let mut content = Vec::new();
-    file.read_to_end(&mut content).await.map_err(read_error)?;
+    let file = tokio::fs::File::from_std(upload.value(ctx).map_err(read_error)?.content);
+    let (format, content) = read_upload_data(file).await.map_err(read_error)?;
 
     let image = store_image_content(
         ctx,
