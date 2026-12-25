@@ -15,6 +15,7 @@ use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
 use redis::AsyncCommands;
 use serde_json::{Value, json};
 use showtimes_db::{DatabaseShared, MIGRATOR, encryption::Cipher, m::*, projects, servers, users};
+use showtimes_fs::{FsPool, local::LocalFs};
 use showtimes_gql_common::{ClientIp, cookies::LoginCookies, data_loader::*};
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
@@ -152,6 +153,9 @@ impl Api {
             .data(mailer)
             .data(Passkeys::new(SITE).unwrap())
             .data(cipher)
+            .data(Arc::new(FsPool::LocalFs(LocalFs::new(
+                std::env::temp_dir().join("showtimes-test-accounts"),
+            ))))
             .data(start(UserDataLoader::new(&db)))
             .data(start(ServerDataLoader::new(&db)))
             .data(start(ProjectDataLoader::new(&db)))
@@ -308,6 +312,11 @@ impl Api {
             r#"mutation {{ confirmAccountMerge(token: "{merge}") {{ discord {{ id }} }} }}"#
         );
         self.run(Some(token), &query).await
+    }
+
+    async fn exists(&self, id: Ulid) -> bool {
+        let found = users::find_by_ids(&self.db, &[id]).await.unwrap();
+        !found.is_empty()
     }
 
     /// The token in the next email
@@ -1105,4 +1114,78 @@ async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
     assert_eq!(api.run(Some(&with_email), &create("5")).await, Err(1027));
     assert_eq!(api.run(Some(&with_email), list).await, Err(1027));
     assert_eq!(api.run(None, list).await, Err(101));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn delete_an_account(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (alice_id, alice) = api.register("alice").await;
+    let (bob_id, bob) = api.register("bob").await;
+    let mut server = api
+        .server(vec![
+            ServerUser::new(alice_id, UserPrivilege::Owner),
+            ServerUser::new(bob_id, UserPrivilege::Admin),
+        ])
+        .await;
+    let delete = |arguments: String| format!("mutation {{ deleteUser{arguments} {{ success }} }}");
+    let with_password = delete(format!(r#"(currentPassword: "{PASSWORD}")"#));
+
+    // Not someone else, not without the password, and not while a server needs them
+    assert_eq!(api.run(None, &with_password).await, Err(101));
+    let other = delete(format!(
+        r#"(id: "{bob_id}", currentPassword: "{PASSWORD}")"#
+    ));
+    assert_eq!(api.run(Some(&alice), &other).await, Err(1005));
+    assert_eq!(api.run(Some(&bob), &delete(String::new())).await, Err(1020));
+    assert_eq!(api.run(Some(&alice), &with_password).await, Err(1029));
+
+    api.run(Some(&bob), &with_password).await.unwrap();
+    assert!(!api.exists(bob_id).await);
+    assert_eq!(api.login(&api.email("bob"), PASSWORD).await, Err(1020));
+    server = servers::find_by_ids(&api.db, &[server.id])
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(server.owners.len(), 1);
+
+    // An admin can delete others, but no other admin
+    let (carol_id, _) = api.register("carol").await;
+    let mut admin = api.reload(alice_id).await;
+    admin.kind = UserKind::Admin;
+    api.save(&mut admin).await;
+    let carol = delete(format!(r#"(id: "{carol_id}")"#));
+    let mut target = api.reload(carol_id).await;
+    target.kind = UserKind::Admin;
+    api.save(&mut target).await;
+    assert_eq!(api.run(Some(&alice), &carol).await, Err(1005));
+    target.kind = UserKind::User;
+    api.save(&mut target).await;
+    api.run(Some(&alice), &carol).await.unwrap();
+    assert!(!api.exists(carol_id).await);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn managers_can_add_people_by_discord_id(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (alice_id, alice) = api.register("alice").await;
+    let (_, bob) = api.register("bob").await;
+    let server = api
+        .server(vec![ServerUser::new(alice_id, UserPrivilege::Manager)])
+        .await;
+    let ensure = |server: String| {
+        format!(
+            r#"mutation {{ ensureDiscordUser(id: "42", username: "ghost"{server}) {{ username registered }} }}"#
+        )
+    };
+    let here = ensure(format!(r#", serverId: "{}""#, server.id));
+    assert_eq!(
+        api.run(Some(&alice), &ensure(String::new())).await,
+        Err(1005)
+    );
+    assert_eq!(api.run(Some(&bob), &here).await, Err(1005));
+    let ghost = json!({ "username": "ghost", "registered": false });
+    assert_eq!(api.run(Some(&alice), &here).await, Ok(ghost.clone()));
+    // Someone who is known keeps the name
+    let renamed = here.replace("\"ghost\"", "\"other\"");
+    assert_eq!(api.run(Some(&alice), &renamed).await, Ok(ghost));
 }

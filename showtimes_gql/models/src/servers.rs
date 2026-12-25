@@ -240,6 +240,20 @@ impl ServerGQL {
             .collect()
     }
 
+    /// The members and everyone who has a role in a project of the server, only for its managers
+    async fn people(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Vec<UserGQL>> {
+        self.require_privilege(ctx, UserPrivilege::Manager)?;
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        let people = showtimes_db::users::find_by_server(db, self.id)
+            .await
+            .db_error(GQLErrorCode::UserRequestFails)?;
+        let people = people.into_iter().map(UserGQL::from);
+        Ok(people.map(UserGQL::with_disable_server_fetch).collect())
+    }
+
     /// The server's avatar
     async fn avatar(&self) -> Option<ImageMetadataGQL> {
         self.avatar.clone().map(|a| a.into())

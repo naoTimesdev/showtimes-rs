@@ -31,6 +31,7 @@ The rules are in [09](09-accounts-and-login.md).
 | `connectDiscord` | Use this instead of `auth` when the user returns from there. If `merge` is set, show `merge.user` and ask first |
 | `confirmAccountMerge` | Merges, with `merge.token`. It works once and for 10 minutes |
 | `disconnectDiscord` | Needs a password |
+| `deleteUser` | Deletes the own account, with `currentPassword` if it has one. Admins can delete others by `id` |
 | `startPasskeyRegistration`, `finishPasskeyRegistration` | Add a passkey |
 | `startPasskeyLogin`, `loginWithPasskey` | Log in with a passkey, without asking for a name |
 | `removePasskey` | Removes one of `User.passkeys` |
@@ -54,6 +55,8 @@ The rules are in [09](09-accounts-and-login.md).
 - `projects` also returns projects where the user has a role, without being a member of the server.
 - `discordGuilds` lists the Discord servers that the user owns, and if they are `registered` here. It fails with `1027`
   like linking one does.
+- `Server.people` lists the members and everyone with a role in a project, for managers of the server.
+- `users(search:)` finds a part of the name, or a whole Discord ID. `users` is still only for admins.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
   it for managers.
@@ -69,7 +72,8 @@ The rules are in [09](09-accounts-and-login.md).
 - `setServerMember` adds or changes a member, `removeServerMember` removes one. It needs an admin of the server, who can
   only change members below them. Everyone can leave. Making someone the owner turns the old owner into an admin.
 - `ensureDiscordUser` returns the user with this Discord ID, or creates one that waits for them to log in. It needs the
-  master key **without** `X-Orchestrator`.
+  master key **without** `X-Orchestrator`, or the `serverId` of a server that the user manages (100 times an hour).
+- `deleteUser` fails with `1029` as long as the user owns a server: give it to someone else or delete it first.
 - `createSession` needs an admin or the master key.
 - `createServer` has no `owners` input anymore. The owner is whoever makes the request. With the master key and without
   `X-Orchestrator`, `owner` says who it is.

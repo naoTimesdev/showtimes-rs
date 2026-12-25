@@ -55,6 +55,8 @@ impl FromRow<'_, PgRow> for User {
 #[derive(Debug, Clone, Default)]
 pub struct UserFilter {
     pub ids: Option<Vec<Ulid>>,
+    /// A part of the name, or a whole Discord ID
+    pub search: Option<String>,
 }
 
 impl UserFilter {
@@ -64,6 +66,17 @@ impl UserFilter {
             query
                 .push(" AND t.id = ANY(")
                 .push_bind(to_uuids(ids))
+                .push(")");
+        }
+        if let Some(search) = self.search.as_deref().map(str::trim)
+            && !search.is_empty()
+        {
+            // It escapes wildcards, and there is nothing in it that is only for projects
+            query
+                .push(" AND (t.username ILIKE project_search_pattern(")
+                .push_bind(search.to_string())
+                .push(") OR t.discord_id = ")
+                .push_bind(search.to_string())
                 .push(")");
         }
     }
@@ -110,6 +123,33 @@ pub async fn find_by_discord_ids(
         .build_query_as()
         .fetch_all(db)
         .await
+}
+
+/// Everyone who works on something in this server: its members, and who has a role in its projects
+pub async fn find_by_server(db: impl PgExecutor<'_>, server: Ulid) -> sqlx::Result<Vec<User>> {
+    let server = ulid_to_uuid(server);
+    QueryBuilder::new(SELECT)
+        .push("t.id IN (SELECT user_id FROM server_members WHERE server_id = ")
+        .push_bind(server)
+        .push(
+            " UNION SELECT r.assignee_id FROM project_roles r
+            JOIN projects p ON p.id = r.project_id WHERE p.server_id = ",
+        )
+        .push_bind(server)
+        .push(") ORDER BY lower(t.username), t.id")
+        .build_query_as()
+        .fetch_all(db)
+        .await
+}
+
+/// If the user is the owner of any server
+pub async fn owns_server(db: impl PgExecutor<'_>, id: Ulid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM server_members WHERE user_id = $1 AND privilege = 'Owner')",
+    )
+    .bind(ulid_to_uuid(id))
+    .fetch_one(db)
+    .await
 }
 
 /// Find the user that logs in with this email

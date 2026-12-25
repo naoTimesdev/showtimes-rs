@@ -294,6 +294,30 @@ impl MutationRoot {
         accounts::disconnect_discord(ctx, user).await
     }
 
+    /// Delete an account, this cannot be undone
+    ///
+    /// Someone who owns a server has to give it away or delete it first.
+    #[graphql(
+        name = "deleteUser",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn delete_user(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "Someone else, only for admins")] id: Option<
+            showtimes_gql_common::UlidGQL,
+        >,
+        #[graphql(
+            name = "currentPassword",
+            desc = "Needed for your own account, if it has a password"
+        )]
+        current_password: Option<String>,
+    ) -> async_graphql::Result<OkResponse> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::delete_user(ctx, user, id.map(|id| *id), current_password).await
+    }
+
     /// Disconnect/logout from Showtimes, this can also be used to revoke OAuth2 token
     #[graphql(guard = "AuthUserMinimumGuard::new(UserKindGQL::User)")]
     async fn disconnect(
@@ -484,10 +508,10 @@ impl MutationRoot {
 
     /// Get the account of a Discord user, or create one that waits for them to log in
     ///
-    /// This is for the bot, so people who never logged in can get a role in a project.
+    /// People who never logged in can get a role in a project this way.
     #[graphql(
         name = "ensureDiscordUser",
-        guard = "AuthUserMinimumGuard::new(UserKindGQL::Owner)"
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
     )]
     async fn ensure_discord_user(
         &self,
@@ -498,10 +522,15 @@ impl MutationRoot {
             validator(min_length = 1, chars_max_length = 128)
         )]
         username: String,
+        #[graphql(
+            name = "serverId",
+            desc = "The server that they will work for, everyone but the bot needs to manage it"
+        )]
+        server_id: Option<showtimes_gql_common::UlidGQL>,
     ) -> async_graphql::Result<UserGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        users::mutate_users_ensure_discord(ctx, user, id, username).await
+        users::mutate_users_ensure_discord(ctx, user, id, username, server_id.map(|id| *id)).await
     }
 
     /// Update project information

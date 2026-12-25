@@ -1,6 +1,6 @@
 use async_graphql::{InputObject, Upload, dataloader::DataLoader};
 use showtimes_db::{
-    m::{APIKey, APIKeyCapability, APIKeyHashed, DiscordUser, User, UserKind},
+    m::{APIKey, APIKeyCapability, APIKeyHashed, DiscordUser, User, UserKind, UserPrivilege},
     sqlx::PgConnection,
     users,
 };
@@ -12,7 +12,10 @@ use showtimes_gql_common::{
 use showtimes_gql_models::users::{APIKeyDataGQL, UserGQL};
 use showtimes_shared::ulid::Ulid;
 
-use crate::{begin, events_by, is_string_set, store_image};
+use crate::{
+    accounts::{HOUR, limit},
+    begin, events_by, is_string_set, server_with_privilege, store_image,
+};
 
 /// The input information of an API key
 #[derive(InputObject)]
@@ -316,13 +319,31 @@ pub async fn mutate_users_create_api_key(
     Ok(APIKeyDataGQL::new(new_key, capabilities))
 }
 
-/// Get the account of a Discord user, or create one that waits for them to log in
+/// Get the account of a Discord user, or create one that waits for them to log in.
+///
+/// Managers of a server can add people to it, everything else is for the bot.
 pub async fn mutate_users_ensure_discord(
     ctx: &async_graphql::Context<'_>,
     requester: &User,
     id: String,
     username: String,
+    server: Option<Ulid>,
 ) -> async_graphql::Result<UserGQL> {
+    match server {
+        _ if requester.kind == UserKind::Owner => {}
+        Some(server) => {
+            server_with_privilege(ctx, requester, server, UserPrivilege::Manager).await?;
+            let who = requester.id.to_string();
+            limit(ctx, "ensure-user", &who, 100, HOUR).await?;
+        }
+        None => {
+            return GQLError::new(
+                "A server is needed to add someone to",
+                GQLErrorCode::UserInsufficientPrivilege,
+            )
+            .into();
+        }
+    }
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return GQLError::new("Invalid Discord ID", GQLErrorCode::InvalidRequest).into();
     }

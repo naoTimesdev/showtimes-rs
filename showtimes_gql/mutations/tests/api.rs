@@ -1060,6 +1060,45 @@ async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn people_of_a_server_and_search(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("Owner").await;
+    let manager = api.user("bob").await;
+    let staff = api.user("carol").await;
+    api.user("dave").await;
+    let mut server = api.server(&owner).await;
+    server.add_owner(ServerUser::new(manager.id, UserPrivilege::ProjectManager));
+    api.save_server(&mut server).await;
+    let project = api.project(&server).await;
+    let assign = format!(
+        r#"mutation {{ updateProject(id: "{}", input: {{ assignees: [{{ id: "{}", role: "TL" }}] }}) {{ id }} }}"#,
+        project.id, staff.id
+    );
+    api.run(&owner, &assign).await.unwrap();
+
+    let people = format!(
+        r#"{{ servers(ids: ["{}"]) {{ nodes {{ people {{ username }} }} }} }}"#,
+        server.id
+    );
+    let result = api.run(&owner, &people).await.unwrap();
+    let names = result.pointer("/servers/nodes/0/people").unwrap();
+    let expected = json!([{ "username": "bob" }, { "username": "carol" }, { "username": "Owner" }]);
+    assert_eq!(names, &expected);
+    assert_eq!(api.run(&manager, &people).await, Err(1005));
+
+    let search =
+        |text: &str| format!(r#"{{ users(search: "{text}") {{ pageInfo {{ total }} }} }}"#);
+    let admin = User::stub_owner();
+    let total = |n: i64| Ok(json!({ "users": { "pageInfo": { "total": n } } }));
+    assert_eq!(api.run(&admin, &search("ARO")).await, total(1));
+    assert_eq!(api.run(&admin, &search("%")).await, total(0));
+    assert_eq!(api.run(&admin, &search(" ")).await, total(4));
+    // The Discord ID, which is the same as the name here
+    assert_eq!(api.run(&admin, &search("dave")).await, total(1));
+    assert_eq!(api.run(&owner, &search("dave")).await, Err(1005));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_new_picture_has_a_new_address(db: DatabaseShared) {
     let api = Api::new(db);
     let owner = api.user("owner").await;

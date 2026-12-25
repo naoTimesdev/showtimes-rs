@@ -201,6 +201,8 @@ pub enum GQLErrorCode {
     UserDiscordLoginNeeded = 1027,
     /// Only the owner of a Discord server can do this
     UserNotDiscordOwner = 1028,
+    /// The user still owns a server, which would be left without an owner
+    UserOwnsServer = 1029,
 
     // --> Server related
     /// Failed when requesting server

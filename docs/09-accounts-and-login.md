@@ -6,7 +6,7 @@ How it works. The code is in `showtimes_gql/mutations/src/accounts.rs`, and ever
 
 Someone can work on projects without an account of their own, through the bot:
 
-1. The bot calls `ensureDiscordUser` when an admin gives them a role. That creates a placeholder: a user with a Discord ID
+1. The bot or the UI calls `ensureDiscordUser` when an admin gives them a role. That creates a placeholder: a user with a Discord ID
    that never logged in (`registered` is `false`).
 2. For their commands the bot sends the master key with `X-Orchestrator: Discord <ID>`. The request then has exactly the
    permissions of the placeholder: marking their own role as done, and releasing as the QC. As a member of the server they
@@ -85,6 +85,8 @@ the old ID, and a `UserMerged` event records the mapping.
 - A password can be reset with an unverified address only if the account has no Discord, passkeys or API keys. Otherwise someone
   could register with the address of another person, connect their own Discord, and wait.
 - An address that is on an account cannot be registered again, also when it is not verified. An admin has to help then.
+- An account can be deleted by its user, with the password if there is one, and by an admin. Its memberships, roles and
+  ways to log in are gone with it, old events keep the ID. Whoever owns a server has to pass it on or delete it first.
 - Email is optional (SMTP). Without it, registration and login work, but addresses stay unverified and a forgotten
   password can only be replaced after signing in with Discord.
 

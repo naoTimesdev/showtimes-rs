@@ -153,6 +153,8 @@ impl QueryRoot {
         #[graphql(desc = "Specify user IDs to query")] ids: Option<
             Vec<showtimes_gql_common::UlidGQL>,
         >,
+        #[graphql(desc = "Only users with this text in the name, or with this Discord ID")]
+        search: Option<String>,
         #[graphql(
             name = "perPage",
             desc = "The number of users to return, default to 20",
@@ -166,6 +168,7 @@ impl QueryRoot {
     ) -> async_graphql::Result<PaginatedGQL<UserGQL>> {
         let filter = UserFilter {
             ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
+            search,
         };
         let page = sort.unwrap_or_default().into_page(cursor, per_page);
 

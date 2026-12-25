@@ -5,14 +5,16 @@ use std::sync::Arc;
 use async_graphql::{Context, InputObject, Json};
 use showtimes_db::{
     encryption::{Cipher, Secret},
-    m::{DiscordUser, Passkey, User},
+    m::{DiscordUser, Passkey, User, UserKind},
     passkeys,
     sqlx::{Postgres, Transaction},
     users,
 };
 use showtimes_events::m::{
-    EventKind, UserCreatedEvent, UserMergedEvent, UserUpdatedDataEvent, UserUpdatedEvent,
+    EventKind, UserCreatedEvent, UserDeletedEvent, UserMergedEvent, UserUpdatedDataEvent,
+    UserUpdatedEvent,
 };
+use showtimes_fs::{FsFileKind, FsPool};
 use showtimes_gql_common::{
     ClientIp, DbErrorExt, GQLErrorCode, GQLErrorExt, OkResponse, cookies::LoginCookies,
     errors::GQLError,
@@ -33,7 +35,7 @@ use showtimes_shared::{ulid::Ulid, ulid_serializer, ulid_to_uuid};
 use crate::{begin, events_by, users::lock_user};
 
 const MINUTE: i64 = 60;
-const HOUR: i64 = 60 * MINUTE;
+pub(crate) const HOUR: i64 = 60 * MINUTE;
 
 /// The input to create an account
 #[derive(InputObject)]
@@ -55,7 +57,7 @@ fn sessions<'a>(ctx: &Context<'a>) -> &'a SharedSessionManager {
 }
 
 /// Count an attempt, and refuse it when there were too many
-async fn limit(
+pub(crate) async fn limit(
     ctx: &Context<'_>,
     action: &str,
     who: &str,
@@ -809,6 +811,75 @@ pub async fn disconnect_discord(
     }
     let requester = (&user).into();
     Ok(UserGQL::from(user).with_requester(requester))
+}
+
+/// Delete an account with its memberships, roles and ways to log in. Admins can delete others too.
+pub async fn delete_user(
+    ctx: &Context<'_>,
+    requester: &User,
+    id: Option<Ulid>,
+    current: Option<String>,
+) -> async_graphql::Result<OkResponse> {
+    let id = id.unwrap_or(requester.id);
+    let is_own = id == requester.id;
+    limit(ctx, "password", &requester.id.to_string(), 10, 15 * MINUTE).await?;
+
+    let mut tx = begin(ctx).await?;
+    let refused = || {
+        GQLError::new(
+            "User does not have permission to delete this user",
+            GQLErrorCode::UserInsufficientPrivilege,
+        )
+    };
+    // Before anything else, so that nobody can find out which IDs exist
+    if !is_own && requester.kind == UserKind::User {
+        return refused().into();
+    }
+    let user = lock_user(&mut tx, id).await?;
+    if is_own {
+        check_current_password(&user, current).await?;
+    } else if user.kind != UserKind::User && requester.kind != UserKind::Owner {
+        return refused().into();
+    }
+    if users::owns_server(&mut *tx, id)
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?
+    {
+        return GQLError::new(
+            "This user owns a server, delete it or choose another owner first",
+            GQLErrorCode::UserOwnsServer,
+        )
+        .into();
+    }
+
+    users::delete(&mut *tx, &[id])
+        .await
+        .db_error(GQLErrorCode::UserDeleteError)?;
+    let mut events = events_by(requester);
+    events.push(EventKind::UserDeleted, UserDeletedEvent::from(&user));
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserDeleteError)?;
+
+    // The account is gone already, so none of this is a reason to fail
+    if let Err(err) = sessions(ctx).end_sessions(id).await {
+        tracing::error!("Failed to end the sessions of deleted user {id}: {err}");
+    }
+    let storage = ctx.data_unchecked::<Arc<FsPool>>();
+    if user.avatar.is_some()
+        && let Err(err) = storage
+            .directory_delete(id, None, Some(FsFileKind::Images))
+            .await
+    {
+        tracing::warn!("Failed to delete the images of user {id}: {err}");
+    }
+    if is_own && let Some(cookies) = ctx.data_opt::<LoginCookies>() {
+        for cookie in cookies.clear() {
+            ctx.append_http_header("set-cookie", cookie);
+        }
+    }
+    Ok(OkResponse::ok("User deleted"))
 }
 
 fn need_passkeys<'a>(ctx: &Context<'a>) -> async_graphql::Result<&'a Passkeys> {
