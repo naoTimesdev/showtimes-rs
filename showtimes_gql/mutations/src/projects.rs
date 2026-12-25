@@ -787,7 +787,8 @@ fn project_not_found(id: Ulid) -> GQLError {
         .extend(|e| e.set("id", id.to_string()))
 }
 
-/// Everyone on a project may mark their own role as done, and the QC may release. Nothing else.
+/// Everyone on a project may mark their own role as done, and the QC may release or explain a delay.
+/// Nothing else.
 fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL) -> bool {
     // Every field is listed, so a new one is not allowed by accident
     let ProjectUpdateInputGQL {
@@ -815,16 +816,17 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
             number: _,
             finished,
             aired: None,
-            delay_reason: None,
-            unset_delay: None,
+            delay_reason,
+            unset_delay,
             statuses,
-            silent: false,
+            silent: _,
         } = episode
         else {
             return false;
         };
         let mut statuses = statuses.iter().flatten();
-        (finished.is_none() || has_role("QC")) && statuses.all(|status| has_role(&status.role))
+        let needs_qc = finished.is_some() || delay_reason.is_some() || unset_delay.is_some();
+        (!needs_qc || has_role("QC")) && statuses.all(|status| has_role(&status.role))
     })
 }
 
@@ -1262,6 +1264,7 @@ pub async fn mutate_projects_delete(
 /// This will mutate the project in-place so it can be saved later.
 fn update_single_project(
     project: &mut showtimes_db::m::Project,
+    user: &User,
     input: &ProjectUpdateInputGQL,
     metadata: Option<&ExternalMediaFetchResult>,
     loaded_users: &std::collections::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User>,
@@ -1279,6 +1282,7 @@ fn update_single_project(
             project.aliases = aliases.clone();
         }
         update_integrations(
+            user,
             &mut project.integrations,
             input.integrations.as_deref().unwrap_or_default(),
         )?;
@@ -1583,6 +1587,7 @@ pub async fn mutate_projects_update(
         let old = project.clone();
         update_single_project(
             project,
+            user,
             &input,
             metadata_sync.as_ref(),
             &loaded_users,

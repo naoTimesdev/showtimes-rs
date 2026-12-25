@@ -3,17 +3,22 @@
 use async_graphql::{Enum, Object, dataloader::DataLoader};
 use errors::GQLError;
 use showtimes_db::{
-    m::{APIKeyCapability, ServerUser, UserKind},
+    m::{APIKeyCapability, ServerUser, User, UserKind, UserPrivilege},
     projects::ProjectFilter,
 };
 use showtimes_gql_common::{
-    data_loader::{ServerDataLoader, ServerPremiumLoader, ServerPremiumServer, UserDataLoader},
+    data_loader::{
+        RSSFeedLoader, RSSFeedServer, ServerDataLoader, ServerPremiumLoader, ServerPremiumServer,
+        UserDataLoader,
+    },
     *,
 };
 
 use crate::common::PaginatedGQL;
 
-use super::{projects::ProjectGQL, users::UserGQL};
+use super::{
+    collaborations::CollaborationInviteGQL, projects::ProjectGQL, rss::RSSFeedGQL, users::UserGQL,
+};
 
 /// Enum to hold user privileges on a server.
 ///
@@ -205,6 +210,39 @@ impl ServerGQL {
         PaginatedGQL::projects(ctx, &filter, &page).await
     }
 
+    /// The RSS feeds of the server, only for its admins
+    #[graphql(
+        name = "rssFeeds",
+        guard = "guard::AuthAPIKeyMinimumGuard::new(guard::APIKeyVerify::Specific(APIKeyCapability::ManageRSS))"
+    )]
+    async fn rss_feeds(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Vec<RSSFeedGQL>> {
+        self.require_privilege(ctx, UserPrivilege::Admin)?;
+        let loader = ctx.data_unchecked::<DataLoader<RSSFeedLoader>>();
+        let feeds = loader.load_one(RSSFeedServer::new(self.id)).await?;
+        Ok(feeds.iter().flatten().map(RSSFeedGQL::from).collect())
+    }
+
+    /// The collaborations that wait for an answer, from and to this server, only for its managers
+    #[graphql(
+        name = "collaborationInvites",
+        guard = "guard::AuthAPIKeyMinimumGuard::new(guard::APIKeyVerify::Specific(APIKeyCapability::ManageCollaboration))"
+    )]
+    async fn collaboration_invites(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Vec<CollaborationInviteGQL>> {
+        self.require_privilege(ctx, UserPrivilege::Manager)?;
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        let invites = showtimes_db::collabs::find_invites_by_servers(db, &[self.id])
+            .await
+            .db_error(GQLErrorCode::ServerInviteRequestFails)?;
+        let invites = invites.into_iter();
+        Ok(invites.map(CollaborationInviteGQL::from).collect())
+    }
+
     /// The list of server premium information
     async fn premiums(
         &self,
@@ -237,6 +275,28 @@ impl ServerGQL {
                 }
             })
             .collect())
+    }
+}
+
+impl ServerGQL {
+    /// Refuse someone who is not at least this on the server
+    fn require_privilege(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        minimum: UserPrivilege,
+    ) -> async_graphql::Result<()> {
+        let user = ctx.data::<User>()?;
+        let mut owners = self.owners.iter();
+        if user.kind != UserKind::User || owners.any(|o| o.id == user.id && o.privilege >= minimum)
+        {
+            return Ok(());
+        }
+        GQLError::new(
+            "User does not have permission to see this",
+            GQLErrorCode::UserInsufficientPrivilege,
+        )
+        .extend(|e| e.set("id", self.id.to_string()))
+        .into()
     }
 }
 

@@ -15,7 +15,6 @@ What changed, was replaced or was removed. Newest phase last.
 | Own `async-graphql` fork | Upstream `async-graphql` 8.0.0-rc.5, pinned to a commit | The fork only changed the hash map returned by data loaders. Types need a written out `name`: this version turns `UserGQL` into `UserGql` |
 | `jwt-lc-rs` | `jsonwebtoken` 12 with `aws-lc-rs` in FIPS mode | Maintained upstream, and it compiles with current toolchains |
 | `ahash` | The standard `HashMap` | Only needed because of the fork |
-
 | `image` | `gambaran`, with only AVIF, GIF, JPEG, JPEG XL, PNG and WebP | Our own decoder. Images can be AVIF and JPEG XL now |
 | `anyhow` | `color-eyre` | Better error reports |
 | `reqwest` 0.12, `redis` 0.32, `rusty-s3` 0.7, `feed-rs` 2, `htmd` 0.2, `ulid` 1, `toml` 0.8 | Their latest versions | `ring` and the second TLS stack are gone |
@@ -75,3 +74,12 @@ What changed, was replaced or was removed. Newest phase last.
   one place, `ProjectChange::find_all`, by comparing the project before and after a mutation. So a mutation cannot
   forget one, and saving something that is the same already makes none.
 - What it looks like in the API is in [06](06-api-changes.md).
+
+## Phase 4: bot port
+
+What the server got for it, the bot has its own docs:
+
+- Only the owner of a Discord server can link it to Showtimes, and only the bot can link to FansubDB.
+- The feeds and the open collaboration invites of a server can be listed.
+- A preview of a feed works before there is a new post, and shows what templates can use.
+- The QC can explain a delay, and staff can make silent changes, like the bot allows today.

@@ -61,8 +61,16 @@ async fn fake_discord() -> String {
             "email": email, "verified": email.is_some(),
         }))
     };
+    // Everyone owns the server that is called like them, and is only in server 1
+    let guilds = |headers: HeaderMap| async move {
+        let token = headers["authorization"].to_str().unwrap();
+        let id = token.trim_start_matches("Bearer ").to_string();
+        let guild = |id: &str, owner: bool| json!({ "id": id, "name": id, "owner": owner, "permissions": "8", "features": [] });
+        Json(json!([guild(&id, true), guild("1", false)]))
+    };
     let app = Router::new()
         .route("/oauth2/token", routing::post(token))
+        .route("/users/@me/guilds", routing::get(guilds))
         .route("/users/@me", routing::get(me));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -936,4 +944,35 @@ async fn a_passkey_cannot_be_part_of_a_trap(db: DatabaseShared) {
     api.add_passkey(&session, &mut Device::new()).await;
     api.request_reset(&api.email("victim")).await;
     api.no_mail().await;
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let create = |guild: &str| {
+        format!(
+            r#"mutation {{ createServer(input: {{ name: "A server", integrations: [
+                {{ id: "{guild}", kind: DISCORD_GUILD, action: ADD }}
+            ] }}) {{ id }} }}"#
+        )
+    };
+    let (_, on_discord) = api.login_discord("100").await.unwrap();
+    assert_eq!(api.run(Some(&on_discord), &create("1")).await, Err(1005));
+    assert_eq!(api.run(Some(&on_discord), &create("999")).await, Err(1005));
+    let server = api.run(Some(&on_discord), &create("100")).await.unwrap();
+    // Every Discord server has one server here
+    assert_eq!(api.run(Some(&on_discord), &create("100")).await, Err(2002));
+
+    // The same goes for a server that is there already
+    let update = format!(
+        r#"mutation {{ updateServer(id: {}, input: {{ integrations: [
+            {{ id: "1", originalId: "100", kind: DISCORD_GUILD, action: UPDATE }}
+        ] }}) {{ id }} }}"#,
+        server["id"]
+    );
+    assert_eq!(api.run(Some(&on_discord), &update).await, Err(1005));
+
+    // Without Discord there is nobody to ask
+    let (_, with_email) = api.register("someone").await;
+    assert_eq!(api.run(Some(&with_email), &create("5")).await, Err(1005));
 }

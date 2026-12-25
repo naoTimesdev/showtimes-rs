@@ -12,6 +12,7 @@ use showtimes_gql_common::{
 };
 use showtimes_gql_events_models::rss::{RSSFeedRenderedGQL, render_feed_display_with_entry};
 use showtimes_gql_models::rss::RSSFeedGQL;
+use showtimes_rss::FeedEntryCloned;
 use showtimes_shared::ulid::Ulid;
 
 use crate::{
@@ -314,6 +315,7 @@ pub async fn mutate_rss_feed_create(
 
     let mut feed = RSSFeed::new(url, server);
     update_integrations(
+        user,
         &mut feed.integrations,
         input.integrations.as_deref().unwrap_or_default(),
     )?;
@@ -399,6 +401,7 @@ pub async fn mutate_rss_feed_update(
     }
 
     update_integrations(
+        user,
         &mut feed.integrations,
         input.integrations.as_deref().unwrap_or_default(),
     )?;
@@ -430,24 +433,51 @@ pub async fn mutate_rss_feed_preview(
     ctx: &async_graphql::Context<'_>,
     user: &User,
     id: UlidGQL,
-    input: RSSFeedDisplayPreviewInputGQL,
+    input: Option<RSSFeedDisplayPreviewInputGQL>,
 ) -> async_graphql::Result<Option<RSSFeedRenderedGQL>> {
     let feed = load_feed(ctx, user, *id).await?;
 
     let latest = showtimes_events::find_latest_rss(ctx.data_unchecked::<DatabaseShared>(), feed.id)
         .await
         .db_error(GQLErrorCode::RSSFeedLatestRequestFails)?;
-    let Some(latest) = latest else {
-        return Ok(None);
+    let entry = match latest {
+        Some(latest) => latest.entry().clone(),
+        None => match fetch_first_entry(&feed).await? {
+            Some(entry) => entry,
+            None => return Ok(None),
+        },
     };
 
-    let message = input.message.unwrap_or_default();
-    let display = match &input.embed {
-        Some(embed) => {
-            RSSFeedDisplay::new_with_embed(&message, embed.as_display(&feed.display.embed))
+    let display = match input {
+        None => feed.display,
+        Some(RSSFeedDisplayPreviewInputGQL { message, embed }) => {
+            let message = message.unwrap_or_default();
+            match embed {
+                Some(embed) => {
+                    let embed = embed.as_display(&feed.display.embed);
+                    RSSFeedDisplay::new_with_embed(&message, embed)
+                }
+                None => RSSFeedDisplay::new(&message),
+            }
         }
-        None => RSSFeedDisplay::new(&message),
     };
 
-    render_feed_display_with_entry(&display, latest.entry().clone()).map(Some)
+    render_feed_display_with_entry(&display, entry).map(Some)
+}
+
+/// The newest post of a feed that had nothing new since it was added
+async fn fetch_first_entry(feed: &RSSFeed) -> Result<Option<FeedEntryCloned>, GQLError> {
+    let parsed = showtimes_rss::parse_feed(feed.url.as_str(), None)
+        .await
+        .map_err(|err| {
+            GQLError::new(err.to_string(), GQLErrorCode::RSSFeedFetchError)
+                .extend(|e| e.set("id", feed.id.to_string()))
+        })?;
+    let entry = parsed.and_then(|parsed| parsed.entries.into_iter().next());
+    Ok(entry.map(|entry| {
+        let fields = entry.into_iter();
+        fields
+            .map(|(key, value)| (key.to_string(), value))
+            .collect()
+    }))
 }

@@ -21,6 +21,8 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | The state of a Discord login is not tied to the browser that started it, so someone can be logged in to the account of another person without noticing | `showtimes/src/routes/oauth2.rs` | Open |
 | A login reply from Discord that cannot be parsed is printed with its tokens | `showtimes_session/src/oauth2/discord.rs` | Fixed, phase 1 |
 | **With local storage, `/images/..%2F..%2F/config.toml` returns any file the server can read, without a login** | `showtimes_fs/src/lib.rs`, `make_file_path` | Fixed, phase 1 |
+| Anyone can link any Discord server to a server of their own, and take over what the bot does there | `mutations/src/servers.rs` | Fixed, phase 4 |
+| Anyone can point a project at any FansubDB project, and the bot changes that one | `mutations/src/common.rs` | Fixed, phase 4 |
 
 ## Login and access
 
@@ -51,6 +53,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | An invite can be answered twice at the same time | `mutations/src/collaborations.rs` | Fixed, phase 1 |
 | Local storage never creates the folder of a new server or project, so uploads fail | `showtimes_fs/src/local.rs` | Fixed, phase 1 |
 | A project that is copied by accepting a collaboration has no "created" event | `mutations/src/collaborations.rs` | Fixed, project events |
+| A project that is copied by a collaboration keeps the Discord role of the other server | `showtimes_db/src/models/project.rs` | Fixed, phase 4 |
 
 ## Wrong results
 
@@ -81,6 +84,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | Links in the text of an entry lose their address | `showtimes_rss/src/markdown.rs` | Fixed, phase 1 |
 | Fields with an underscore, like `{media_thumbnail}`, do not work in a message | `showtimes_rss/src/template.rs` | Fixed, phase 3 |
 | Everything after a single `{` or `}` in a message is not filled in | `showtimes_rss/src/template.rs` | Fixed, phase 3 |
+| Imported feeds without a message send the default one, and their embeds get an author | `showtimes/src/import/rss.rs` | Fixed, phase 4 |
 
 ## Speed
 

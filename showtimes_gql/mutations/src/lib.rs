@@ -775,8 +775,8 @@ impl MutationRoot {
 
     /// Preview RSS feed template or display.
     ///
-    /// This will use the latest data from the RSS feed to generate the preview.
-    /// If there is no latest data
+    /// This uses the newest post that the server saw, or gets the feed if there is none yet. The
+    /// result is `null` if the feed is empty.
     #[graphql(
         name = "previewRssFeed",
         guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::AllowAny)"
@@ -785,7 +785,9 @@ impl MutationRoot {
         &self,
         ctx: &Context<'_>,
         #[graphql(desc = "The RSS feed ID to preview")] id: showtimes_gql_common::UlidGQL,
-        #[graphql(desc = "The input to preview")] input: rss::RSSFeedDisplayPreviewInputGQL,
+        #[graphql(desc = "What to preview, the saved display if this is left out")] input: Option<
+            rss::RSSFeedDisplayPreviewInputGQL,
+        >,
     ) -> async_graphql::Result<Option<RSSFeedRenderedGQL>> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 

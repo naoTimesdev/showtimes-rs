@@ -134,6 +134,16 @@ impl IntegrationType {
         )
     }
 
+    /// Check if the integration type is related to FansubDB
+    pub fn is_fansubdb(&self) -> bool {
+        matches!(
+            self,
+            IntegrationType::FansubDB
+                | IntegrationType::FansubDBProject
+                | IntegrationType::FansubDBShows
+        )
+    }
+
     /// Check if the integrations type is related to Providers
     pub fn is_provider(&self) -> bool {
         // AnilistMal is not a Provider but just a shortcut from Anilist

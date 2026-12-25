@@ -47,6 +47,8 @@ The rules are in [09](09-accounts-and-login.md).
 - `projects(unpaged:)` is optional.
 - `projects` also returns projects where the user has a role, without being a member of the server.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
+- `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
+  it for managers.
 - Filters are combined with *and*. Asking for project IDs and servers used to return either for admins.
 - Page cursors follow the sort order, and `pageInfo.total` counts what the filter matches.
 - A user without any server gets an empty list instead of an error.
@@ -54,19 +56,27 @@ The rules are in [09](09-accounts-and-login.md).
 ## Mutations
 
 - `updateProject` works for staff, but only for `progress`: everyone may change `statuses` of their own roles, and the QC
-  may change `finished`. Anything else in the same request, `silent` too, refuses all of it.
+  may change `finished`, `delayReason` and `unsetDelay`. Both can be `silent`. Anything else in the same request refuses
+  all of it.
 - `setServerMember` adds or changes a member, `removeServerMember` removes one. It needs an admin of the server, who can
   only change members below them. Everyone can leave. Making someone the owner turns the old owner into an admin.
 - `ensureDiscordUser` returns the user with this Discord ID, or creates one that waits for them to log in. It needs the
   master key **without** `X-Orchestrator`.
 - `createSession` needs an admin or the master key.
-- `createServer` has no `owners` input anymore. It was ignored: the owner is whoever makes the request.
+- `createServer` has no `owners` input anymore. The owner is whoever makes the request. With the master key and without
+  `X-Orchestrator`, `owner` says who it is.
+- `DISCORD_GUILD` can only be added to a server by the owner of that Discord server, and every Discord server has one
+  server here (`2002`). Discord is asked who the owner is, so the user must be connected and signed in recently. If not,
+  the error has `reason: "discord_login_needed"`. With the master key anyone can be linked, so the bot has to check it.
+- The integrations of FansubDB can only be added with the master key, because the bot changes whatever they point to.
 - `addServerPremium(id, seconds)` replaces `createOrUpdateServerPremium`. The time always goes on top of what is left. It
   never ends if that goes past the year 9999.
 - `deleteServerPremium` takes the ID of the premium.
 - Updating or removing an integration that does not exist is an error.
 - Accepting an invite for a project that already is in a collaboration is an error.
 - The limit of enabled feeds for each server now works, and `previewRssFeed` needs access to the server.
+- `previewRssFeed` gets the feed if the server has not seen a new post yet, previews the saved display without an
+  `input`, and lists what templates can use in `fields`.
 - Uploads can be AVIF (`avif`) and JPEG XL (`jxl`) too. Images are served as they were uploaded, and not everything can
   show JPEG XL or the new AV2 kind of AVIF, so the UI and bot need a fallback.
 - Metadata from TMDb or VNDB is an error when that service has no API key. It used to crash the request.

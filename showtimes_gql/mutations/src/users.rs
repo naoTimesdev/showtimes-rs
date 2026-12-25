@@ -87,7 +87,7 @@ impl UserInputGQL {
     }
 }
 
-fn user_not_found(id: Ulid) -> GQLError {
+pub(crate) fn user_not_found(id: Ulid) -> GQLError {
     GQLError::new("User not found", GQLErrorCode::UserNotFound)
         .extend(|e| e.set("id", id.to_string()))
 }

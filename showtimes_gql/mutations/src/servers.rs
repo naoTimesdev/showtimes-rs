@@ -3,8 +3,15 @@ use std::sync::Arc;
 use async_graphql::{InputObject, Upload, dataloader::DataLoader};
 use showtimes_db::{
     collabs,
-    m::{ImageMetadata, Server, ServerPremium, ServerUser, User, UserKind, UserPrivilege},
-    premiums, projects, rss, servers, users,
+    m::{
+        ImageMetadata, IntegrationType, Server, ServerPremium, ServerUser, User, UserKind,
+        UserPrivilege,
+    },
+    page::Page,
+    premiums, projects, rss,
+    servers::{self, ServerFilter},
+    sqlx::PgConnection,
+    users,
 };
 use showtimes_events::m::{
     CollabRetractedEvent, EventKind, ProjectDeletedEvent, ServerCreatedEvent, ServerDeletedEvent,
@@ -12,16 +19,18 @@ use showtimes_events::m::{
 };
 use showtimes_fs::{FsFileKind, FsPool};
 use showtimes_gql_common::{
-    DbErrorExt, GQLErrorCode, OkResponse, UlidGQL, data_loader::ServerPremiumLoader,
+    DbErrorExt, GQLErrorCode, IntegrationTypeGQL, OkResponse, UlidGQL,
+    data_loader::{ServerPremiumLoader, UserDataLoader},
     errors::GQLError,
 };
 use showtimes_gql_models::servers::{ServerGQL, ServerPremiumGQL, UserPrivilegeGQL};
+use showtimes_session::oauth2::discord::DiscordClient;
 use showtimes_shared::ulid::Ulid;
 
 use crate::{
     IntegrationActionGQL, IntegrationInputGQL, IntegrationValidator, begin, events_by,
     is_string_set, is_vec_set, push_collab_left, server_with_privilege, store_image,
-    update_integrations,
+    update_integrations, users::user_not_found,
 };
 
 /// The server input object for creating a new server
@@ -38,6 +47,8 @@ pub struct ServerCreateInputGQL {
     integrations: Option<Vec<IntegrationInputGQL>>,
     /// The server avatar
     avatar: Option<Upload>,
+    /// Who will own the server, only admins can create one for someone else
+    owner: Option<UlidGQL>,
 }
 
 /// The server input object on what to update
@@ -63,6 +74,81 @@ impl ServerUpdateInputGQL {
     }
 }
 
+/// Only the owner of a Discord server may link it, the bot does what that server says there.
+///
+/// Admins may link any, the bot checks who the owner is by itself.
+async fn check_guild_owner(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    integrations: &[IntegrationInputGQL],
+) -> async_graphql::Result<()> {
+    let mut guilds: Vec<&str> = Vec::new();
+    for change in integrations {
+        if change.kind == IntegrationTypeGQL::DiscordGuild
+            && change.action != IntegrationActionGQL::Remove
+        {
+            guilds.push(&change.id);
+        }
+    }
+    if user.kind != UserKind::User || guilds.is_empty() {
+        return Ok(());
+    }
+
+    // shortcut: an expired token is not refreshed, do that if signing in again is too much to ask
+    let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
+    let token = user.discord_meta.as_ref();
+    let token = token.and_then(|meta| meta.access_token.as_deref());
+    let owned = match token {
+        Some(token) => discord.get_guilds(token).await.ok(),
+        None => None,
+    };
+    let owned = owned.ok_or_else(|| {
+        GQLError::new(
+            "Sign in with Discord again to link a Discord server",
+            GQLErrorCode::UserInsufficientPrivilege,
+        )
+        .extend(|e| e.set("reason", "discord_login_needed"))
+    })?;
+
+    for guild in guilds {
+        if !owned.iter().any(|g| g.owner && g.id == guild) {
+            return GQLError::new(
+                "Only the owner of a Discord server can link it",
+                GQLErrorCode::UserInsufficientPrivilege,
+            )
+            .extend(|e| {
+                e.set("id", guild);
+                e.set("reason", "not_discord_owner");
+            })
+            .into();
+        }
+    }
+    Ok(())
+}
+
+/// The bot looks up a server by its Discord server, so there can only be one
+async fn check_guild_is_free(tx: &mut PgConnection, server: &Server) -> async_graphql::Result<()> {
+    let guilds = server.integrations.iter();
+    for guild in guilds.filter(|i| *i.kind() == IntegrationType::DiscordGuild) {
+        let filter = ServerFilter {
+            integration: Some(guild.clone()),
+            ..Default::default()
+        };
+        let found = servers::list(&mut *tx, &filter, &Page::default())
+            .await
+            .db_error(GQLErrorCode::ServerRequestFails)?;
+        if found.iter().any(|other| other.id != server.id) {
+            return GQLError::new(
+                "This Discord server already has a server",
+                GQLErrorCode::ServerAlreadyExists,
+            )
+            .extend(|e| e.set("id", guild.id()))
+            .into();
+        }
+    }
+    Ok(())
+}
+
 fn server_not_found(id: Ulid) -> GQLError {
     GQLError::new("Server not found", GQLErrorCode::ServerNotFound)
         .extend(|e| e.set("id", id.to_string()))
@@ -73,7 +159,15 @@ pub async fn mutate_servers_create(
     user: &User,
     input: ServerCreateInputGQL,
 ) -> async_graphql::Result<ServerGQL> {
-    if user.kind == UserKind::Owner {
+    let owner = match input.owner {
+        Some(owner) if user.kind != UserKind::User => {
+            let loader = ctx.data_unchecked::<DataLoader<UserDataLoader>>();
+            let found = loader.load_one(*owner).await?;
+            found.ok_or_else(|| user_not_found(*owner))?.id
+        }
+        _ => user.id,
+    };
+    if owner == user.id && user.kind == UserKind::Owner {
         // Fails, Owner is not a real user that could own a server
         return GQLError::new(
             "This account cannot create a server",
@@ -83,12 +177,12 @@ pub async fn mutate_servers_create(
         .into();
     }
 
-    let owner = ServerUser::new(user.id, UserPrivilege::Owner);
+    let integrations = input.integrations.as_deref().unwrap_or_default();
+    check_guild_owner(ctx, user, integrations).await?;
+
+    let owner = ServerUser::new(owner, UserPrivilege::Owner);
     let mut server = Server::new(&input.name, vec![owner]);
-    update_integrations(
-        &mut server.integrations,
-        input.integrations.as_deref().unwrap_or_default(),
-    )?;
+    update_integrations(user, &mut server.integrations, integrations)?;
 
     server.avatar = Some(match input.avatar {
         Some(upload) => store_image(ctx, upload, server.id, "avatar", None).await?.0,
@@ -102,6 +196,7 @@ pub async fn mutate_servers_create(
     });
 
     let mut tx = begin(ctx).await?;
+    check_guild_is_free(&mut tx, &server).await?;
     servers::save(&mut tx, &mut server)
         .await
         .db_error(GQLErrorCode::ServerCreateError)?;
@@ -126,6 +221,8 @@ pub async fn mutate_servers_update(
     }
 
     server_with_privilege(ctx, user, *id, UserPrivilege::Admin).await?;
+    let integrations = input.integrations.as_deref().unwrap_or_default();
+    check_guild_owner(ctx, user, integrations).await?;
     let avatar = match input.avatar {
         Some(upload) => Some(store_image(ctx, upload, *id, "avatar", None).await?.0),
         None => None,
@@ -148,10 +245,8 @@ pub async fn mutate_servers_update(
     }
 
     let old_integrations = server.integrations.clone();
-    if update_integrations(
-        &mut server.integrations,
-        input.integrations.as_deref().unwrap_or_default(),
-    )? {
+    if update_integrations(user, &mut server.integrations, integrations)? {
+        check_guild_is_free(&mut tx, &server).await?;
         before.set_integrations(&old_integrations);
         after.set_integrations(&server.integrations);
     }

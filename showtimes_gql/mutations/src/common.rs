@@ -311,6 +311,7 @@ pub(crate) async fn server_with_privilege(
 
 /// Apply changes to a list of integrations, returns if there is any difference
 pub(crate) fn update_integrations(
+    user: &User,
     integrations: &mut Vec<IntegrationId>,
     changes: &[IntegrationInputGQL],
 ) -> async_graphql::Result<bool> {
@@ -318,6 +319,22 @@ pub(crate) fn update_integrations(
 
     for change in changes {
         let integration = IntegrationId::from(change);
+        // The bot can change everything on FansubDB, so nobody may choose what it changes for them
+        if integration.kind().is_fansubdb()
+            && change.action != IntegrationActionGQL::Remove
+            && user.kind == UserKind::User
+        {
+            return GQLError::new(
+                "Only the bot can link to FansubDB",
+                GQLErrorCode::UserInsufficientPrivilege,
+            )
+            .extend(|e| {
+                e.set("id", integration.id());
+                e.set("kind", change.kind);
+            })
+            .into();
+        }
+
         match change.action {
             IntegrationActionGQL::Add => {
                 if !integrations.contains(&integration) {

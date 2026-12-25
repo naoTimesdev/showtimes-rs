@@ -716,6 +716,10 @@ async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
         .await
         .unwrap();
     assert!(api.reload(&project).await.progress[0].is_finished());
+    let delayed = r#"number: 2, delayReason: "Busy", silent: true"#;
+    api.run(&checker, &set_progress(&project, delayed))
+        .await
+        .unwrap();
 
     for (user, episode) in [
         // Not their role, also not hidden next to their own
@@ -726,13 +730,9 @@ async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
             r#"number: 1, statuses: [{ role: "TL", finished: false }, { role: "ED", finished: true }]"#,
         ),
         (&checker, translated),
+        (&translator, r#"number: 1, delayReason: "Busy""#),
+        (&translator, "number: 1, unsetDelay: true"),
         // Nothing else of the episode
-        (
-            &checker,
-            r#"number: 1, finished: false, delayReason: "Busy""#,
-        ),
-        (&checker, "number: 1, finished: false, unsetDelay: true"),
-        (&checker, "number: 1, finished: false, silent: true"),
         (&checker, r#"number: 1, aired: "2026-01-01T00:00:00Z""#),
     ] {
         let query = set_progress(&project, episode);
@@ -886,6 +886,97 @@ async fn the_bot_finds_servers_and_people_by_discord_id(db: DatabaseShared) {
     assert_eq!(first["ensureDiscordUser"]["registered"], json!(false));
     assert_eq!(first, second.unwrap());
     assert_eq!(api.events().await, ["user_created"]);
+
+    // The bot knows who owns a Discord server, so it can add one for them
+    let create = |guild: &str| {
+        format!(
+            r#"mutation {{ createServer(input: {{ name: "A server", owner: {}, integrations: [
+                {{ id: "{guild}", kind: DISCORD_GUILD, action: ADD }}
+            ] }}) {{ owners {{ user {{ id }} }} }} }}"#,
+            first["ensureDiscordUser"]["id"]
+        )
+    };
+    assert_eq!(api.run(&bot, &create("42")).await, Err(2002));
+    let created = api.run(&bot, &create("43")).await.unwrap();
+    assert_eq!(
+        created["createServer"]["owners"][0]["user"]["id"],
+        first["ensureDiscordUser"]["id"]
+    );
+}
+
+/// The bot has the rights to change all of FansubDB
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn only_the_bot_links_to_fansubdb(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    let link = |action: &str| {
+        format!(
+            r#"mutation {{ updateProject(id: "{}", input: {{ integrations: [
+                {{ id: "7", kind: FANSUBDB_PROJECT_ID, action: {action} }}
+            ] }}) {{ id }} }}"#,
+            project.id
+        )
+    };
+    assert_eq!(api.run(&owner, &link("ADD")).await, Err(1005));
+    api.run(&User::stub_owner(), &link("ADD")).await.unwrap();
+    assert_eq!(api.reload(&project).await.integrations.len(), 1);
+    api.run(&owner, &link("REMOVE")).await.unwrap();
+    assert_eq!(api.reload(&project).await.integrations.len(), 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn feeds_and_invites_are_only_for_who_manages_them(db: DatabaseShared) {
+    let api = Api::new(db);
+    let [owner, other, manager, outsider] = [
+        api.user("owner").await,
+        api.user("other").await,
+        api.user("manager").await,
+        api.user("outsider").await,
+    ];
+    let mut server = api.server(&owner).await;
+    server
+        .owners
+        .push(ServerUser::new(manager.id, UserPrivilege::Manager));
+    api.save_server(&mut server).await;
+    let project = api.project(&server).await;
+    let target = api.server(&other).await;
+    let mut feed = RSSFeed::new("https://example.com/rss".parse().unwrap(), server.id);
+    rss::save(&api.db, &mut feed).await.unwrap();
+    let invite = format!(
+        r#"mutation {{ collaborateProjects(input: {{ project: "{}", targetServer: "{}" }}) {{
+            id
+        }} }}"#,
+        project.id, target.id
+    );
+    api.run(&owner, &invite).await.unwrap();
+
+    let feeds = r#"{ servers { nodes { rssFeeds { url } } } }"#;
+    let found = api.run(&owner, feeds).await.unwrap();
+    assert_eq!(
+        found["servers"]["nodes"][0]["rssFeeds"],
+        json!([{ "url": "https://example.com/rss" }])
+    );
+    assert_eq!(api.run(&manager, feeds).await, Err(1005));
+
+    // Both sides see the invite
+    let invites = r#"{ servers { nodes { collaborationInvites { source { project { id } } } } } }"#;
+    for user in [&owner, &manager, &other] {
+        let found = api.run(user, invites).await.unwrap();
+        assert_eq!(
+            found["servers"]["nodes"][0]["collaborationInvites"],
+            json!([{ "source": { "project": { "id": project.id.to_string() } } }])
+        );
+    }
+
+    // A server can also be reached through a project someone may see
+    let found = api.run(&outsider, invites).await.unwrap();
+    assert_eq!(found["servers"]["nodes"], json!([]));
+    let through_invite = r#"{ servers { nodes { collaborationInvites {
+        source { server { rssFeeds { url } } }
+    } } } }"#;
+    assert_eq!(api.run(&other, through_invite).await, Err(1005));
 }
 
 /// Someone who never signs up, and only uses the bot
@@ -924,6 +1015,14 @@ async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
     assert_eq!(actor, Some(ghost.id.to_string()));
     let release = set_progress(&project, "number: 1, finished: true");
     assert_eq!(api.run(&ghost, &release).await, Err(1005));
+
+    // Not telling anyone is fine, explaining a delay is up to the QC
+    let quiet = r#"number: 2, silent: true, statuses: [{ role: "TL", finished: true }]"#;
+    api.run(&ghost, &set_progress(&project, quiet))
+        .await
+        .unwrap();
+    let delay = set_progress(&project, r#"number: 1, delayReason: "Sick""#);
+    assert_eq!(api.run(&ghost, &delay).await, Err(1005));
 
     // They are still not registered
     let found = users::find_by_ids(&api.db, &[ghost.id]).await.unwrap();

@@ -864,6 +864,10 @@ impl Project {
         let cur_time = jiff::Timestamp::now();
         new_project.id = ulid_serializer::default();
         new_project.creator = creator;
+        // The role is on the Discord server of the original
+        new_project
+            .integrations
+            .retain(|integration| !integration.kind().is_discord());
         new_project.created = cur_time;
         new_project.updated = cur_time;
         new_project
