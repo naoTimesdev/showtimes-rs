@@ -46,7 +46,7 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Changelog, and the version in the menu | Yes, from `CHANGELOG.md` of the UI, only in Indonesian | |
 | RSS preview in the dark and the compact mode of Discord | No | Optional |
 | Trakteer button | Only a link on the about page | Optional |
-| Link to the guide for the size of the embed | Yes, next to the code | |
+| Link to the guide for the embed | Yes, next to the code | |
 | Search for a member of the Discord server when adding a person | Yes, needs `bot_token` in the config of the API. Without it, and for people who are not in there, their ID works | |
 
 Left out on purpose:
