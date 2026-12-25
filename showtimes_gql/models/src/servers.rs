@@ -6,7 +6,7 @@ use async_graphql::{Enum, Object, SimpleObject, dataloader::DataLoader};
 use errors::GQLError;
 use showtimes_db::{
     encryption::{Cipher, Secret},
-    m::{APIKeyCapability, ServerUser, User, UserKind, UserPrivilege},
+    m::{APIKeyCapability, IntegrationType, ServerUser, User, UserKind, UserPrivilege},
     page::{Page, SortBy},
     projects::ProjectFilter,
     servers::ServerFilter,
@@ -18,7 +18,7 @@ use showtimes_gql_common::{
     },
     *,
 };
-use showtimes_session::oauth2::discord::{DiscordClient, DiscordPartialGuild};
+use showtimes_session::oauth2::discord::{DiscordChannel, DiscordClient, DiscordPartialGuild};
 
 use crate::common::PaginatedGQL;
 
@@ -110,6 +110,24 @@ impl DiscordGuildGQL {
                 name,
             });
         Ok(guilds.collect())
+    }
+}
+
+/// A text channel on Discord
+#[derive(SimpleObject)]
+#[graphql(name = "DiscordChannelGQL")]
+pub struct DiscordChannelGQL {
+    /// The ID of the channel
+    id: String,
+    /// The name of the channel, without the `#`
+    name: String,
+    /// The name of the category that it is in
+    category: Option<String>,
+}
+
+impl From<DiscordChannel> for DiscordChannelGQL {
+    fn from(DiscordChannel { id, name, category }: DiscordChannel) -> Self {
+        Self { id, name, category }
     }
 }
 
@@ -376,6 +394,31 @@ impl ServerGQL {
         let loader = ctx.data_unchecked::<DataLoader<RSSFeedLoader>>();
         let feeds = loader.load_one(RSSFeedServer::new(self.id)).await?;
         Ok(feeds.iter().flatten().map(RSSFeedGQL::from).collect())
+    }
+
+    /// The text channels of the linked Discord server, only for admins of this server
+    ///
+    /// `null` if they cannot be looked up, mostly because the bot is not in there
+    #[graphql(
+        name = "discordChannels",
+        guard = "guard::AuthAPIKeyMinimumGuard::new(guard::APIKeyVerify::Any(&[APIKeyCapability::ManageServers, APIKeyCapability::ManageRSS]))"
+    )]
+    async fn discord_channels(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<Vec<DiscordChannelGQL>>> {
+        self.require_privilege(ctx, UserPrivilege::Admin)?;
+        let mut guilds = self.integrations.iter();
+        let Some(guild) = guilds.find(|i| *i.kind() == IntegrationType::DiscordGuild) else {
+            return Ok(None);
+        };
+        let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
+        let channels = discord.get_text_channels(guild.id()).await;
+        let channels = channels.unwrap_or_else(|err| {
+            tracing::warn!("Failed to get the Discord channels of {}: {err}", self.id);
+            None
+        });
+        Ok(channels.map(|found| found.into_iter().map(DiscordChannelGQL::from).collect()))
     }
 
     /// The collaborations that wait for an answer, from and to this server, only for its managers

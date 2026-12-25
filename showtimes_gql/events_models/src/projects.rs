@@ -490,6 +490,10 @@ pub struct ProjectDeletedEventDataGQL {
     server_id: UlidGQL,
     /// The title of the project
     title: String,
+    /// What it was connected to, empty for older events
+    integrations: Vec<IntegrationIdGQL>,
+    /// If it was in a collaboration, so that others go on with it
+    shared: bool,
 }
 
 impl From<showtimes_events::m::ProjectCreatedEvent> for ProjectCreatedEventDataGQL {
@@ -516,6 +520,8 @@ impl From<&showtimes_events::m::ProjectDeletedEvent> for ProjectDeletedEventData
             id: value.id().into(),
             server_id: value.server().into(),
             title: value.title().to_string(),
+            integrations: value.integrations().iter().map(Into::into).collect(),
+            shared: value.shared(),
         }
     }
 }

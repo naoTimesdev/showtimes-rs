@@ -7,7 +7,10 @@ use async_graphql::{CustomValidator, Enum, InputObject, Upload, dataloader::Data
 use jiff::ToSpan;
 use showtimes_db::{
     collabs,
-    m::{ImageMetadata, Project, ProjectStatus, User, UserKind, UserPrivilege},
+    m::{
+        ImageMetadata, IntegrationId, IntegrationType, Project, ProjectStatus, User, UserKind,
+        UserPrivilege,
+    },
     projects,
     sqlx::PgConnection,
 };
@@ -31,6 +34,7 @@ use showtimes_gql_models::{
     search::ExternalSearchSource,
 };
 use showtimes_metadata::m::AnilistMediaFormat;
+use showtimes_session::oauth2::discord::DiscordClient;
 use showtimes_shared::{ulid::Ulid, ulid_serializer};
 use tokio::sync::Mutex;
 
@@ -227,6 +231,11 @@ pub struct ProjectCreateInputGQL {
     /// If provided, the aliases from metadata will be ignored
     #[graphql(validator(custom = "super::NonEmptyValidator"))]
     aliases: Option<Vec<String>>,
+    /// Create a role for the project in the linked Discord server
+    ///
+    /// The project has no `DISCORD_ROLE` integration if that did not work
+    #[graphql(default)]
+    create_discord_role: bool,
 }
 
 /// The input object for update a project
@@ -1102,6 +1111,22 @@ pub async fn mutate_projects_create(
         input.poster_color.or(color).unwrap_or(16614485),
     );
 
+    let mut guilds = srv.integrations.iter();
+    if input.create_discord_role
+        && let Some(guild) = guilds.find(|i| *i.kind() == IntegrationType::DiscordGuild)
+    {
+        let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
+        let color = project.poster.color.unwrap_or_default();
+        match discord.create_role(guild.id(), &project.title, color).await {
+            Ok(role) => {
+                let role = role.map(|id| IntegrationId::new(id, IntegrationType::DiscordRole));
+                project.integrations.extend(role);
+            }
+            // The project is what matters
+            Err(err) => tracing::warn!("Failed to create a role in the guild of {}: {err}", srv.id),
+        }
+    }
+
     let mut tx = begin(ctx).await?;
     projects::save(&mut tx, &mut project)
         .await
@@ -1225,7 +1250,7 @@ pub async fn mutate_projects_delete(
         .db_error(GQLErrorCode::ProjectDeleteError)?;
     events.push(
         EventKind::ProjectDeleted,
-        ProjectDeletedEvent::from(&project),
+        ProjectDeletedEvent::from(&project).with_shared(!syncs.is_empty()),
     );
     events
         .commit(tx)

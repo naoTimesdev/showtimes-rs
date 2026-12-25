@@ -98,6 +98,8 @@ pub struct DiscordOAuth2 {
     pub client_secret: String,
     /// The redirect URL for the Discord OAuth2 application
     pub redirect_url: String,
+    /// The token of the bot, to look up channels and to create roles
+    pub bot_token: Option<String>,
 }
 
 /// Sending emails, to verify addresses and to reset passwords

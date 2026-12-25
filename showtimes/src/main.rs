@@ -210,10 +210,9 @@ async fn main() -> color_eyre::Result<()> {
     let storage: state::StorageShared = Arc::new(fs);
     let config = Arc::new(config);
     let session = Arc::new(session_manager);
-    let discord = Arc::new(DiscordClient::new(
-        &config.discord.client_id,
-        &config.discord.client_secret,
-    ));
+    let discord = DiscordClient::new(&config.discord.client_id, &config.discord.client_secret)
+        .with_bot_token(config.discord.bot_token.clone());
+    let discord = Arc::new(discord);
 
     let passkeys = showtimes_session::passkey::Passkeys::new(&config.ui_url)
         .map_err(|err| eyre!("ui_url is wrong: {err}"))?;

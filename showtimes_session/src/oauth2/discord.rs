@@ -80,11 +80,23 @@ pub struct DiscordPartialGuild {
     pub features: Vec<String>,
 }
 
+/// A text channel of a guild
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscordChannel {
+    /// The ID of the channel
+    pub id: String,
+    /// The name, without the `#`
+    pub name: String,
+    /// The category that it is in
+    pub category: Option<String>,
+}
+
 /// The main Discord client for OAuth2 purpose
 #[derive(Clone)]
 pub struct DiscordClient {
     client_id: String,
     client_secret: String,
+    bot_token: Option<String>,
     base_url: String,
     client: Arc<reqwest::Client>,
 }
@@ -131,8 +143,15 @@ impl DiscordClient {
             client: Arc::new(client),
             client_id: client_id.into(),
             client_secret: client_secret.into(),
+            bot_token: None,
             base_url: BASE_URL.to_string(),
         }
+    }
+
+    /// The bot can see and do more in a guild than a user can through us
+    pub fn with_bot_token(mut self, token: Option<String>) -> Self {
+        self.bot_token = token.filter(|token| !token.is_empty());
+        self
     }
 
     /// Use another server instead of Discord, for tests
@@ -229,5 +248,91 @@ impl DiscordClient {
             .error_for_status()?;
 
         res.json().await
+    }
+
+    /// Ask something about a guild as the bot, `None` without a bot token
+    fn as_bot(
+        &self,
+        method: reqwest::Method,
+        guild: &str,
+        what: &str,
+    ) -> Option<reqwest::RequestBuilder> {
+        let token = self.bot_token.as_ref()?;
+        // It becomes a part of the address
+        let guild: u64 = guild.parse().ok()?;
+        let url = format!("{}/guilds/{guild}/{what}", self.base_url);
+        let request = self.client.request(method, url);
+        Some(
+            request
+                .header("Authorization", format!("Bot {token}"))
+                .timeout(std::time::Duration::from_secs(10)),
+        )
+    }
+
+    /// The channels that the bot can write in, in the order of Discord. `None` without a bot token.
+    pub async fn get_text_channels(
+        &self,
+        guild: &str,
+    ) -> Result<Option<Vec<DiscordChannel>>, reqwest::Error> {
+        #[derive(Deserialize)]
+        struct Channel {
+            id: String,
+            #[serde(rename = "type")]
+            kind: u8,
+            name: String,
+            #[serde(default)]
+            position: i64,
+            parent_id: Option<String>,
+        }
+
+        let Some(request) = self.as_bot(reqwest::Method::GET, guild, "channels") else {
+            return Ok(None);
+        };
+        let channels: Vec<Channel> = request.send().await?.error_for_status()?.json().await?;
+        let mut found: Vec<_> = channels
+            .iter()
+            // Text and announcements
+            .filter(|channel| matches!(channel.kind, 0 | 5))
+            .map(|channel| {
+                let parent = channel.parent_id.as_ref();
+                let category = parent.and_then(|id| channels.iter().find(|c| c.id == *id));
+                (category, channel)
+            })
+            .collect();
+        // Those without a category come first
+        found.sort_by_key(|(category, channel)| (category.map(|c| c.position), channel.position));
+
+        let found = found.into_iter().map(|(category, channel)| DiscordChannel {
+            id: channel.id.clone(),
+            name: channel.name.clone(),
+            category: category.map(|category| category.name.clone()),
+        });
+        Ok(Some(found.collect()))
+    }
+
+    /// Create a role that everyone can mention and get its ID. `None` without a bot token.
+    pub async fn create_role(
+        &self,
+        guild: &str,
+        name: &str,
+        color: u32,
+    ) -> Result<Option<String>, reqwest::Error> {
+        #[derive(Deserialize)]
+        struct Role {
+            id: String,
+        }
+
+        let Some(request) = self.as_bot(reqwest::Method::POST, guild, "roles") else {
+            return Ok(None);
+        };
+        // Without `permissions` it would get those that everyone has
+        let role = serde_json::json!({
+            "name": name.chars().take(100).collect::<String>(),
+            "color": color,
+            "mentionable": true,
+            "permissions": "0",
+        });
+        let response = request.json(&role).send().await?.error_for_status()?;
+        Ok(Some(response.json::<Role>().await?.id))
     }
 }

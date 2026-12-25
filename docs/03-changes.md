@@ -111,4 +111,6 @@ In `../naoTimesUIV3`, on `refactor/postgresql`. What is still missing is in [07]
   arrived, because the name of the code replaced it.
 - The database has what each user allowed at Discord (`users.discord_scopes`). When we ask for more later, they are told
   to connect it again.
+- With the token of the bot in the config, channels are chosen by name instead of typing an ID, and a new project can get
+  its own Discord role. The legacy UI asked the bot for this.
 - API keys have a name and a date, and can be deleted without knowing the key.

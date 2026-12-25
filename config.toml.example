@@ -47,6 +47,9 @@ redis = "redis://localhost:6379/0"
 client_id = "00000000000000000000"
 client_secret = "supersecretdiscordclientsecret"
 redirect_url = "https://your.naotimes.ui.instance/callback/discord"
+# The same token as in the config of the bot, optional. With it people can choose a channel by its name,
+# and new projects can get their own role.
+# bot_token = ""
 
 # Emails to verify addresses and reset passwords, optional. Without it a forgotten password can only
 # be replaced after logging in with Discord. This needs `ui_url`.

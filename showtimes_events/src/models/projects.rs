@@ -335,6 +335,21 @@ pub struct ProjectDeletedEvent {
     #[event_copy]
     server: showtimes_shared::ulid::Ulid,
     title: String,
+    /// What has to be cleaned up elsewhere, not in events from before this was added
+    #[serde(default)]
+    integrations: Vec<IntegrationId>,
+    /// If it was in a collaboration, so that others go on with it
+    #[serde(default)]
+    #[event_copy]
+    shared: bool,
+}
+
+impl ProjectDeletedEvent {
+    /// If it was in a collaboration
+    pub fn with_shared(mut self, shared: bool) -> Self {
+        self.shared = shared;
+        self
+    }
 }
 
 impl From<&Project> for ProjectDeletedEvent {
@@ -343,6 +358,8 @@ impl From<&Project> for ProjectDeletedEvent {
             id: value.id,
             server: value.creator,
             title: value.title.clone(),
+            integrations: value.integrations.clone(),
+            shared: false,
         }
     }
 }

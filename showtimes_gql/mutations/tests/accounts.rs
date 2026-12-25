@@ -71,7 +71,24 @@ async fn fake_discord() -> String {
         let guild = |id: &str, owner: bool| json!({ "id": id, "name": id, "owner": owner, "permissions": "8", "features": [] });
         Json(json!([guild(&id, true), guild("1", false)]))
     };
+    // As the bot, which is only in server 100
+    let channels = |headers: HeaderMap| async move {
+        assert_eq!(headers["authorization"], "Bot bot-token");
+        let channel = |id: &str, kind: u8, position: u8, parent: Option<&str>| json!({ "id": id, "type": kind, "name": format!("n{id}"), "position": position, "parent_id": parent });
+        Json(json!([
+            channel("1", 4, 1, None),
+            channel("2", 0, 0, Some("1")),
+            channel("3", 2, 0, None),
+            channel("4", 5, 7, None),
+        ]))
+    };
+    let role = |Json(role): Json<Value>| async move {
+        assert_eq!(role["permissions"], "0");
+        Json(json!({ "id": "777", "name": role["name"] }))
+    };
     let app = Router::new()
+        .route("/guilds/100/channels", routing::get(channels))
+        .route("/guilds/100/roles", routing::post(role))
         .route("/oauth2/token", routing::post(token))
         .route("/users/@me/guilds", routing::get(guilds))
         .route("/users/@me", routing::get(me));
@@ -138,7 +155,9 @@ impl Api {
             .await
             .expect("the tests need Valkey, set VALKEY_URL");
         let sessions = Arc::new(sessions);
-        let discord = DiscordClient::new("id", "secret").with_base_url(fake_discord().await);
+        let discord = DiscordClient::new("id", "secret")
+            .with_bot_token(Some("bot-token".to_string()))
+            .with_base_url(fake_discord().await);
         let (sender, mails) = mpsc::unbounded_channel();
         let email = Email {
             smtp_url: fake_mail_server(sender).await,
@@ -1091,6 +1110,22 @@ async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
     assert_eq!(api.run(Some(&on_discord), &create("100")).await, Err(2002));
     assert_eq!(api.run(Some(&on_discord), list).await, guilds(true));
 
+    // Its admins can choose from the channels that the bot sees
+    let channels = "{ servers { nodes { discordChannels { id name category } } } }";
+    let expected = json!([
+        { "id": "4", "name": "n4", "category": null },
+        { "id": "2", "name": "n2", "category": "n1" },
+    ]);
+    let found = api.run(Some(&on_discord), channels).await.unwrap();
+    assert_eq!(found["nodes"][0]["discordChannels"], expected);
+    let (id, manager) = api.register("manager").await;
+    sqlx::query("INSERT INTO server_members (server_id, user_id, privilege, position) SELECT id, $1, 'Manager', 9 FROM servers")
+        .bind(showtimes_shared::ulid_to_uuid(id))
+        .execute(&api.db)
+        .await
+        .unwrap();
+    assert_eq!(api.run(Some(&manager), channels).await, Err(1005));
+
     // The same goes for a server that is there already
     let update = format!(
         r#"mutation {{ updateServer(id: {}, input: {{ integrations: [
@@ -1204,4 +1239,18 @@ async fn members_can_add_people_by_discord_id(db: DatabaseShared) {
     // Someone who is known keeps the name
     let renamed = here.replace("\"ghost\"", "\"other\"");
     assert_eq!(api.run(Some(&alice), &renamed).await, Ok(ghost));
+}
+
+#[tokio::test]
+async fn the_bot_only_reaches_guilds() {
+    let client = DiscordClient::new("id", "secret").with_base_url(fake_discord().await);
+    assert_eq!(client.get_text_channels("100").await.unwrap(), None);
+    let client = client.with_bot_token(Some("bot-token".to_string()));
+    let role = client.create_role("100", "A project", 0).await.unwrap();
+    assert_eq!(role.as_deref(), Some("777"));
+    // The bot is not in there
+    assert!(client.get_text_channels("5").await.is_err());
+    // This is not an ID, so it must not get into an address
+    let other = client.get_text_channels("100/../../users/@me?").await;
+    assert_eq!(other.unwrap(), None);
 }

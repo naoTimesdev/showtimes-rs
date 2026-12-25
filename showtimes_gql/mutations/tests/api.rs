@@ -620,7 +620,9 @@ async fn a_deleted_server_takes_everything_with_it(db: DatabaseShared) {
         json!({
             "id": project.id.to_string(),
             "server": project.creator.to_string(),
-            "title": "A project"
+            "title": "A project",
+            "integrations": [],
+            "shared": false
         })
     );
 }

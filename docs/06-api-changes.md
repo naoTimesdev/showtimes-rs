@@ -156,6 +156,16 @@ The rules are in [09](09-accounts-and-login.md).
 - `DiscordUserGQL.reconnect` is true if the user allowed less than we ask for now. Send them through Discord again. It is
   true once for everyone who logged in before this was saved.
 
+## Looking things up on Discord
+
+These need `bot_token` under `[discord]` in the config, the same token as the bot uses.
+
+- `ServerGQL.discordChannels` has the text channels of the linked Discord server, for admins. It is `null` if they cannot
+  be looked up, so let people type an ID then.
+- `createProject(input: { createDiscordRole: true })` makes a role with the title of the project. If that fails, the
+  project is still created, but without a `DISCORD_ROLE` integration.
+- `watchProjectDeleted` has the `integrations` of the project, and `shared` if it was in a collaboration.
+
 ## Images
 
 - `ImageMetadataGQL.url` of a default image, `/invalids/<server or project>/default.png`, now works on the server too.
