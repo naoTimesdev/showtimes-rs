@@ -1,75 +1,47 @@
 #![doc = include_str!("../README.md")]
 
+pub mod collabs;
+mod convert;
+pub mod encryption;
 pub mod errors;
-mod macros;
 pub mod models;
+pub mod news;
+pub mod page;
+pub mod passkeys;
+pub mod premiums;
+pub mod projects;
+pub mod rss;
+pub mod servers;
+pub mod users;
 
-use std::sync::Arc;
-
-use crate::models::ShowModelHandler;
-use futures_util::stream::TryStreamExt;
 /// A shorthand for the models module
 pub use models as m;
-/// Re-export the mongodb crate
-pub use mongodb;
-use mongodb::options::ClientOptions;
+/// Re-export the sqlx crate
+pub use sqlx;
 
-/// A type alias for a shared [`mongodb::Client`] wrapped in an [`Arc`]
-pub type ClientShared = Arc<mongodb::Client>;
-/// A type alias for a shared [`mongodb::Database`] wrapped in an [`Arc`]
-pub type DatabaseShared = Arc<mongodb::Database>;
-/// A type alias for a shared [`mongodb::Collection`] wrapped in an [`Arc`]
-pub type CollectionShared<T> = Arc<mongodb::Collection<T>>;
+/// The shared connection pool, cloning it is cheap
+pub type DatabaseShared = sqlx::PgPool;
 
-/// Shared connection handler
-pub struct Connection {
-    /// The mongodb client
-    pub client: ClientShared,
-    /// The `showtimes_db` database
-    pub db: DatabaseShared,
-}
+/// The database migrations, `#[sqlx::test]` needs them too
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
-/// Create a connection to the MongoDB server
+/// Connect to PostgreSQL and bring the schema up to date, and encrypt what is not encrypted yet
 ///
 /// # Arguments
-/// - `url` - The URL of the MongoDB server, this is formatted as `mongodb://<host>:<port>`
-pub async fn create_connection(url: &str) -> Result<Connection, mongodb::error::Error> {
-    // Parse the connection string
-    let mut options = ClientOptions::parse(url).await?;
+/// - `url` - The connection URL, formatted as `postgres://<user>:<password>@<host>:<port>/<database>`
+/// - `cipher` - For the secrets in the database
+pub async fn create_connection(
+    url: &str,
+    cipher: &encryption::Cipher,
+) -> sqlx::Result<DatabaseShared> {
+    let options: sqlx::postgres::PgConnectOptions = url.parse()?;
+    let options = options.application_name(concat!("showtimes-rs/", env!("CARGO_PKG_VERSION")));
 
-    // Attach our client name
-    let client_name = format!("showtimes-rs-db/{}", env!("CARGO_PKG_VERSION"));
-    options.app_name = Some(client_name);
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_with(options)
+        .await?;
+    MIGRATOR.run(&pool).await?;
+    encryption::encrypt_old(&pool, cipher).await?;
 
-    // Create the client
-    let client = mongodb::Client::with_options(options)?;
-
-    // Get the `showtimes_db` database
-    let db = client.database("showtimes_db");
-
-    // Test the connection
-    db.run_command(mongodb::bson::doc! { "ping": 1 }).await?;
-
-    // It works! Return the client and db with Arc<T>
-    Ok(Connection {
-        client: Arc::new(client),
-        db: Arc::new(db),
-    })
+    Ok(pool)
 }
-
-impl_handler_model!(m::Project, ProjectHandler, "m::Project");
-impl_handler_model!(m::User, UserHandler, "m::User");
-impl_handler_model!(m::Server, ServerHandler, "m::Server");
-impl_handler_model!(m::ServerPremium, ServerPremiumHandler, "m::ServerPremium");
-impl_handler_model!(
-    m::ServerCollaborationSync,
-    CollaborationSyncHandler,
-    "m::ServerCollaborationSync"
-);
-impl_handler_model!(
-    m::ServerCollaborationInvite,
-    CollaborationInviteHandler,
-    "m::ServerCollaborationInvite"
-);
-impl_handler_model!(m::RSSFeed, RSSFeedHandler, "m::RSSFeed");
-impl_handler_model!(m::Migration, MigrationHandler, "m::Migration");

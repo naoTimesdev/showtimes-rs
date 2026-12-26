@@ -3,17 +3,28 @@ host = "127.0.0.1"
 port = 5560
 # Where to run the tokio-console monitoring, this will run only on localhost
 tokio-port = 5562
+# Set to true behind a reverse proxy (nginx, Caddy, ...) that sets X-Forwarded-For.
+# Login attempts are limited for each address, without this everyone shares the address of the proxy.
+trusted_proxy = false
+# The address of the UI, exactly as people open it. Only pages from there can use a login, and it is also for passkeys
+# and the links in emails. The API has to be on the same domain or a subdomain of it, otherwise browsers refuse the login.
+# Changing the domain later makes every passkey useless: people have to log in another way and add a new one.
+ui_url = "https://your.naotimes.ui.instance"
 # Master key for the server
 master_key = "masterkey"
+# Encrypts the secrets in the database, like the Discord tokens. Make one with: openssl rand -base64 32
+# Keep a copy, but not next to the backups of the database. With another key, people have to log in with Discord again
+# before they can choose from their Discord servers.
+encryption_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 log-directory = ""
 
 # JWT/session configuration
 [jwt]
 # JWT mode
 # Note: For RSA, ensure you generate the key in PSS/PKCS#1 v2.1 mode instead of PKCS#1 v1.5
-mode = "hmac" # Either `hmac`, `rsa`, `ecdsa`, `es256k1` (secp256k1), `eddsa` (x25519)
+mode = "hmac" # Either `hmac`, `rsa`, `rsa-pss`, `ecdsa`, `eddsa` (x25519)
 # SHA variant to be used
-variant = 384 # Either 256, 384, or 512 (Ignored on `eddsa` and `es256k1` mode)
+variant = 384 # Either 256, 384, or 512 (Ignored on `eddsa` mode)
 # JWT HMAC secret, if using hmac
 secret = "super-duper-secret-jwt-key"
 # JWT expiration time
@@ -25,33 +36,26 @@ expiration = 604800
 
 # Database connection string
 [database]
-# MongoDB connection string
-mongodb = "mongodb://root:secure-ntdb-password@localhost:27017"
+# PostgreSQL connection string, version 18 is recommended
+postgres = "postgres://showtimes:secure-ntdb-password@localhost:5432/showtimes"
 # Redis-adjacent (Valkey, etc) connecting string
 # Note: We will not support Redis 7.4+
 redis = "redis://localhost:6379/0"
-
-# Meilisearch config
-[search]
-# Meilisearch URL
-url = "https://your.meilisearch.instance"
-# Meilisearch key, allow write access to the index
-api_key = "meilisearch-api-key-or-master-key"
-
-# ClickHouse config
-[events]
-# ClickHouse connection string
-url = "http://localhost:8123"
-# Clickhouse user
-user = "default"
-# Clickhouse password, uncomment if you have a password
-# password = "your-clickhouse-password"
 
 # Discord OAuth2
 [discord]
 client_id = "00000000000000000000"
 client_secret = "supersecretdiscordclientsecret"
 redirect_url = "https://your.naotimes.ui.instance/callback/discord"
+# The same token as in the config of the bot, optional. With it people can choose a channel by its name
+# and find others by theirs, and new projects can get their own role.
+# bot_token = ""
+
+# Emails to verify addresses and reset passwords, optional. Without it a forgotten password can only
+# be replaced after logging in with Discord. This needs `ui_url`.
+# [email]
+# smtp_url = "smtps://username:password@smtp.example.com"
+# from = "naoTimes <no-reply@example.com>"
 
 # External or metadata services API key
 [external]
@@ -86,7 +90,7 @@ path = "./storages"
 
 # Full URL to the endpoint, without the protocol
 # region = "ap-southeast-1"
-# endpoint = "s3.ap-southeast-1.amazonaws.com"  # can be empty
+# endpoint_url = "s3.ap-southeast-1.amazonaws.com"
 
 # Path style can be "path" or "virtual"
 # Virtual: {bucket}.s3.{region}.amazonaws.com

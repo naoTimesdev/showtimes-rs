@@ -1,18 +1,23 @@
 use std::sync::Arc;
 
 use async_graphql::{InputObject, dataloader::DataLoader};
-use showtimes_db::{DatabaseShared, mongodb::bson::doc};
-
+use showtimes_db::{
+    DatabaseShared,
+    m::{RSSFeed, RSSFeedDisplay, User, UserPrivilege},
+    premiums, rss, servers,
+    sqlx::PgConnection,
+};
 use showtimes_gql_common::{
-    GQLErrorCode, GQLErrorExt, OkResponse, UlidGQL,
-    data_loader::{RSSFeedLoader, ServerDataLoader},
-    errors::GQLError,
+    DbErrorExt, GQLErrorCode, OkResponse, UlidGQL, data_loader::RSSFeedLoader, errors::GQLError,
 };
 use showtimes_gql_events_models::rss::{RSSFeedRenderedGQL, render_feed_display_with_entry};
 use showtimes_gql_models::rss::RSSFeedGQL;
+use showtimes_rss::FeedEntryCloned;
+use showtimes_shared::ulid::Ulid;
 
 use crate::{
-    IntegrationActionGQL, IntegrationInputGQL, IntegrationValidator, is_string_set, is_vec_set,
+    IntegrationActionGQL, IntegrationInputGQL, IntegrationValidator, begin, is_string_set,
+    is_vec_set, server_with_privilege, update_integrations,
 };
 
 /// The RSS feed input object for creating a new RSS feed
@@ -20,7 +25,6 @@ use crate::{
 #[graphql(name = "RSSFeedCreateInputGQL")]
 pub struct RSSFeedCreateInputGQL {
     /// The RSS URL
-    #[graphql(validator(url))]
     url: String,
     /// The attached server
     server: UlidGQL,
@@ -29,26 +33,6 @@ pub struct RSSFeedCreateInputGQL {
         custom = "IntegrationValidator::with_limit(vec![IntegrationActionGQL::Add])"
     ))]
     integrations: Option<Vec<IntegrationInputGQL>>,
-}
-
-impl RSSFeedCreateInputGQL {
-    /// Dump the input to the error context
-    fn dump_query(&self, f_mut: &mut async_graphql::ErrorExtensionValues) {
-        f_mut.set("url", &self.url);
-        if let Some(integrations) = &self.integrations {
-            f_mut.set(
-                "integrations",
-                integrations
-                    .iter()
-                    .map(|d| {
-                        let mut f_new = async_graphql::indexmap::IndexMap::new();
-                        d.dump_query(&mut f_new);
-                        async_graphql::Value::Object(f_new)
-                    })
-                    .collect::<Vec<async_graphql::Value>>(),
-            );
-        }
-    }
 }
 
 /// The RSS display embed feed input object for updating an existing RSS feed
@@ -146,7 +130,7 @@ pub struct RSSFeedDisplayUpdateInputGQL {
     /// The message that will be send, maximum of 1500 characters
     ///
     /// This part cannot be removed entirely, if you don't want message leave it empty!
-    #[graphql(validator(max_length = 1500))]
+    #[graphql(validator(chars_max_length = 1500))]
     message: Option<String>,
     /// The embed display information of the RSS feed
     ///
@@ -166,7 +150,7 @@ pub struct RSSFeedDisplayPreviewInputGQL {
     /// The message that will be send, maximum of 1500 characters
     ///
     /// This part cannot be removed entirely, if you don't want message leave it empty!
-    #[graphql(validator(max_length = 1500))]
+    #[graphql(validator(chars_max_length = 1500))]
     message: Option<String>,
     /// The embed display information of the RSS feed
     embed: Option<RSSFeedEmbedDisplayUpdateInputGQL>,
@@ -176,7 +160,8 @@ impl RSSFeedDisplayUpdateInputGQL {
     /// Check if any field is set
     fn is_any_set(&self) -> bool {
         let is_embed_set = self.embed.as_ref().is_some_and(|d| d.is_any_set());
-        is_string_set(&self.message) || self.unset_embed.is_some() || is_embed_set
+        // An empty message removes it
+        self.message.is_some() || self.unset_embed.is_some() || is_embed_set
     }
 }
 
@@ -185,7 +170,6 @@ impl RSSFeedDisplayUpdateInputGQL {
 #[graphql(name = "RSSFeedUpdateInputGQL")]
 pub struct RSSFeedUpdateInputGQL {
     /// The RSS URL
-    #[graphql(validator(url))]
     url: Option<String>,
     /// The list of integration to add, update, or remove
     #[graphql(validator(custom = "IntegrationValidator::new()"))]
@@ -197,26 +181,6 @@ pub struct RSSFeedUpdateInputGQL {
 }
 
 impl RSSFeedUpdateInputGQL {
-    /// Dump the input to the error context
-    fn dump_query(&self, f_mut: &mut async_graphql::ErrorExtensionValues) {
-        if let Some(url) = &self.url {
-            f_mut.set("url", url);
-        }
-        if let Some(integrations) = &self.integrations {
-            f_mut.set(
-                "integrations",
-                integrations
-                    .iter()
-                    .map(|d| {
-                        let mut f_new = async_graphql::indexmap::IndexMap::new();
-                        d.dump_query(&mut f_new);
-                        async_graphql::Value::Object(f_new)
-                    })
-                    .collect::<Vec<async_graphql::Value>>(),
-            );
-        }
-    }
-
     /// Check if any field is set
     fn is_any_set(&self) -> bool {
         is_string_set(&self.url)
@@ -226,89 +190,74 @@ impl RSSFeedUpdateInputGQL {
     }
 }
 
-async fn check_permissions(
+/// How many feeds a server can enable
+struct FeedLimit {
+    limit: usize,
+    has_premium: bool,
+}
+
+/// Get the feeds of a server and how many of them can be enabled.
+///
+/// This locks the server, so that two requests at once cannot both use the last free place.
+async fn feeds_and_limit(
     ctx: &async_graphql::Context<'_>,
-    id: showtimes_shared::ulid::Ulid,
-    user: &showtimes_db::m::User,
-) -> async_graphql::Result<showtimes_db::m::Server> {
-    let srv_loader = ctx.data_unchecked::<DataLoader<ServerDataLoader>>();
+    tx: &mut PgConnection,
+    server: Ulid,
+) -> async_graphql::Result<(Vec<RSSFeed>, FeedLimit)> {
+    servers::find_for_update(tx, &[server])
+        .await
+        .db_error(GQLErrorCode::ServerRequestFails)?;
+    let has_premium = premiums::find_by_servers(&mut *tx, &[server])
+        .await
+        .db_error(GQLErrorCode::ServerPremiumRequestFails)?
+        .iter()
+        .any(|p| p.ends_at >= jiff::Timestamp::now());
+    let feeds = rss::find_by_servers(tx, &[server])
+        .await
+        .db_error(GQLErrorCode::RSSFeedRequestFails)?;
 
-    let srv = srv_loader.load_one(id).await?.ok_or_else(|| {
-        GQLError::new("Server not found", GQLErrorCode::ServerNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
-
-    let find_user = srv.owners.iter().find(|o| o.id == user.id);
-
-    match (find_user, user.kind) {
-        (Some(user), showtimes_db::m::UserKind::User) => {
-            // Check if we are allowed to adjust RSS info
-            if user.privilege < showtimes_db::m::UserPrivilege::Admin {
-                GQLError::new(
-                    "User not allowed to manage RSS feeds",
-                    GQLErrorCode::UserInsufficientPrivilege,
-                )
-                .extend(|e| {
-                    e.set("id", id.to_string());
-                    e.set("current", user.privilege.to_string());
-                    e.set(
-                        "required",
-                        showtimes_db::m::UserPrivilege::Admin.to_string(),
-                    );
-                    e.set("is_in_server", true);
-                })
-                .into()
-            } else {
-                Ok(srv)
-            }
-        }
-        (None, showtimes_db::m::UserKind::User) => GQLError::new(
-            "User not allowed to manage RSS feeds",
-            GQLErrorCode::UserInsufficientPrivilege,
-        )
-        .extend(|e| {
-            e.set("id", id.to_string());
-            e.set("is_in_server", false);
-        })
-        .into(),
-        _ => {
-            // Allow anyone to adjust RSS info
-            Ok(srv)
-        }
-    }
-}
-
-fn has_valid_premium(premium_status: &[showtimes_db::m::ServerPremium]) -> bool {
-    if premium_status.is_empty() {
-        return true;
-    }
-
-    let current_time = jiff::Timestamp::now();
-
-    premium_status.iter().any(|p| p.ends_at > current_time)
-}
-
-fn can_enable_rss(
-    config: &Arc<showtimes_shared::Config>,
-    rss_count: u64,
-    premium_status: &[showtimes_db::m::ServerPremium],
-) -> bool {
-    let has_premium = has_valid_premium(premium_status);
-
-    let limit: u64 = if has_premium {
+    let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
+    let limit = if has_premium {
         config.rss.premium_limit.unwrap_or(5)
     } else {
         config.rss.standard_limit.unwrap_or(2)
-    }
-    .into();
-
-    rss_count < limit
+    };
+    let limit = FeedLimit {
+        limit: limit as usize,
+        has_premium,
+    };
+    Ok((feeds, limit))
 }
 
-pub async fn validate_rss_feed(
-    url: &str,
-    server_id: showtimes_shared::ulid::Ulid,
-) -> Result<(), GQLError> {
+fn parse_url(url: &str) -> async_graphql::Result<url::Url> {
+    url::Url::parse(url).map_err(|err| {
+        GQLError::new(err.to_string(), GQLErrorCode::RSSFeedInvalidURL)
+            .extend(|e| e.set("url", url))
+            .build()
+    })
+}
+
+fn feed_not_found(id: Ulid) -> GQLError {
+    GQLError::new("RSS Feed not found", GQLErrorCode::RSSFeedNotFound)
+        .extend(|e| e.set("id", id.to_string()))
+}
+
+/// Get a feed, but only if the user may manage the feeds of that server
+async fn load_feed(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    id: Ulid,
+) -> async_graphql::Result<RSSFeed> {
+    let loader = ctx.data_unchecked::<DataLoader<RSSFeedLoader>>();
+    let feed = loader
+        .load_one(id)
+        .await?
+        .ok_or_else(|| feed_not_found(id))?;
+    server_with_privilege(ctx, user, feed.creator, UserPrivilege::Admin).await?;
+    Ok(feed)
+}
+
+async fn validate_rss_feed(url: &str, server_id: Ulid) -> Result<(), GQLError> {
     // Check if feed is Valid
     let feed_valid = showtimes_rss::test_feed_validity(url).await.map_err(|e| {
         GQLError::new(e.to_string(), GQLErrorCode::RSSFeedFetchError).extend(|f| {
@@ -323,6 +272,9 @@ pub async fn validate_rss_feed(
                 }
                 showtimes_rss::RSSError::Reqwest(_) => {
                     f.set("kind", "http_request");
+                }
+                showtimes_rss::RSSError::PrivateAddress => {
+                    f.set("kind", "private_address");
                 }
             }
         })
@@ -342,121 +294,50 @@ pub async fn validate_rss_feed(
 
 pub async fn mutate_rss_feed_create(
     ctx: &async_graphql::Context<'_>,
+    user: &User,
     input: RSSFeedCreateInputGQL,
 ) -> async_graphql::Result<RSSFeedGQL> {
-    let user = ctx.data_unchecked::<showtimes_db::m::User>();
-    let db = ctx.data_unchecked::<DatabaseShared>().clone();
+    let server = *input.server;
+    server_with_privilege(ctx, user, server, UserPrivilege::Admin).await?;
 
-    let srv = check_permissions(ctx, *input.server, user).await?;
-    let premi_handler = showtimes_db::ServerPremiumHandler::new(&db);
-    let current_time_bson = showtimes_db::mongodb::bson::DateTime::now();
+    let url = parse_url(&input.url)?;
+    validate_rss_feed(&input.url, server).await?;
 
-    // Guarantee that the URL is valid
-    let url_parsed = url::Url::parse(&input.url).map_err(|e| {
-        GQLError::new(e.to_string(), GQLErrorCode::RSSFeedInvalidURL).extend(|f| {
-            f.set("url", &input.url);
-            f.set("server", srv.id.to_string());
-        })
-    })?;
-
-    let premium_status = premi_handler
-        .find_all_by(doc! {
-            "target": srv.id.to_string(),
-            "ends_at": { "$gte": current_time_bson }
-        })
-        .await
-        .extend_error(GQLErrorCode::ServerPremiumRequestFails, |e| {
-            e.set("server", srv.id.to_string());
-            input.dump_query(e);
-        })?;
-
-    // Check if URL already exists
-    let rss_loader = showtimes_db::RSSFeedHandler::new(&db);
-
-    let rss_count = rss_loader
-        .get_collection()
-        .count_documents(doc! { "creator": srv.id.to_string(), "enabled": true })
-        .await
-        .extend_error(GQLErrorCode::RSSFeedRequestFails, |e| {
-            e.set("url", &input.url);
-            e.set("server", srv.id.to_string());
-            e.set("at", "count_enabled_query");
-            input.dump_query(e);
-        })?;
-
-    let already_exist = rss_loader
-        .find_by(doc! {
-            "creator": srv.id.to_string(),
-            "url": url_parsed.as_str(),
-        })
-        .await
-        .extend_error(GQLErrorCode::RSSFeedRequestFails, |e| {
-            e.set("url", &input.url);
-            e.set("server", srv.id.to_string());
-            e.set("at", "verify_query");
-            input.dump_query(e);
-        })?;
-
-    if already_exist.is_some() {
+    let mut tx = begin(ctx).await?;
+    let (feeds, limit) = feeds_and_limit(ctx, &mut tx, server).await?;
+    if feeds.iter().any(|feed| feed.url == url) {
         return GQLError::new(
             "RSS feed already exists",
             GQLErrorCode::RSSFeedAlreadyExists,
         )
-        .extend(|f| {
-            f.set("url", &input.url);
-            f.set("server", srv.id.to_string());
-            input.dump_query(f);
+        .extend(|e| {
+            e.set("url", &input.url);
+            e.set("server", server.to_string());
         })
         .into();
     }
 
-    // Check if feed is Valid
-    validate_rss_feed(&input.url, srv.id).await.map_err(|e| {
-        e.extend(|f| {
-            input.dump_query(f);
-        })
-        .build()
-    })?;
+    let mut feed = RSSFeed::new(url, server);
+    update_integrations(
+        user,
+        &mut feed.integrations,
+        input.integrations.as_deref().unwrap_or_default(),
+    )?;
+    feed.enabled = feeds.iter().filter(|f| f.enabled).count() < limit.limit;
 
-    let mut new_feed = showtimes_db::m::RSSFeed::new(url_parsed, srv.id);
-
-    if let Some(integrations) = &input.integrations {
-        let added_integration: Vec<showtimes_db::m::IntegrationId> = integrations
-            .iter()
-            .filter_map(|inter| match inter.action {
-                IntegrationActionGQL::Add => Some(showtimes_db::m::IntegrationId::new(
-                    inter.id.to_string(),
-                    inter.kind.into(),
-                )),
-                _ => None,
-            })
-            .collect();
-        new_feed.set_integrations(added_integration);
-    }
-
-    let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
-    if !can_enable_rss(config, rss_count, &premium_status) {
-        // Cannot enable more feeds
-        new_feed.set_enabled(false);
-    }
-
-    rss_loader
-        .save_direct(&mut new_feed, None)
+    rss::save(&mut *tx, &mut feed)
         .await
-        .extend_error(GQLErrorCode::RSSFeedCreateError, |f| {
-            f.set("id", new_feed.id.to_string());
-            f.set("url", &input.url);
-            f.set("server", srv.id.to_string());
-            input.dump_query(f);
-        })?;
+        .db_error(GQLErrorCode::RSSFeedCreateError)?;
+    tx.commit()
+        .await
+        .db_error(GQLErrorCode::RSSFeedCreateError)?;
 
-    let gql_feed = RSSFeedGQL::from(&new_feed);
-
-    Ok(gql_feed)
+    Ok(RSSFeedGQL::from(&feed))
 }
 
 pub async fn mutate_rss_feed_update(
     ctx: &async_graphql::Context<'_>,
+    user: &User,
     id: UlidGQL,
     input: RSSFeedUpdateInputGQL,
 ) -> async_graphql::Result<RSSFeedGQL> {
@@ -464,263 +345,160 @@ pub async fn mutate_rss_feed_update(
         return GQLError::new("No fields to update", GQLErrorCode::MissingModification).into();
     }
 
-    let user = ctx.data_unchecked::<showtimes_db::m::User>();
-    let rss_loader = ctx.data_unchecked::<DataLoader<RSSFeedLoader>>();
+    let server = load_feed(ctx, user, *id).await?.creator;
+    let new_url = match &input.url {
+        Some(url) => {
+            let parsed = parse_url(url)?;
+            validate_rss_feed(url, server).await?;
+            Some(parsed)
+        }
+        None => None,
+    };
 
-    // Fetch feed
-    let mut rss_feed = rss_loader.load_one(*id).await?.ok_or_else(|| {
-        GQLError::new("RSS Feed not found", GQLErrorCode::RSSFeedNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
+    let mut tx = begin(ctx).await?;
+    let (mut feeds, limit) = feeds_and_limit(ctx, &mut tx, server).await?;
+    let index = feeds
+        .iter()
+        .position(|feed| feed.id == *id)
+        .ok_or_else(|| feed_not_found(*id))?;
+    let mut feed = feeds.swap_remove(index);
 
-    let server = check_permissions(ctx, rss_feed.creator, user).await?;
-
-    if let Some(true) = input.enable {
-        let db = ctx.data_unchecked::<DatabaseShared>().clone();
-
-        let premi_handler = showtimes_db::ServerPremiumHandler::new(&db);
-        let current_time_bson = showtimes_db::mongodb::bson::DateTime::now();
-
-        let premium_status = premi_handler
-            .find_all_by(doc! {
-                "target": server.id.to_string(),
-                "ends_at": { "$gte": current_time_bson }
-            })
-            .await
-            .extend_error(GQLErrorCode::ServerPremiumRequestFails, |e| {
-                e.set("id", id.to_string());
-                e.set("server", server.id.to_string());
-                e.set("at", "premium_status_query");
-                input.dump_query(e);
-            })?;
-
-        // Check how much enabled feeds the server has
-        let rss_count = rss_loader
-            .loader()
-            .get_inner()
-            .get_collection()
-            .count_documents(doc! { "creator": server.id.to_string(), "enabled": true })
-            .await
-            .extend_error(GQLErrorCode::RSSFeedRequestFails, |e| {
-                e.set("id", id.to_string());
-                e.set("server", server.id.to_string());
-                e.set("at", "count_enabled_query");
-                input.dump_query(e);
-            })?;
-
-        let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
-        if !can_enable_rss(config, rss_count, &premium_status) {
-            let has_premium = has_valid_premium(&premium_status);
-            // Cannot enable more feeds
+    if let Some(enable) = input.enable {
+        // `feeds` only has the other feeds left
+        let enabled = feeds.iter().filter(|f| f.enabled).count();
+        if enable && !feed.enabled && enabled >= limit.limit {
             return GQLError::new(
                 "Unable to enable more RSS feeds",
                 GQLErrorCode::RSSFeedLimitReached,
             )
-            .extend(|f| {
-                f.set("id", id.to_string());
-                f.set("server", server.id.to_string());
-                f.set("rss_count", rss_count);
-                f.set("has_premium", has_premium);
-                f.set(
-                    "limit",
-                    if has_premium {
-                        config.rss.premium_limit.unwrap_or(5)
-                    } else {
-                        config.rss.standard_limit.unwrap_or(2)
-                    },
-                );
-                input.dump_query(f);
+            .extend(|e| {
+                e.set("id", id.to_string());
+                e.set("server", server.to_string());
+                e.set("rss_count", enabled);
+                e.set("has_premium", limit.has_premium);
+                e.set("limit", limit.limit);
             })
             .into();
         }
-
-        rss_feed.set_enabled(true);
-    } else if let Some(false) = input.enable {
-        rss_feed.set_enabled(false);
+        feed.enabled = enable;
     }
 
-    if let Some(url) = &input.url {
-        // Guarantee that the URL is valid
-        let url_parsed = url::Url::parse(url).map_err(|e| {
-            GQLError::new(e.to_string(), GQLErrorCode::RSSFeedInvalidURL).extend(|f| {
-                f.set("url", url);
-                f.set("server", server.id.to_string());
-                input.dump_query(f);
-            })
-        })?;
-
-        // Check if feed is Valid
-        validate_rss_feed(url, server.id).await.map_err(|e| {
-            e.extend(|f| {
-                f.set("id", id.to_string());
-                input.dump_query(f);
-            })
-            .build()
-        })?;
-
-        rss_feed.url = url_parsed;
+    if let Some(url) = new_url
+        && url != feed.url
+    {
+        feed.url = url;
+        // These belong to the old address
+        feed.last_mod = None;
+        feed.etag = None;
     }
 
     if let Some(display) = &input.display {
-        if let Some(true) = display.unset_embed {
-            rss_feed.display.embed = None;
+        if display.unset_embed == Some(true) {
+            feed.display.embed = None;
         } else if let Some(embed) = &display.embed {
-            rss_feed.display.embed = Some(embed.as_display(&rss_feed.display.embed));
+            feed.display.embed = Some(embed.as_display(&feed.display.embed));
         }
 
         if let Some(message) = &display.message {
-            rss_feed.display.message = Some(message.clone());
+            feed.display.message = Some(message.clone());
         }
     }
 
-    for (idx, integration) in input
-        .integrations
-        .clone()
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-    {
-        match (integration.action, integration.original_id.clone()) {
-            (IntegrationActionGQL::Add, _) => {
-                // Check if the integration already exists
-                let same_integration = rss_feed
-                    .integrations
-                    .iter()
-                    .find(|i| i.id() == integration.id);
+    update_integrations(
+        user,
+        &mut feed.integrations,
+        input.integrations.as_deref().unwrap_or_default(),
+    )?;
 
-                if same_integration.is_none() {
-                    rss_feed.add_integration(integration.into());
-                }
-            }
-            (IntegrationActionGQL::Update, Some(original_id)) => {
-                // Get olf integration
-                let old_integration = server
-                    .integrations
-                    .iter()
-                    .find(|i| i.id() == original_id)
-                    .ok_or_else(|| {
-                        GQLError::new("Integration not found", GQLErrorCode::IntegrationNotFound)
-                            .extend(|e| {
-                                e.set("id", &original_id);
-                                e.set("feed", rss_feed.id.to_string());
-                                e.set("action", "update");
-                            })
-                    })?;
-
-                // Update the integration
-                let new_integration = integration.into();
-                rss_feed.remove_integration(old_integration);
-                rss_feed.add_integration(new_integration);
-            }
-            (IntegrationActionGQL::Update, None) => {
-                return GQLError::new(
-                    "Integration original ID is required for update",
-                    GQLErrorCode::IntegrationMissingOriginal,
-                )
-                .extend(|e| {
-                    e.set("id", integration.id.to_string());
-                    e.set("kind", integration.kind.to_string());
-                    e.set("feed", rss_feed.id.to_string());
-                    e.set("action", "update");
-                    e.set("index", idx);
-                })
-                .into();
-            }
-            (IntegrationActionGQL::Remove, _) => {
-                // Check if the integration exists
-                let integration: showtimes_db::m::IntegrationId = integration.into();
-                rss_feed.remove_integration(&integration);
-            }
-        }
-    }
-
-    rss_loader
-        .loader()
-        .get_inner()
-        .save(&mut rss_feed, None)
+    rss::save(&mut *tx, &mut feed)
         .await
-        .extend_error(GQLErrorCode::RSSFeedUpdateError, |f_mut| {
-            f_mut.set("id", rss_feed.id.to_string());
-            f_mut.set("actor", user.id.to_string());
-            input.dump_query(f_mut);
-        })?;
+        .db_error(GQLErrorCode::RSSFeedUpdateError)?;
+    tx.commit()
+        .await
+        .db_error(GQLErrorCode::RSSFeedUpdateError)?;
 
-    Ok(RSSFeedGQL::from(&rss_feed))
+    Ok(RSSFeedGQL::from(&feed))
 }
 
 pub async fn mutate_rss_feed_delete(
     ctx: &async_graphql::Context<'_>,
+    user: &User,
     id: UlidGQL,
 ) -> async_graphql::Result<OkResponse> {
-    let user = ctx.data_unchecked::<showtimes_db::m::User>();
-    let rss_loader = ctx.data_unchecked::<DataLoader<RSSFeedLoader>>();
-
-    // Fetch feed
-    let rss_feed = rss_loader.load_one(*id).await?.ok_or_else(|| {
-        GQLError::new("RSS Feed not found", GQLErrorCode::RSSFeedNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
-
-    check_permissions(ctx, rss_feed.creator, user).await?;
-
-    rss_loader
-        .loader()
-        .get_inner()
-        .delete(&rss_feed)
+    let feed = load_feed(ctx, user, *id).await?;
+    rss::delete(ctx.data_unchecked::<DatabaseShared>(), feed.id)
         .await
-        .extend_error(GQLErrorCode::RSSFeedDeleteError, |f| {
-            f.set("id", rss_feed.id.to_string());
-            f.set("actor", user.id.to_string());
-        })?;
+        .db_error(GQLErrorCode::RSSFeedDeleteError)?;
 
     Ok(OkResponse::ok("RSS feed deleted"))
 }
 
 pub async fn mutate_rss_feed_preview(
     ctx: &async_graphql::Context<'_>,
+    user: &User,
     id: UlidGQL,
-    input: RSSFeedDisplayPreviewInputGQL,
+    input: Option<RSSFeedDisplayPreviewInputGQL>,
 ) -> async_graphql::Result<Option<RSSFeedRenderedGQL>> {
-    let rss_loader = ctx.data_unchecked::<DataLoader<RSSFeedLoader>>();
+    let feed = load_feed(ctx, user, *id).await?;
 
-    // Fetch feed
-    let rss_feed = rss_loader.load_one(*id).await?.ok_or_else(|| {
-        GQLError::new("RSS Feed not found", GQLErrorCode::RSSFeedNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
-
-    let clickhouse = ctx.data_unchecked::<showtimes_events::SharedSHClickHouse>();
-    let latest_entry = clickhouse.get_latest_rss(rss_feed.id).await.extend_error(
-        GQLErrorCode::RSSFeedLatestRequestFails,
-        |e| {
-            e.set("id", id.to_string());
+    let latest = showtimes_events::find_latest_rss(ctx.data_unchecked::<DatabaseShared>(), feed.id)
+        .await
+        .db_error(GQLErrorCode::RSSFeedLatestRequestFails)?;
+    let entry = match latest {
+        Some(latest) => latest.entry().clone(),
+        None => match fetch_first_entry(feed.url.as_str()).await? {
+            Some(entry) => entry,
+            None => return Ok(None),
         },
-    )?;
+    };
 
-    if let Some(latest_entry) = latest_entry {
-        let merged_embed = if let Some(embed) = &input.embed {
-            Some(embed.as_display(&rss_feed.display.embed))
-        } else {
-            None
-        };
+    let display = match input {
+        None => feed.display,
+        Some(RSSFeedDisplayPreviewInputGQL { message, embed }) => {
+            let message = message.unwrap_or_default();
+            match embed {
+                Some(embed) => {
+                    let embed = embed.as_display(&feed.display.embed);
+                    RSSFeedDisplay::new_with_embed(&message, embed)
+                }
+                None => RSSFeedDisplay::new(&message),
+            }
+        }
+    };
 
-        let message = if let Some(message) = &input.message {
-            message.clone()
-        } else {
-            "".to_string()
-        };
+    render_feed_display_with_entry(&display, entry).map(Some)
+}
 
-        let merged_display = if let Some(display) = merged_embed {
-            showtimes_db::m::RSSFeedDisplay::new_with_embed(&message, display)
-        } else {
-            showtimes_db::m::RSSFeedDisplay::new(&message)
-        };
+/// What the newest post of an address would look like, before it is added
+pub async fn mutate_rss_url_preview(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    server: UlidGQL,
+    url: String,
+) -> async_graphql::Result<Option<RSSFeedRenderedGQL>> {
+    server_with_privilege(ctx, user, *server, UserPrivilege::Admin).await?;
+    parse_url(&url)?;
 
-        let rendered =
-            render_feed_display_with_entry(&merged_display, latest_entry.entry().clone())?;
-
-        Ok(Some(rendered))
-    } else {
-        Ok(None)
+    match fetch_first_entry(&url).await? {
+        Some(entry) => render_feed_display_with_entry(&RSSFeedDisplay::default(), entry).map(Some),
+        None => Ok(None),
     }
+}
+
+/// The newest post of a feed that the server has not seen anything of yet
+async fn fetch_first_entry(url: &str) -> Result<Option<FeedEntryCloned>, GQLError> {
+    let parsed = showtimes_rss::parse_feed(url, None).await.map_err(|err| {
+        let code = match err {
+            showtimes_rss::RSSError::Feed(_) => GQLErrorCode::RSSFeedInvalidFeed,
+            _ => GQLErrorCode::RSSFeedFetchError,
+        };
+        GQLError::new(err.to_string(), code).extend(|e| e.set("url", url))
+    })?;
+    let entry = parsed.and_then(|parsed| parsed.entries.into_iter().next());
+    Ok(entry.map(|entry| {
+        let fields = entry.into_iter();
+        fields
+            .map(|(key, value)| (key.to_string(), value))
+            .collect()
+    }))
 }

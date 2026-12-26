@@ -1,6 +1,6 @@
 # database
 
-MongoDB models mapping for Showtimes Database and a ton of helper for the databases.
+The models of Showtimes, the PostgreSQL schema and all queries. See [the database docs](../docs/02-database.md).
 
 ## License
 

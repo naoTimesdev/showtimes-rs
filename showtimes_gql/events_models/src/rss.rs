@@ -60,6 +60,18 @@ pub struct RSSFeedRenderedGQL {
     message: RSSEventFormatValueGQL,
     /// The embed message of the render text
     embed: Option<RSSEventEmbedFormatValueGQL>,
+    /// Everything that the templates can use, with the values of this post
+    fields: Vec<RSSFeedFieldGQL>,
+}
+
+/// Something that a template can use
+#[derive(SimpleObject)]
+#[graphql(name = "RSSFeedFieldGQL")]
+pub struct RSSFeedFieldGQL {
+    /// The name, `{name}` in a template
+    key: String,
+    /// The value it is replaced with
+    value: String,
 }
 
 /// A rendered entries of the RSS event
@@ -270,8 +282,18 @@ pub fn render_feed_display_with_entry(
         None
     };
 
+    let message = render_single("message", &raw_msg, &entries)?;
+    let fields = entries
+        .into_iter()
+        .map(|(key, value)| RSSFeedFieldGQL {
+            key,
+            value: value.to_string(),
+        })
+        .collect();
+
     Ok(RSSFeedRenderedGQL {
-        message: render_single("message", &raw_msg, &entries)?,
+        message,
         embed: embed_display,
+        fields,
     })
 }

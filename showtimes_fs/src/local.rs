@@ -51,7 +51,7 @@ impl LocalFs {
         parent_id: Option<&str>,
         kind: Option<FsFileKind>,
     ) -> FsResult<FsFileObject> {
-        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind);
+        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind)?;
         let path = self.directory.join(&key);
 
         tracing::debug!("Checking file stat for: {}", &key);
@@ -85,7 +85,7 @@ impl LocalFs {
         parent_id: Option<&str>,
         kind: Option<FsFileKind>,
     ) -> FsResult<bool> {
-        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind.clone());
+        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind.clone())?;
         let path = self.directory.join(&key);
 
         tracing::debug!("Checking file existence for: {}", &key);
@@ -107,14 +107,23 @@ impl LocalFs {
     {
         let base_key: String = base_key.into();
         let filename: String = filename.into();
-        let key = make_file_path(&base_key, &filename, parent_id, kind.clone());
+        let key = make_file_path(&base_key, &filename, parent_id, kind.clone())?;
         let path = self.directory.join(&key);
 
         tracing::debug!("Sending file stream into: {}", &key);
+        if let Some(directory) = path.parent() {
+            tokio::fs::create_dir_all(directory)
+                .await
+                .map_err(|e| e.to_fserror(FsErrorSource::Local))?;
+        }
         let mut file = tokio::fs::File::create(&path)
             .await
             .map_err(|e| e.to_fserror(FsErrorSource::Local))?;
         tokio::io::copy(stream, &mut file)
+            .await
+            .map_err(|e| e.to_fserror(FsErrorSource::Local))?;
+        // Writes happen in the background, this waits for them
+        file.flush()
             .await
             .map_err(|e| e.to_fserror(FsErrorSource::Local))?;
 
@@ -132,7 +141,7 @@ impl LocalFs {
     where
         W: AsyncWriteExt + Unpin + Send,
     {
-        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind.clone());
+        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind.clone())?;
         let path = self.directory.join(&key);
 
         tracing::debug!("Downloading file stream for: {}", &key);
@@ -159,7 +168,7 @@ impl LocalFs {
         parent_id: Option<&str>,
         kind: Option<FsFileKind>,
     ) -> FsResult<()> {
-        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind.clone());
+        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind.clone())?;
         let path = self.directory.join(&key);
 
         tracing::debug!("Deleting file: {}", &key);
@@ -176,7 +185,7 @@ impl LocalFs {
         parent_id: Option<&str>,
         kind: Option<FsFileKind>,
     ) -> FsResult<()> {
-        let key = make_file_path(&base_key.into(), "", parent_id, kind);
+        let key = make_file_path(&base_key.into(), "", parent_id, kind)?;
         let path = self.directory.join(&key);
 
         tracing::debug!("Deleting directory: {}", &key);

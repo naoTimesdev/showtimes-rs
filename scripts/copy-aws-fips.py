@@ -1,6 +1,7 @@
 import os
 import platform
 import shutil
+import sys
 from pathlib import Path
 import subprocess
 
@@ -15,35 +16,25 @@ def fix_rpath_mac(artifact: Path):
     ])
 
 
-def find_aws_lc_fips_sys():
+def find_aws_lc_fips_sys(profile: str):
     # Check if building on Windows or macOS
     if platform.system() in ["Windows", "Darwin"]:
         # Set base_dir relative to ROOT_DIR
-        base_dir = ROOT_DIR / "target" / "production" / "build"
+        base_dir = ROOT_DIR / "target" / profile / "build"
         target_dir = base_dir.parent
 
         print(f"build_dir: {base_dir}")
         print(f"target_dir: {target_dir}")
-        candidates: list[Path] = []
-
-        # Find directories starting with "aws-lc-fips-sys-"
-        for dir_entry in base_dir.iterdir():
-            if dir_entry.is_dir() and dir_entry.name.startswith("aws-lc-fips-sys-"):
-                if (dir_entry / "output").exists():
-                    candidates.append(dir_entry)
-
+        # The folders between these two depend on the version of cargo
+        candidates = [
+            *base_dir.glob("aws-lc-fips-sys*/out/build/artifacts"),
+            *base_dir.glob("aws-lc-fips-sys*/*/out/build/artifacts"),
+        ]
         if not candidates:
-            raise FileNotFoundError("Failed to find aws-lc-fips-sys candidates")
-
-        # Sort candidates by latest modification time
-        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-
-        # Get the first candidate
-        lib_dir = candidates[0]
-        artifacts_dir = lib_dir / "out" / "build" / "artifacts"
-
-        if not artifacts_dir.exists():
             raise FileNotFoundError("Failed to find aws-lc-fips-sys artifacts")
+
+        # Get the latest one
+        artifacts_dir = max(candidates, key=lambda p: p.stat().st_mtime)
 
         # Find all .dll or .dylib files
         artifacts_candidates = [
@@ -67,4 +58,4 @@ def find_aws_lc_fips_sys():
 
 # Example usage
 if __name__ == "__main__":
-    find_aws_lc_fips_sys()
+    find_aws_lc_fips_sys(sys.argv[1] if len(sys.argv) > 1 else "production")

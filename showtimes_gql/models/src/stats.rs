@@ -1,43 +1,45 @@
 //! A stats models list
 
-use async_graphql::{Object, dataloader::DataLoader};
-
-use showtimes_gql_common::data_loader::{ProjectDataLoader, ServerOwnerId};
+use async_graphql::{Object, SimpleObject};
+use showtimes_db::{
+    DatabaseShared,
+    projects::{self, ProjectFilter},
+};
+use showtimes_gql_common::{DbErrorExt, GQLErrorCode};
 
 /// The stats object for projects
+#[derive(SimpleObject)]
+#[graphql(name = "StatsProjectsGQL")]
 pub struct StatsProjectsGQL {
-    projects: Vec<showtimes_db::m::Project>,
+    /// The total projects
+    total: u64,
+    /// Total of projects with every episode released
+    finished: u64,
+    /// Total of active projects that are not finished, so without paused and archived ones
+    ongoing: u64,
+    /// Total of released episodes
+    released_episodes: u64,
+    /// Total of episodes that aired but are not released, only of active projects
+    waiting_episodes: u64,
 }
 
-#[Object]
 impl StatsProjectsGQL {
-    /// The total projects
-    async fn total(&self) -> u64 {
-        self.projects.len() as u64
-    }
+    /// Count the projects that this filter finds
+    pub async fn count(
+        ctx: &async_graphql::Context<'_>,
+        filter: &ProjectFilter,
+    ) -> async_graphql::Result<Self> {
+        let stats = projects::stats(ctx.data_unchecked::<DatabaseShared>(), filter)
+            .await
+            .db_error(GQLErrorCode::ProjectRequestFails)?;
 
-    /// Total of finished projects
-    ///
-    /// This depends if all the project has "released" or "finished" status toggled
-    async fn finished(&self) -> u64 {
-        let finished_proj = self
-            .projects
-            .iter()
-            .filter(|&p| p.progress.iter().all(|p| p.finished))
-            .count();
-        finished_proj as u64
-    }
-
-    /// Total of projects in progress
-    ///
-    /// Inverse of finished projects
-    async fn unfinished(&self) -> u64 {
-        let unfinished_proj = self
-            .projects
-            .iter()
-            .filter(|&p| p.progress.iter().any(|p| !p.finished))
-            .count();
-        unfinished_proj as u64
+        Ok(Self {
+            total: stats.total as u64,
+            finished: stats.finished as u64,
+            ongoing: stats.ongoing as u64,
+            released_episodes: stats.released_episodes as u64,
+            waiting_episodes: stats.waiting_episodes as u64,
+        })
     }
 }
 
@@ -46,7 +48,7 @@ pub struct StatsGQL {
     server: showtimes_db::m::Server,
 }
 
-#[Object]
+#[Object(name = "StatsGQL")]
 impl StatsGQL {
     /// Owners count in the server
     async fn owners(&self) -> u64 {
@@ -58,14 +60,11 @@ impl StatsGQL {
         &self,
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<StatsProjectsGQL> {
-        let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-
-        let projects_load = loader.load_one(ServerOwnerId::new(self.server.id)).await?;
-
-        match projects_load {
-            Some(projects) => Ok(StatsProjectsGQL::new(projects)),
-            None => Ok(StatsProjectsGQL::stub()),
-        }
+        let filter = ProjectFilter {
+            servers: Some(vec![self.server.id]),
+            ..Default::default()
+        };
+        StatsProjectsGQL::count(ctx, &filter).await
     }
 }
 
@@ -73,15 +72,5 @@ impl StatsGQL {
     /// Create a new stats
     pub fn new(server: showtimes_db::m::Server) -> Self {
         Self { server }
-    }
-}
-
-impl StatsProjectsGQL {
-    fn new(projects: Vec<showtimes_db::m::Project>) -> Self {
-        Self { projects }
-    }
-
-    fn stub() -> Self {
-        Self { projects: vec![] }
     }
 }

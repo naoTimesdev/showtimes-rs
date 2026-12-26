@@ -3,12 +3,9 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 use showtimes_shared::{ulid_opt_serializer, ulid_serializer};
 
-use crate::{
-    errors::{SHDbResult, StringValidationError, StringValidationErrorKind},
-    impl_trait_model,
-};
+use crate::errors::{SHDbResult, StringValidationError, StringValidationErrorKind};
 
-use super::{ImageMetadata, IntegrationId, ShowModelHandler};
+use super::{ImageMetadata, IntegrationId};
 
 static DEFAULT_ROLES_SHOWS: LazyLock<Vec<Role>> = LazyLock::new(|| {
     vec![
@@ -155,7 +152,7 @@ pub enum ProjectType {
     )]
     VisualNovel,
     /// The project is an unknown type.
-    #[serde_automata(skip)]
+    #[serde_automata(deser_rename = "unknown")]
     Unknown,
 }
 
@@ -257,7 +254,7 @@ impl Eq for Role {}
 
 impl PartialOrd for Role {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.order.cmp(&other.order))
+        Some(self.cmp(other))
     }
 }
 
@@ -476,12 +473,17 @@ pub struct EpisodeProgress {
     /// Is the episode/chapter finished/released.
     pub finished: bool,
     /// The airing/release date of the episode/chapter.
-    #[serde(with = "showtimes_shared::bson_datetime_jiff_timestamp::optional")]
     pub aired: Option<jiff::Timestamp>,
     /// The list of roles in the episode/chapter.
     pub statuses: Vec<RoleStatus>,
     /// The delay reason of the episode/chapter.
     pub delay_reason: Option<String>,
+    /// Another name for the episode/chapter, it is shown by its number without one.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Where the release can be found, only for a finished episode/chapter.
+    #[serde(default)]
+    pub release_url: Option<String>,
 }
 
 impl EpisodeProgress {
@@ -492,6 +494,8 @@ impl EpisodeProgress {
             aired: None,
             statuses: vec![],
             delay_reason: None,
+            title: None,
+            release_url: None,
         }
     }
 
@@ -502,6 +506,8 @@ impl EpisodeProgress {
             aired: None,
             statuses: roles.iter().map(RoleStatus::from).collect(),
             delay_reason: None,
+            title: None,
+            release_url: None,
         }
     }
 
@@ -511,6 +517,8 @@ impl EpisodeProgress {
             finished: self.finished,
             aired: self.aired,
             delay_reason: self.delay_reason.clone(),
+            title: self.title.clone(),
+            release_url: self.release_url.clone(),
             statuses,
         }
     }
@@ -537,11 +545,14 @@ impl EpisodeProgress {
 
     pub fn set_finished(&mut self, finished: bool) {
         self.finished = finished;
+        if !finished {
+            self.release_url = None;
+        }
     }
 
-    /// Check if the episode/chapter is progressing.
+    /// Check if any role is done with the episode/chapter.
     pub fn is_progressing(&self) -> bool {
-        self.statuses.iter().any(|s| !s.finished)
+        self.statuses.iter().any(|s| s.finished)
     }
 
     /// Check if the episode/chapter is finished.
@@ -554,6 +565,11 @@ impl EpisodeProgress {
         let roles_keys: Vec<String> = roles.iter().map(|r| r.key.clone()).collect();
         // Update the statuses
         self.statuses.retain(|s| roles_keys.contains(&s.key));
+        for role in roles {
+            if self.statuses.iter().all(|s| s.key != role.key) {
+                self.statuses.push(RoleStatus::from(role));
+            }
+        }
     }
 
     /// Compare statuses with other project statuses.
@@ -577,6 +593,8 @@ impl PartialEq for EpisodeProgress {
             && self.aired == other.aired
             && self.compare_statuses(other)
             && self.delay_reason == other.delay_reason
+            && self.title == other.title
+            && self.release_url == other.release_url
     }
 }
 
@@ -584,7 +602,7 @@ impl Eq for EpisodeProgress {}
 
 impl PartialOrd for EpisodeProgress {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.number.cmp(&other.number))
+        Some(self.cmp(other))
     }
 }
 
@@ -627,10 +645,9 @@ pub enum ProjectStatus {
 }
 
 /// The model holding project information.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Project {
     /// The ID of the project.
-    #[serde(with = "ulid_serializer", default = "ulid_serializer::default")]
     pub id: showtimes_shared::ulid::Ulid,
     /// The title of the project.
     pub title: String,
@@ -649,27 +666,14 @@ pub struct Project {
     /// Can be used to link to other services like Discord or FansubDB.
     pub integrations: Vec<IntegrationId>,
     /// The server ID creator of the project.
-    #[serde(with = "ulid_serializer", default = "ulid_serializer::default")]
     pub creator: showtimes_shared::ulid::Ulid,
     /// The status of the project.
     pub status: ProjectStatus,
     /// The type of the project.
     pub kind: ProjectType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    _id: Option<mongodb::bson::oid::ObjectId>,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub created: jiff::Timestamp,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub updated: jiff::Timestamp,
 }
-
-impl_trait_model!(Project, "ShowtimesProjects", _id, updated);
 
 impl Project {
     /// Create a new project.
@@ -877,9 +881,12 @@ impl Project {
         let cur_time = jiff::Timestamp::now();
         new_project.id = ulid_serializer::default();
         new_project.creator = creator;
+        // The role is on the Discord server of the original
+        new_project
+            .integrations
+            .retain(|integration| !integration.kind().is_discord());
         new_project.created = cur_time;
         new_project.updated = cur_time;
-        new_project.unset_id();
         new_project
     }
 

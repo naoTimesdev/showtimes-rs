@@ -12,7 +12,6 @@ description = "File storage handler for Showtimes API"
 [dependencies]
 jiff.workspace = true
 # Need to expose this for rusty-s3
-quick-xml = "0.37.4"
 
 tracing.workspace = true
 
@@ -21,6 +20,6 @@ futures-util.workspace = true
 
 mime_guess.workspace = true
 rusty-s3.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
 
 showtimes-derive = { path = "../showtimes_derive" }

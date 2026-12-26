@@ -1,6 +1,6 @@
 //! A collection of errors data
 
-use image::ImageError;
+use gambaran::core::error::ImgSeqError;
 
 use crate::models::{AnilistError, TMDbError, TMDbErrorResponse, VNDBError};
 
@@ -26,7 +26,7 @@ pub enum MetadataError {
 #[derive(Debug)]
 pub enum MetadataImageError {
     /// Failed to read image
-    LoadError(ImageError),
+    LoadError(ImgSeqError),
     /// No dominant color found
     NoDominantColor,
     /// Invalid hex color string, the input is the string input
@@ -55,8 +55,8 @@ impl std::fmt::Display for MetadataImageError {
     }
 }
 
-impl From<ImageError> for MetadataImageError {
-    fn from(e: ImageError) -> Self {
+impl From<ImgSeqError> for MetadataImageError {
+    fn from(e: ImgSeqError) -> Self {
         MetadataImageError::LoadError(e)
     }
 }
@@ -140,19 +140,18 @@ impl DetailedSerdeError {
     ///
     /// It will take 25 characters before and after the error position.
     pub fn get_json_excerpt(&self) -> String {
-        let row_line = self.inner.line() - 1;
-        let split_lines = self.raw_text.split('\n').collect::<Vec<&str>>();
-
-        let position = self.inner.column();
-        let start_idx = position.saturating_sub(25);
-        let end_idx = position.saturating_add(25);
-
-        // Bound the start and end index
-        let start_idx = start_idx.max(0);
-        let end_idx = end_idx.min(split_lines[row_line].len());
-
-        split_lines[row_line][start_idx..end_idx].to_string()
+        json_excerpt(&self.raw_text, self.inner.line(), self.inner.column())
     }
+}
+
+/// `line` and `column` start at 1, and `column` counts bytes
+fn json_excerpt(text: &str, line: usize, column: usize) -> String {
+    let line = text.split('\n').nth(line.saturating_sub(1)).unwrap_or("");
+    let end = column.saturating_add(25).min(line.len());
+    let start = column.saturating_sub(25).min(end);
+
+    // This can cut a character in half
+    String::from_utf8_lossy(&line.as_bytes()[start..end]).into_owned()
 }
 
 impl std::fmt::Display for DetailedSerdeError {
@@ -171,3 +170,18 @@ impl std::fmt::Display for DetailedSerdeError {
 
 impl std::error::Error for MetadataError {}
 impl std::error::Error for MetadataImageError {}
+
+#[cfg(test)]
+mod tests {
+    use super::json_excerpt;
+
+    #[test]
+    fn test_excerpt_of_japanese_text() {
+        let text = format!("{{\n{}\n}}", "薬屋のひとりごと".repeat(5));
+        for column in 0..200 {
+            json_excerpt(&text, 2, column);
+        }
+        assert_eq!(json_excerpt(&text, 9, 1), "");
+        assert_eq!(json_excerpt("0123", 1, 2), "0123");
+    }
+}

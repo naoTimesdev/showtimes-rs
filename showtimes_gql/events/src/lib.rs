@@ -10,15 +10,16 @@ use showtimes_gql_events_models::collaborations::{
 };
 use showtimes_gql_events_models::prelude::EventGQL;
 use showtimes_gql_events_models::projects::{
-    ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL, ProjectEpisodeUpdatedEventDataGQL,
-    ProjectUpdatedEventDataGQL,
+    ProjectChangedEventDataGQL, ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL,
 };
 use showtimes_gql_events_models::rss::RSSEventGQL;
 use showtimes_gql_events_models::servers::{
-    ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL,
+    ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerPremiumChangedEventDataGQL,
+    ServerUpdatedEventDataGQL,
 };
 use showtimes_gql_events_models::users::{
-    UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserUpdatedEventDataGQL,
+    UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserMergedEventDataGQL,
+    UserUpdatedEventDataGQL,
 };
 
 mod executor;
@@ -91,6 +92,24 @@ impl QueryEventsRoot {
         .await
     }
 
+    /// The user merged event, use `watchUserMerged` to get a real-time stream instead.
+    #[graphql(
+        name = "userMerged",
+        guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::Specific(APIKeyCapability::ManageUsers))"
+    )]
+    async fn user_merged(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        #[graphql(desc = "The starting ID to query")] id: showtimes_gql_common::UlidGQL,
+    ) -> async_graphql::Result<Vec<EventGQL<UserMergedEventDataGQL>>> {
+        query_events::<showtimes_events::m::UserMergedEvent, UserMergedEventDataGQL>(
+            ctx,
+            id,
+            showtimes_events::m::EventKind::UserMerged,
+        )
+        .await
+    }
+
     /// The server created event, use `watchServerCreated` to get a real-time stream instead.
     #[graphql(
         name = "serverCreated",
@@ -145,6 +164,27 @@ impl QueryEventsRoot {
         .await
     }
 
+    /// Who gave premium time to a server, or took it away.
+    #[graphql(
+        name = "serverPremiumChanged",
+        guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::Specific(APIKeyCapability::QueryServers))"
+    )]
+    async fn server_premium_changed(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        #[graphql(desc = "The starting ID to query")] id: showtimes_gql_common::UlidGQL,
+    ) -> async_graphql::Result<Vec<EventGQL<ServerPremiumChangedEventDataGQL>>> {
+        query_events::<
+            showtimes_events::m::ServerPremiumChangedEvent,
+            ServerPremiumChangedEventDataGQL,
+        >(
+            ctx,
+            id,
+            showtimes_events::m::EventKind::ServerPremiumChanged,
+        )
+        .await
+    }
+
     /// The project created event, use `watchProjectCreated` to get a real-time stream instead.
     #[graphql(
         name = "projectCreated",
@@ -163,38 +203,21 @@ impl QueryEventsRoot {
         .await
     }
 
-    /// The project updated event, use `watchProjectUpdated` to get a real-time stream instead.
+    /// What changed in projects, use `watchProjectChanged` to get a real-time stream instead.
     #[graphql(
-        name = "projectUpdated",
+        name = "projectChanged",
         guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::Specific(APIKeyCapability::QueryProjects))"
     )]
-    async fn project_updated(
+    async fn project_changed(
         &self,
         ctx: &async_graphql::Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: showtimes_gql_common::UlidGQL,
-    ) -> async_graphql::Result<Vec<EventGQL<ProjectUpdatedEventDataGQL>>> {
-        query_events::<showtimes_events::m::ProjectUpdatedEvent, ProjectUpdatedEventDataGQL>(
+    ) -> async_graphql::Result<Vec<EventGQL<ProjectChangedEventDataGQL>>> {
+        query_events::<showtimes_events::m::ProjectChangedEvent, ProjectChangedEventDataGQL>(
             ctx,
             id,
-            showtimes_events::m::EventKind::ProjectUpdated,
+            showtimes_events::m::EventKind::ProjectChanged,
         )
-        .await
-    }
-
-    /// The project episode updated event, use `watchProjectEpisodeUpdated` to get a real-time stream instead.
-    #[graphql(
-        name = "projectEpisodeUpdated",
-        guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::Specific(APIKeyCapability::QueryProjects))"
-    )]
-    async fn project_episode_updated(
-        &self,
-        ctx: &async_graphql::Context<'_>,
-        #[graphql(desc = "The starting ID to query")] id: showtimes_gql_common::UlidGQL,
-    ) -> async_graphql::Result<Vec<EventGQL<ProjectEpisodeUpdatedEventDataGQL>>> {
-        query_events::<
-            showtimes_events::m::ProjectEpisodeUpdatedEvent,
-            ProjectEpisodeUpdatedEventDataGQL,
-        >(ctx, id, showtimes_events::m::EventKind::ProjectEpisodes)
         .await
     }
 

@@ -1,11 +1,9 @@
-use jwt_lc_rs::SigningAlgorithm;
 use serde::{Deserialize, Serialize};
 use showtimes_derive::EnumName;
 use showtimes_shared::ulid_serializer;
 
-use crate::impl_trait_model;
-
-use super::{ImageMetadata, ShowModelHandler};
+use super::ImageMetadata;
+use crate::encryption::Encrypted;
 
 /// Enum to hold user kinds
 #[derive(
@@ -142,6 +140,14 @@ impl APIKeyCapability {
 /// A model to hold API key information
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct APIKey {
+    /// To refer to a key without knowing it. Events from before this was added have none.
+    #[serde(default = "ulid_serializer::default", with = "ulid_serializer")]
+    pub id: showtimes_shared::ulid::Ulid,
+    /// What the user calls it
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub created: jiff::Timestamp,
     /// The API key itself
     pub key: APIKeyHashed,
     /// The API key capabilities
@@ -153,8 +159,15 @@ impl APIKey {
     ///
     /// The provided capabilities should be a subset of the capabilities
     /// returned by `APIKeyCapability::all()`.
-    pub fn new(key: showtimes_shared::APIKey, capabilities: Vec<APIKeyCapability>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        key: showtimes_shared::APIKey,
+        capabilities: Vec<APIKeyCapability>,
+    ) -> Self {
         APIKey {
+            id: ulid_serializer::default(),
+            name: name.into(),
+            created: jiff::Timestamp::now(),
             key: key.into(),
             capabilities,
         }
@@ -174,28 +187,6 @@ impl APIKey {
     pub fn can_any(&self, capabilities: &[APIKeyCapability]) -> bool {
         capabilities.iter().any(|c| self.can(*c))
     }
-
-    /// Stub an API key
-    pub fn stub() -> Self {
-        APIKey {
-            key: showtimes_shared::APIKey::new().into(),
-            capabilities: Vec::new(),
-        }
-    }
-
-    /// Update API key
-    pub fn update_key<T: Into<APIKeyHashed>>(&mut self, key: T) {
-        self.key = key.into();
-    }
-}
-
-impl Default for APIKey {
-    fn default() -> Self {
-        APIKey {
-            key: showtimes_shared::APIKey::new().into(),
-            capabilities: APIKeyCapability::all().to_vec(),
-        }
-    }
 }
 
 /// A model to hold discord user information
@@ -207,53 +198,43 @@ pub struct DiscordUser {
     pub username: String,
     /// The user's avatar
     pub avatar: Option<String>,
-    /// The user access token
-    pub access_token: String,
+    /// The user access token, missing if the user never logged in.
+    ///
+    /// Tokens are never serialized, so they cannot end up in events or answers.
+    #[serde(skip)]
+    pub access_token: Option<Encrypted>,
     /// The user refresh token
-    pub refresh_token: String,
-    /// The user expires at
-    pub expires_at: i64,
+    #[serde(skip)]
+    pub refresh_token: Option<Encrypted>,
+    /// When the access token expires, as an UNIX timestamp
+    #[serde(skip)]
+    pub expires_at: Option<i64>,
+    /// What the user allowed when they logged in, empty if that is not known
+    #[serde(skip)]
+    pub scopes: Vec<String>,
 }
 
 impl DiscordUser {
-    /// Stub a discord user
-    ///
-    /// # Note
-    /// This is used only for migrations.
-    pub fn stub() -> Self {
-        DiscordUser {
-            id: String::new(),
-            username: String::new(),
-            avatar: None,
-            access_token: String::new(),
-            refresh_token: String::new(),
-            expires_at: -1,
-        }
-    }
-
-    /// Stub a discord user with specific ID
-    ///
-    /// # Note
-    /// This only be used when orchestrating as a specific user and it doens't registered
-    pub fn stub_with_id(id: impl Into<String>) -> Self {
+    /// A Discord user that never logged in, so there is no token yet
+    pub fn new(id: impl Into<String>, username: impl Into<String>) -> Self {
         DiscordUser {
             id: id.into(),
-            username: String::new(),
+            username: username.into(),
             avatar: None,
-            access_token: String::new(),
-            refresh_token: String::new(),
-            expires_at: -1,
+            access_token: None,
+            refresh_token: None,
+            expires_at: None,
+            scopes: Vec::new(),
         }
     }
 }
 
 /// A model to hold user authentication information
 ///
-/// User is logged in via Discord OAuth2
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A user can log in with Discord, or with an email and password, or both.
+#[derive(Debug, Clone)]
 pub struct User {
     /// The user's ID
-    #[serde(with = "ulid_serializer", default = "ulid_serializer::default")]
     pub id: showtimes_shared::ulid::Ulid,
     /// The user's username
     ///
@@ -267,105 +248,53 @@ pub struct User {
     pub api_key: Vec<APIKey>,
     /// The user kind
     pub kind: UserKind,
-    /// The user discord information
-    pub discord_meta: DiscordUser,
-    /// Check if the user registered, this is used to verify
-    /// data from old migrations
+    /// The user discord information, if connected
+    pub discord_meta: Option<DiscordUser>,
+    /// The email address to log in with
+    pub email: Option<String>,
+    /// When the user proved that the email address is theirs
+    pub email_verified_at: Option<jiff::Timestamp>,
+    /// The hash of the password, only possible together with an email
+    pub password_hash: Option<String>,
+    /// False for a placeholder: someone known from an import or from
+    /// the bot, that never logged in.
     pub registered: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    _id: Option<mongodb::bson::oid::ObjectId>,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub created: jiff::Timestamp,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub updated: jiff::Timestamp,
 }
 
-impl_trait_model!(User, "ShowtimesUsers", _id, updated);
-
 impl User {
     /// Create a new user
-    pub fn new(username: String, discord_meta: DiscordUser) -> Self {
+    pub fn new(username: String, discord_meta: Option<DiscordUser>) -> Self {
         let now = jiff::Timestamp::now();
 
         Self {
             id: ulid_serializer::default(),
             username,
             avatar: None,
-            api_key: vec![APIKey::default()],
+            api_key: Vec::new(),
             kind: UserKind::User,
             registered: true,
             discord_meta,
-            _id: None,
+            email: None,
+            email_verified_at: None,
+            password_hash: None,
             created: now,
             updated: now,
         }
     }
 
-    /// Create a new admin user
-    pub fn new_admin(username: String, discord_meta: DiscordUser) -> Self {
-        let now = jiff::Timestamp::now();
-
+    /// Stub a owner user, this is the user behind the master key
+    pub fn stub_owner() -> Self {
         Self {
-            id: ulid_serializer::default(),
-            username,
-            avatar: None,
-            api_key: vec![APIKey::default()],
-            kind: UserKind::Admin,
-            registered: true,
-            discord_meta,
-            _id: None,
-            created: now,
-            updated: now,
-        }
-    }
-
-    /// Stub a owner user
-    pub fn stub_owner(master_key: impl Into<String>) -> Self {
-        let now = jiff::Timestamp::now();
-
-        let mut discord = DiscordUser::stub();
-        discord.id = master_key.into();
-        discord.username = "Showtimes Administrator".to_string();
-        discord.access_token = "stub".to_string();
-        discord.refresh_token = "stub".to_string();
-
-        Self {
-            id: ulid_serializer::default(),
-            username: "Showtimes Administrator".to_string(),
-            avatar: None,
-            api_key: vec![APIKey::default()],
             kind: UserKind::Owner,
-            registered: true,
-            // Stub discord user since this is a master key
-            discord_meta: discord,
-            _id: None,
-            created: now,
-            updated: now,
+            ..Self::new("Showtimes Administrator".to_string(), None)
         }
     }
 
     /// Stub a user
     pub fn stub() -> Self {
-        let now = jiff::Timestamp::now();
-
-        Self {
-            id: ulid_serializer::default(),
-            username: "Showtimes User".to_string(),
-            avatar: None,
-            api_key: vec![APIKey::stub()],
-            kind: UserKind::User,
-            registered: true,
-            discord_meta: DiscordUser::stub(),
-            _id: None,
-            created: now,
-            updated: now,
-        }
+        Self::new("Showtimes User".to_string(), None)
     }
 
     /// Stub a user with specific ID
@@ -376,7 +305,7 @@ impl User {
     /// Stub a user with specific Discord ID
     pub fn stub_with_discord_id(id: impl Into<String>) -> Self {
         Self {
-            discord_meta: DiscordUser::stub_with_id(id),
+            discord_meta: Some(DiscordUser::new(id, "")),
             ..Self::stub()
         }
     }
@@ -390,10 +319,37 @@ impl User {
     }
 }
 
+/// A passkey that a user can log in with
+#[derive(Debug, Clone)]
+pub struct Passkey {
+    pub id: showtimes_shared::ulid::Ulid,
+    pub user: showtimes_shared::ulid::Ulid,
+    /// The name that the user gave it
+    pub name: String,
+    /// The ID that the device gave it
+    pub credential_id: Vec<u8>,
+    /// The public key, as the COSE key that the device made
+    pub public_key: Vec<u8>,
+    /// How often it was used, always 0 for the ones that are synced between devices
+    pub counter: u32,
+    pub created: jiff::Timestamp,
+    pub last_used: Option<jiff::Timestamp>,
+}
+
 #[derive(Debug, Clone)]
 pub enum APIKeyHashed {
     Unhashed(showtimes_shared::APIKey),
     MaybeHashed(String),
+}
+
+impl APIKeyHashed {
+    /// The hash of this key, the only form that is stored
+    pub fn hash(&self) -> Result<String, jsonwebtoken::errors::Error> {
+        match self {
+            APIKeyHashed::Unhashed(key) => hash_api_key(key),
+            APIKeyHashed::MaybeHashed(hash) => Ok(hash.clone()),
+        }
+    }
 }
 
 impl Serialize for APIKeyHashed {
@@ -401,13 +357,7 @@ impl Serialize for APIKeyHashed {
     where
         S: serde::Serializer,
     {
-        match self {
-            APIKeyHashed::Unhashed(key) => {
-                let hashed_key = hash_api_key(key).map_err(serde::ser::Error::custom)?;
-                serializer.serialize_str(&hashed_key)
-            }
-            APIKeyHashed::MaybeHashed(key) => serializer.serialize_str(key),
-        }
+        serializer.serialize_str(&self.hash().map_err(serde::ser::Error::custom)?)
     }
 }
 
@@ -452,10 +402,14 @@ impl PartialEq<showtimes_shared::APIKey> for APIKeyHashed {
 ///
 /// The HMAC key is derived from the API key (a.k.a the UUID)
 /// then both the `nsh_[uuid]` will get hashed with SHA-384
-fn hash_api_key(api_key: &showtimes_shared::APIKey) -> Result<String, jwt_lc_rs::errors::Error> {
-    let key = api_key.as_uuid().to_bytes_le();
+pub(crate) fn hash_api_key(
+    api_key: &showtimes_shared::APIKey,
+) -> Result<String, jsonwebtoken::errors::Error> {
+    let key = jsonwebtoken::EncodingKey::from_secret(&api_key.as_uuid().to_bytes_le())?;
 
-    let hmac = jwt_lc_rs::HmacAlgorithm::new(jwt_lc_rs::SHALevel::SHA384, key);
-
-    hmac.sign(api_key.as_api_key().as_bytes())
+    jsonwebtoken::crypto::sign(
+        api_key.as_api_key().as_bytes(),
+        &key,
+        jsonwebtoken::Algorithm::HS384,
+    )
 }

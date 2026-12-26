@@ -11,17 +11,18 @@ description = "A library to fetch metadata information of a shows or books, data
 
 [dependencies]
 jiff.workspace = true
-nom.workspace = true
-rustc-hash.workspace = true
 
 tokio.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["query"] }
 
-image.workspace = true
+gambaran.workspace = true
 kmeans_colors.workspace = true
 palette.workspace = true
 
 showtimes-derive = { path = "../showtimes_derive" }
+
+[dev-dependencies]
+axum.workspace = true

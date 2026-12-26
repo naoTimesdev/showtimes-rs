@@ -11,14 +11,13 @@ description = "Common library for GraphQL definitions of Showtimes API"
 
 [dependencies]
 jiff.workspace = true
-ahash.workspace = true
 fastnomicon.workspace = true
 
 tokio.workspace = true
-futures-util.workspace = true
+tracing.workspace = true
 
 async-graphql.workspace = true
-image.workspace = true
+gambaran.workspace = true
 
 # Showtimes related
 showtimes-shared = { path = "../../showtimes_shared" }

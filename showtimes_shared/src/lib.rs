@@ -188,22 +188,6 @@ impl<'de> serde::Deserialize<'de> for APIKey {
     }
 }
 
-impl TryFrom<String> for APIKey {
-    type Error = APIKeyParseError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        APIKey::from_string(value)
-    }
-}
-
-impl TryFrom<&str> for APIKey {
-    type Error = APIKeyParseError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        APIKey::from_string(value.to_string())
-    }
-}
-
 /// A (de)serializer for [`ulid::Ulid`] for serde.
 pub mod ulid_serializer {
     use super::*;
@@ -303,107 +287,6 @@ pub mod ulid_list_serializer {
     }
 }
 
-/// A (de)serializer for [`jiff::Timestamp`] with [`bson::DateTime`] serde intermediary.
-pub mod bson_datetime_jiff_timestamp {
-    use bson::DateTime;
-    use serde::{Deserialize, Serialize};
-
-    /// Serialize [`jiff::Timestamp`] to [`bson::DateTime`]
-    ///
-    /// Used for serde serialization
-    pub fn serialize<S>(value: &jiff::Timestamp, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let dt = DateTime::from_millis(value.as_millisecond());
-        dt.serialize(serializer)
-    }
-
-    /// Deserialize data to [`bson::DateTime`] then finally to [`jiff::Timestamp`]
-    ///
-    /// Used for serde deserialization
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<jiff::Timestamp, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let dt = DateTime::deserialize(deserializer)?;
-        jiff::Timestamp::from_millisecond(dt.timestamp_millis()).map_err(serde::de::Error::custom)
-    }
-
-    /// A (de)serializer for [`jiff::Timestamp`] with [`bson::DateTime`] serde intermediary.
-    ///
-    /// The following module is for optional support.
-    pub mod optional {
-        use super::*;
-
-        /// Serialize an optional [`jiff::Timestamp`] to [`bson::DateTime`]
-        ///
-        /// Used for serde serialization
-        pub fn serialize<S>(
-            value: &Option<jiff::Timestamp>,
-            serializer: S,
-        ) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            match value {
-                Some(v) => super::serialize(v, serializer),
-                None => serializer.serialize_none(),
-            }
-        }
-
-        /// Deserialize optional data to [`bson::DateTime`] then finally to [`jiff::Timestamp`]
-        ///
-        /// Used for serde deserialization
-        pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<jiff::Timestamp>, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            let dt = Option::<DateTime>::deserialize(deserializer)?;
-            match dt {
-                Some(dt) => jiff::Timestamp::from_millisecond(dt.timestamp_millis())
-                    .map(Some)
-                    .map_err(serde::de::Error::custom),
-                None => Ok(None),
-            }
-        }
-    }
-}
-
-/// A (de)serializer for [`jiff::Zoned`] with [`bson::DateTime`] serde intermediary.
-///
-/// # Note
-/// You will lose the original timezone information when using this serializer since
-/// this will convert the timezone to UTC format.
-pub mod bson_datetime_jiff_utc {
-    use bson::DateTime;
-    use serde::{Deserialize, Serialize};
-
-    /// Serialize [`jiff::Zoned`] to [`bson::DateTime`]
-    ///
-    /// Used for serde serialization
-    pub fn serialize<S>(value: &jiff::Zoned, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let dt = DateTime::from_millis(value.timestamp().as_millisecond());
-        dt.serialize(serializer)
-    }
-
-    /// Deserialize data to [`bson::DateTime`] then finally to [`jiff::Zoned`]
-    ///
-    /// Used for serde deserialization
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<jiff::Zoned, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let dt = DateTime::deserialize(deserializer)?;
-        let ts = jiff::Timestamp::from_millisecond(dt.timestamp_millis())
-            .map_err(serde::de::Error::custom)?;
-        Ok(ts.to_zoned(jiff::tz::TimeZone::UTC))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,7 +316,7 @@ mod tests {
 
         assert_eq!(uuid.get_version(), Some(uuid::Version::SortRand));
         assert_eq!(uuid.get_variant(), uuid::Variant::RFC4122);
-        assert_eq!(uuid.get_timestamp(), Some(ts));
+        assert_eq!(uuid.get_timestamp().unwrap().to_unix(), ts.to_unix());
         assert_eq!(uuid_act, uuid);
     }
 

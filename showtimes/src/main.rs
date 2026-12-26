@@ -2,45 +2,63 @@
 
 use std::{sync::Arc, time::Duration};
 
-use axum::{Router, response::IntoResponse, routing::get};
+use axum::{Router, http::HeaderValue, response::IntoResponse, routing::get};
+use color_eyre::eyre::{OptionExt, bail, eyre};
 use routes::graphql::{GRAPHQL_ROUTE, GRAPHQL_WS_ROUTE};
 use serde_json::json;
-use showtimes_fs::s3::S3FsCredentials;
+use showtimes_fs::{FsFileKind, FsPool, s3::S3FsCredentials};
+use showtimes_session::oauth2::discord::DiscordClient;
 use showtimes_shared::Config;
-use tasks::{shutdown_all_tasks, tasks_rss_premium, tasks_rss_standard};
-// use tasks::{spawn_with, RSSTasks};
-use tokio::{net::TcpListener, sync::Mutex};
-use tokio_cron_scheduler::{Job, JobScheduler};
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tokio::{net::TcpListener, task::JoinSet};
+use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-mod onion;
+mod import;
 mod routes;
 mod state;
 mod tasks;
 
+/// The biggest image that can be uploaded, and 2 MiB for the query itself
+const MAX_REQUEST_SIZE: usize = showtimes_gql_common::MAX_IMAGE_SIZE as usize + 2 * 1024 * 1024;
 const ASSET_ICON: &[u8] = include_bytes!("../assets/icon.ico");
 
-#[tokio::main]
-async fn main() {
-    // Call our entrypoint function
-    entrypoint().await.unwrap();
+/// The images for servers and projects without their own, by their key in the storage
+const DEFAULT_IMAGES: [(&str, &[u8]); 2] = [
+    ("server", include_bytes!("../assets/default-server.png")),
+    ("project", include_bytes!("../assets/default-project.png")),
+];
+
+/// The API gives out links to these, so they have to be in the storage
+async fn store_default_images(fs: &FsPool) -> color_eyre::Result<()> {
+    for (key, bytes) in DEFAULT_IMAGES {
+        let kind = Some(FsFileKind::Invalids);
+        if !fs
+            .file_exists(key, "default.png", None, kind.clone())
+            .await?
+        {
+            fs.file_stream_upload(key, "default.png", std::io::Cursor::new(bytes), None, kind)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
-/// Actual main function
-async fn entrypoint() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() -> color_eyre::Result<()> {
+    color_eyre::install()?;
+
     // get current working directory
     let cwd = std::env::current_dir().unwrap();
 
     let commit_hash = env!("GIT_COMMIT");
-    let commit_short = &commit_hash[..8];
+    let commit_short = commit_hash.get(..8).unwrap_or(commit_hash);
 
     // load the configuration file
     let config = match Config::async_load(cwd.join("config.toml")).await {
         Ok(config) => config,
         Err(e) => {
             eprintln!("Failed to load configuration: {e}");
-            anyhow::bail!("Failed to load configuration");
+            bail!("Failed to load configuration");
         }
     };
 
@@ -64,7 +82,7 @@ async fn entrypoint() -> anyhow::Result<()> {
     let log_file = tracing_appender::rolling::daily(log_dir, "showtimes.log");
     let (non_blocking, _guard) = tracing_appender::non_blocking(log_file);
 
-    let merged_env_trace = "showtimes=debug,showtimes_events=debug,tower_http=debug,axum::rejection=trace,async_graphql::graphql=debug,mongodb::connection=debug";
+    let merged_env_trace = "showtimes=debug,showtimes_events=debug,tower_http=debug,axum::rejection=trace,async_graphql::graphql=debug";
 
     // Initialize tracing logger
     tracing_subscriber::registry()
@@ -93,112 +111,19 @@ async fn entrypoint() -> anyhow::Result<()> {
         }
         Err(e) => {
             tracing::error!("🔍⚠️ Configuration verification failed: {}", e);
-            anyhow::bail!("Configuration verification failed");
+            bail!("Configuration verification failed");
         }
     }
 
     // Initialize JWT session
     tracing::info!("🔌🔑 Initializing JWT keys...");
-    let jwt_variant = match config.jwt.variant.unwrap_or_default() {
-        showtimes_shared::config::JWTSHAMode::SHA256 => showtimes_session::signer::SHALevel::SHA256,
-        showtimes_shared::config::JWTSHAMode::SHA384 => showtimes_session::signer::SHALevel::SHA384,
-        showtimes_shared::config::JWTSHAMode::SHA512 => showtimes_session::signer::SHALevel::SHA512,
-    };
-    let jwt_key = match &config.jwt.mode {
-        showtimes_shared::config::JWTMode::HMAC => {
-            let secret = config.jwt.secret.clone().expect("JWT secret is missing");
-            let hmac_alg = showtimes_session::signer::HmacAlgorithm::new(jwt_variant, secret);
-            showtimes_session::signer::Signer::Hmac(hmac_alg)
-        }
-        showtimes_shared::config::JWTMode::RSA
-        | showtimes_shared::config::JWTMode::RSAPSS
-        | showtimes_shared::config::JWTMode::ECDSA
-        | showtimes_shared::config::JWTMode::EDDSA
-        | showtimes_shared::config::JWTMode::ES256K1 => {
-            // read the public key
-            let public_key = tokio::fs::read(
-                config
-                    .jwt
-                    .public_key
-                    .clone()
-                    .expect("JWT public key is missing"),
-            )
-            .await?;
-            let private_key = tokio::fs::read(
-                config
-                    .jwt
-                    .private_key
-                    .clone()
-                    .expect("JWT private key is missing"),
-            )
-            .await?;
+    let jwt_key = load_jwt_signer(&config.jwt).await?;
 
-            match config.jwt.mode {
-                showtimes_shared::config::JWTMode::ECDSA => {
-                    let ecdsa_alg = showtimes_session::signer::EcdsaAlgorithm::new_pem(
-                        jwt_variant,
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::Ecdsa(ecdsa_alg)
-                }
-                showtimes_shared::config::JWTMode::ES256K1 => {
-                    let secp256k1_alg = showtimes_session::signer::Secp256k1Algorithm::new_pem(
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::Secp256k1(secp256k1_alg)
-                }
-                showtimes_shared::config::JWTMode::EDDSA => {
-                    let eddsa_alg = showtimes_session::signer::Ed25519Algorithm::new_pem(
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::Ed25519(eddsa_alg)
-                }
-                showtimes_shared::config::JWTMode::RSA => {
-                    let rsa_alg = showtimes_session::signer::RsaAlgorithm::new_pem(
-                        jwt_variant,
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::Rsa(rsa_alg)
-                }
-                showtimes_shared::config::JWTMode::RSAPSS => {
-                    let rsa_pss_alg = showtimes_session::signer::RsaPssAlgorithm::new_pem(
-                        jwt_variant,
-                        private_key,
-                        public_key,
-                    )?;
-                    showtimes_session::signer::Signer::RsaPss(rsa_pss_alg)
-                }
-                _ => {
-                    unreachable!("This JWT branch should not be reachable");
-                }
-            }
-        }
-    };
-
-    // Test JWT encode/deocde process
-    tracing::info!("🔌🔑🔒 Testing encoding key...");
-    match showtimes_session::signer::test_encode(&jwt_key) {
-        Ok(key) => {
-            tracing::info!("🔌🔑🔒✅ Encoding key tested and successful");
-            tracing::info!("🔌🔑🔓 Testing token decoding...");
-            match showtimes_session::signer::test_decode(&key, &jwt_key) {
-                Ok(_) => {
-                    tracing::info!("🔌🔑🔓✅ Decoding key tested and successful");
-                }
-                Err(e) => {
-                    tracing::error!("🔌🔑🔓⚠️ Decoding key test failed: {}", e);
-                    anyhow::bail!("Decoding key test failed");
-                }
-            }
-        }
-        Err(e) => {
-            tracing::error!("🔌🔑🔒⚠️ Encoding key test failed: {}", e);
-            anyhow::bail!("Encoding key test failed");
-        }
+    // Test JWT encode/decode process
+    tracing::info!("🔌🔑🔒 Testing JWT keys...");
+    if let Err(e) = jwt_key.self_test() {
+        tracing::error!("🔌🔑🔒⚠️ JWT key test failed: {}", e);
+        bail!("JWT key test failed");
     }
 
     let arc_jwt = Arc::new(jwt_key);
@@ -214,16 +139,9 @@ async fn entrypoint() -> anyhow::Result<()> {
     let rss_manager = showtimes_rss::manager::RSSManager::new(&redis_conn).await?;
 
     tracing::info!("🔌📅 Loading database...");
-    let mongo_conn = showtimes_db::create_connection(&config.database.mongodb).await?;
-
-    tracing::info!("🔌🪵 Loading ClickHouse events...");
-    let clickhouse_conn = showtimes_events::SHClickHouse::new(
-        &config.clickhouse.url,
-        &config.clickhouse.username,
-        config.clickhouse.password.as_deref(),
-    )
-    .await?;
-    clickhouse_conn.create_tables().await?;
+    let cipher = showtimes_db::encryption::Cipher::new(&config.encryption_key)
+        .map_err(|err| eyre!("encryption_key is wrong: {err}"))?;
+    let db = showtimes_db::create_connection(&config.database.postgres, &cipher).await?;
 
     // Initialize the filesystem
     tracing::info!("🔌📁 Loading filesystem...");
@@ -257,25 +175,26 @@ async fn entrypoint() -> anyhow::Result<()> {
             let dir_path = std::path::PathBuf::from(&local.path);
 
             if !dir_path.exists() {
-                anyhow::bail!("Local directory does not exist: {}", local.path);
+                bail!("Local directory does not exist: {}", local.path);
             }
 
             let local_fs = showtimes_fs::local::LocalFs::new(dir_path);
             showtimes_fs::FsPool::LocalFs(local_fs)
         }
         _ => {
-            anyhow::bail!("No storage configuration found");
+            bail!("No storage configuration found");
         }
     };
     fs.init().await?;
+    store_default_images(&fs).await?;
 
-    tracing::info!("🔌🔍 Loading search engine...");
-    let meili =
-        showtimes_search::create_connection(&config.meilisearch.url, &config.meilisearch.api_key)
-            .await?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return import::run(&args, &db, &fs, &rss_manager).await;
+    }
 
     tracing::info!("🔌🐍 Loading external metadata services...");
-    let anilist_provider = showtimes_metadata::AnilistProvider::new(true);
+    let anilist_provider = showtimes_metadata::AnilistProvider::new();
     let tmdb_provider = config
         .external
         .tmdb
@@ -288,24 +207,48 @@ async fn entrypoint() -> anyhow::Result<()> {
         .map(|api_key| Arc::new(showtimes_metadata::VndbProvider::new(api_key)));
 
     tracing::info!("🔌🚀 Loading GraphQL schema...");
-    let schema = crate::routes::graphql::create_schema(&mongo_conn.db);
+    let storage: state::StorageShared = Arc::new(fs);
+    let config = Arc::new(config);
+    let session = Arc::new(session_manager);
+    let discord = DiscordClient::new(&config.discord.client_id, &config.discord.client_secret)
+        .with_bot_token(config.discord.bot_token.clone());
+    let discord = Arc::new(discord);
+
+    let passkeys = showtimes_session::passkey::Passkeys::new(&config.ui_url)
+        .map_err(|err| eyre!("ui_url is wrong: {err}"))?;
+    let ui_origin = HeaderValue::from_str(passkeys.origin())?;
+    let mut schema = routes::graphql::create_schema(&db)
+        .data(passkeys)
+        .data(cipher)
+        .data(storage.clone())
+        .data(config.clone())
+        .data(session.clone())
+        .data(discord.clone())
+        .data(Arc::new(anilist_provider));
+    if let Some(email) = &config.email {
+        let mailer = showtimes_session::mail::Mailer::new(email, &config.ui_url)
+            .map_err(|err| eyre!("The [email] configuration is wrong: {err}"))?;
+        schema = schema.data(mailer);
+    }
+    if let Some(tmdb_provider) = tmdb_provider {
+        schema = schema.data(tmdb_provider);
+    }
+    if let Some(vndb_provider) = vndb_provider {
+        schema = schema.data(vndb_provider);
+    }
 
     tracing::info!("🔌 Initializing state...");
-    let state = state::ShowtimesState {
-        db: mongo_conn.db,
-        storage: Arc::new(fs),
-        meili,
-        config: Arc::new(config.clone()),
-        schema,
-        session: Arc::new(Mutex::new(session_manager)),
+    let shared_state = Arc::new(state::ShowtimesState {
+        db,
+        storage,
+        config: config.clone(),
+        schema: schema.finish(),
+        session,
+        ui_origin: ui_origin.clone(),
         jwt: arc_jwt,
-        rss_manager: Arc::new(Mutex::new(rss_manager)),
-        anilist_provider: Arc::new(Mutex::new(anilist_provider)),
-        tmdb_provider,
-        vndb_provider,
-        clickhouse: Arc::new(clickhouse_conn),
-    };
-    let shared_state = Arc::new(state);
+        discord,
+        rss_manager: Arc::new(rss_manager),
+    });
 
     tracing::info!("🚀 Starting server...");
     let app = Router::new()
@@ -315,12 +258,16 @@ async fn entrypoint() -> anyhow::Result<()> {
             GRAPHQL_ROUTE,
             get(routes::graphql::graphql_playground)
                 .post(routes::graphql::graphql_handler)
-                .layer(onion::GraphQLRequestLimit::new()),
+                .layer(RequestBodyLimitLayer::new(MAX_REQUEST_SIZE)),
         )
         .route(GRAPHQL_WS_ROUTE, get(routes::graphql::graphql_ws_handler))
         .route("/_/schema.graphql", get(routes::graphql::graphql_sdl))
         .route("/_/health", get(|| async { "OK" }))
         .route("/images/{id}/{filename}", get(routes::image::image_by_id))
+        .route(
+            "/invalids/{id}/{filename}",
+            get(routes::image::default_image),
+        )
         .route(
             "/images/{parent_id}/{id}/{filename}",
             get(routes::image::image_by_id),
@@ -332,7 +279,8 @@ async fn entrypoint() -> anyhow::Result<()> {
         .layer(TraceLayer::new_for_http())
         .layer(
             CorsLayer::new()
-                .allow_origin(tower_http::cors::Any)
+                .allow_origin(ui_origin)
+                .allow_credentials(true)
                 .allow_methods(vec![
                     // GET/POST for GraphQL stuff
                     axum::http::Method::GET,
@@ -344,7 +292,7 @@ async fn entrypoint() -> anyhow::Result<()> {
                     // CONNECT for other stuff
                     axum::http::Method::CONNECT,
                 ])
-                .allow_headers(tower_http::cors::Any),
+                .allow_headers([axum::http::header::CONTENT_TYPE]),
         )
         .with_state(Arc::clone(&shared_state));
 
@@ -357,52 +305,14 @@ async fn entrypoint() -> anyhow::Result<()> {
     .await?;
 
     // Start tasks
-    tracing::info!("⚡ Preparing task scheduler...");
-    let mut active_jobs: Vec<uuid::Uuid> = Vec::new();
-    let mut scheduler = JobScheduler::new().await?;
+    let mut background = JoinSet::new();
     if config.rss.enabled {
-        let standard_dur = Duration::from_secs(config.rss.standard.unwrap_or(60 * 5).into());
-        let premium_dur = Duration::from_secs(config.rss.premium.unwrap_or(60 * 2).into());
-
-        let cloned_state = Arc::clone(&shared_state);
-        let job_rss_standard = Job::new_repeated_async(standard_dur, move |_uuid, _lock| {
-            Box::pin({
-                let value = cloned_state.clone();
-                async move {
-                    match tasks_rss_standard(value).await {
-                        Ok(_) => (),
-                        Err(e) => {
-                            tracing::error!("RSS standard task failed: {}", e);
-                        }
-                    }
-                }
-            })
-        })?;
-
-        let cloned_state = Arc::clone(&shared_state);
-        let job_rss_premium = Job::new_repeated_async(premium_dur, move |_uuid, _lock| {
-            Box::pin({
-                let value = cloned_state.clone();
-                async move {
-                    match tasks_rss_premium(value).await {
-                        Ok(_) => (),
-                        Err(e) => {
-                            tracing::error!("RSS premium task failed: {}", e);
-                        }
-                    }
-                }
-            })
-        })?;
-
-        let rss_std_uuid = scheduler.add(job_rss_standard).await?;
-        let rss_premi_uuid = scheduler.add(job_rss_premium).await?;
-
-        active_jobs.push(rss_std_uuid);
-        active_jobs.push(rss_premi_uuid);
+        tracing::info!("⚡ Starting RSS tasks...");
+        let standard = Duration::from_secs(config.rss.standard.unwrap_or(60 * 5).into());
+        let premium = Duration::from_secs(config.rss.premium.unwrap_or(60 * 2).into());
+        background.spawn(tasks::run_rss(shared_state.clone(), false, standard));
+        background.spawn(tasks::run_rss(shared_state.clone(), true, premium));
     }
-
-    tracing::info!("⚡ Starting task scheduler...");
-    scheduler.start().await?;
 
     // Spawn the axum server
     let local_addr = listener.local_addr()?;
@@ -413,16 +323,60 @@ async fn entrypoint() -> anyhow::Result<()> {
         GRAPHQL_ROUTE
     );
 
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .unwrap();
 
     // Stop tasks
-    tracing::info!("🔕 Shutting down task scheduler...");
-    shutdown_all_tasks(&mut scheduler, &active_jobs).await?;
+    tracing::info!("🔕 Stopping background tasks...");
+    background.shutdown().await;
 
     Ok(())
+}
+
+async fn load_jwt_signer(
+    config: &showtimes_shared::config::JwtSession,
+) -> color_eyre::Result<showtimes_session::signer::Signer> {
+    use showtimes_session::Algorithm;
+    use showtimes_shared::config::{JWTMode, JWTSHAMode};
+
+    let variant = config.variant.unwrap_or_default();
+    let algorithm = match (&config.mode, variant) {
+        (JWTMode::HMAC, JWTSHAMode::SHA256) => Algorithm::HS256,
+        (JWTMode::HMAC, JWTSHAMode::SHA384) => Algorithm::HS384,
+        (JWTMode::HMAC, JWTSHAMode::SHA512) => Algorithm::HS512,
+        (JWTMode::RSA, JWTSHAMode::SHA256) => Algorithm::RS256,
+        (JWTMode::RSA, JWTSHAMode::SHA384) => Algorithm::RS384,
+        (JWTMode::RSA, JWTSHAMode::SHA512) => Algorithm::RS512,
+        (JWTMode::RSAPSS, JWTSHAMode::SHA256) => Algorithm::PS256,
+        (JWTMode::RSAPSS, JWTSHAMode::SHA384) => Algorithm::PS384,
+        (JWTMode::RSAPSS, JWTSHAMode::SHA512) => Algorithm::PS512,
+        (JWTMode::ECDSA, JWTSHAMode::SHA256) => Algorithm::ES256,
+        // ES512 is not supported, as documented in the config
+        (JWTMode::ECDSA, JWTSHAMode::SHA384 | JWTSHAMode::SHA512) => Algorithm::ES384,
+        (JWTMode::EDDSA, _) => Algorithm::EdDSA,
+    };
+
+    if matches!(config.mode, JWTMode::HMAC) {
+        let secret = config.secret.as_ref().ok_or_eyre("JWT secret is missing")?;
+        return Ok(showtimes_session::signer::Signer::from_secret(
+            algorithm,
+            secret.as_bytes(),
+        )?);
+    }
+
+    let private_key = config.private_key.as_ref();
+    let private_key = private_key.ok_or_eyre("JWT private key is missing")?;
+    let public_key = config.public_key.as_ref();
+    let public_key = public_key.ok_or_eyre("JWT public key is missing")?;
+
+    Ok(showtimes_session::signer::Signer::from_pem(
+        algorithm,
+        &tokio::fs::read(private_key).await?,
+        &tokio::fs::read(public_key).await?,
+    )?)
 }
 
 async fn index() -> impl IntoResponse {

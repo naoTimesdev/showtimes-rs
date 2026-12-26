@@ -1,8 +1,5 @@
-use crate::impl_trait_model;
-
-use super::{IntegrationId, ShowModelHandler};
+use super::IntegrationId;
 use serde::{Deserialize, Serialize};
-use showtimes_shared::ulid_serializer;
 
 const DEFAULT_MESSAGE_DISPLAY: &str = ":newspaper::mega: | Rilisan Baru: **{title}**\n{link}";
 
@@ -108,10 +105,9 @@ impl Default for RSSFeedDisplay {
 }
 
 /// A model to hold RSS information for a server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct RSSFeed {
     /// The RSS feed ID
-    #[serde(with = "ulid_serializer")]
     pub id: showtimes_shared::ulid::Ulid,
     /// RSS feed URL
     pub url: url::Url,
@@ -126,30 +122,17 @@ pub struct RSSFeed {
     /// Last E-Tag of the RSS feed
     pub etag: Option<String>,
     /// The feed creator (server ID)
-    #[serde(with = "ulid_serializer")]
     pub creator: showtimes_shared::ulid::Ulid,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    _id: Option<mongodb::bson::oid::ObjectId>,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub created: jiff::Timestamp,
-    #[serde(
-        with = "showtimes_shared::bson_datetime_jiff_timestamp",
-        default = "jiff::Timestamp::now"
-    )]
     pub updated: jiff::Timestamp,
 }
-
-impl_trait_model!(RSSFeed, "ShowtimesRSSFeed", _id, updated);
 
 impl RSSFeed {
     /// Create a new simple RSS feed
     pub fn new(url: url::Url, creator: showtimes_shared::ulid::Ulid) -> Self {
         let cur_time = jiff::Timestamp::now();
         Self {
-            id: showtimes_shared::ulid::Ulid::new(),
+            id: showtimes_shared::ulid_serializer::default(),
             url,
             integrations: Vec::new(),
             enabled: true,
@@ -157,7 +140,6 @@ impl RSSFeed {
             last_mod: None,
             etag: None,
             creator,
-            _id: None,
             created: cur_time,
             updated: cur_time,
         }

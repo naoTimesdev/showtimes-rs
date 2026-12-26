@@ -1,23 +1,37 @@
-use std::sync::{Arc, OnceLock};
+use std::{
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    sync::{Arc, OnceLock},
+};
 
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
+use aws_lc_rs::{
+    constant_time::verify_slices_are_equal,
+    digest::{SHA256, digest},
+};
 use axum::{
-    extract::{State, WebSocketUpgrade},
-    http::HeaderMap,
+    extract::{ConnectInfo, State, WebSocketUpgrade},
+    http::{
+        HeaderMap, HeaderValue,
+        header::{COOKIE, ORIGIN, SET_COOKIE},
+    },
     response::{Html, IntoResponse, Response},
 };
-use showtimes_db::DatabaseShared;
+use showtimes_db::{DatabaseShared, m::User, users};
 use showtimes_gql_common::{
-    ALL_WEBSOCKET_PROTOCOLS, Data as GQLData, Error as GQLError, GQLDataLoaderWhere, GQLErrorCode,
-    GQLResponse, GQLServerError, GraphiQLSource, data_loader, graphiql_plugin_explorer,
+    ALL_WEBSOCKET_PROTOCOLS, ClientIp, Data as GQLData, DbErrorExt, Error, GQLErrorCode,
+    GQLErrorExt, GQLResponse, Result as GQLResult, SchemaBuilder, cookies::LoginCookies,
+    data_loader, errors::GQLError,
 };
 use showtimes_gql_mutations::MutationRoot;
 use showtimes_gql_queries::QueryRoot;
 use showtimes_gql_subscriptions::SubscriptionRoot;
-use showtimes_session::{manager::SessionKind, oauth2::discord::DiscordClient};
-use showtimes_shared::Config;
+use showtimes_session::{
+    ShowtimesAudience, ShowtimesUserSession,
+    manager::{SessionError, SessionKind},
+};
+use showtimes_shared::{Config, ulid::Ulid};
 
-use crate::state::SharedShowtimesState;
+use crate::state::{SharedShowtimesState, ShowtimesState};
 
 /// The main schema for our GraphQL server.
 ///
@@ -27,42 +41,36 @@ pub type ShowtimesGQLSchema =
 pub const GRAPHQL_ROUTE: &str = "/graphql";
 pub const GRAPHQL_WS_ROUTE: &str = "/graphql/ws";
 
-static DISCORD_CLIENT: OnceLock<Arc<DiscordClient>> = OnceLock::new();
-static STUBBED_OWNER: OnceLock<showtimes_db::m::User> = OnceLock::new();
+static STUBBED_OWNER: OnceLock<User> = OnceLock::new();
 static GRAPHQL_SDL: OnceLock<String> = OnceLock::new();
 
-/// Create the GraphQL schema
-pub fn create_schema(db_pool: &DatabaseShared) -> ShowtimesGQLSchema {
+/// Start building the GraphQL schema.
+///
+/// Everything that is the same for each request belongs in here.
+pub fn create_schema(
+    db_pool: &DatabaseShared,
+) -> SchemaBuilder<QueryRoot, MutationRoot, SubscriptionRoot> {
     showtimes_gql_common::Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
-        .data(showtimes_gql_common::DataLoader::new(
-            data_loader::UserDataLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(showtimes_gql_common::DataLoader::new(
-            data_loader::ProjectDataLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(showtimes_gql_common::DataLoader::new(
-            data_loader::ServerDataLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(showtimes_gql_common::DataLoader::new(
-            data_loader::ServerSyncLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(showtimes_gql_common::DataLoader::new(
-            data_loader::ServerInviteLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(showtimes_gql_common::DataLoader::new(
-            data_loader::RSSFeedLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .data(showtimes_gql_common::DataLoader::new(
-            data_loader::ServerPremiumLoader::new(db_pool),
-            tokio::spawn,
-        ))
-        .finish()
+        .data(db_pool.clone())
+        .data(data_loader::start(data_loader::UserDataLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::ProjectDataLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::ServerDataLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::ServerSyncLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::ServerInviteLoader::new(
+            db_pool,
+        )))
+        .data(data_loader::start(data_loader::RSSFeedLoader::new(db_pool)))
+        .data(data_loader::start(data_loader::ServerPremiumLoader::new(
+            db_pool,
+        )))
 }
 
 pub async fn graphql_sdl(State(state): State<SharedShowtimesState>) -> impl IntoResponse {
@@ -76,15 +84,14 @@ pub async fn graphql_sdl(State(state): State<SharedShowtimesState>) -> impl Into
 }
 
 pub async fn graphql_playground() -> impl IntoResponse {
-    let plugins = vec![graphiql_plugin_explorer()];
-    let source = GraphiQLSource::build()
-        .endpoint(GRAPHQL_ROUTE)
-        .subscription_endpoint(GRAPHQL_WS_ROUTE)
-        .plugins(&plugins)
-        .title("GraphiQL Playground")
-        .finish();
+    Html(include_str!("../../assets/graphiql.html"))
+}
 
-    Html(source)
+/// Check for the master key, in the same time for every wrong token
+fn is_master_key(token: &str, config: &Config) -> bool {
+    // The comparison returns early for another length, hashes always have the same one
+    let [token, expected] = [token, &config.master_key].map(|key| digest(&SHA256, key.as_bytes()));
+    verify_slices_are_equal(token.as_ref(), expected.as_ref()).is_ok()
 }
 
 fn get_token_or_bearer(headers: &HeaderMap, config: &Config) -> Option<(SessionKind, String)> {
@@ -96,7 +103,7 @@ fn get_token_or_bearer(headers: &HeaderMap, config: &Config) -> Option<(SessionK
                     .map(|token| (SessionKind::Bearer, token.to_string()))
             } else if value.starts_with("Token ") {
                 value.strip_prefix("Token ").map(|token| {
-                    if token == config.master_key {
+                    if is_master_key(token, config) {
                         (SessionKind::MasterKey, token.to_string())
                     } else {
                         (SessionKind::APIKey, token.to_string())
@@ -109,14 +116,101 @@ fn get_token_or_bearer(headers: &HeaderMap, config: &Config) -> Option<(SessionK
     })
 }
 
-fn get_orchestrator(headers: &HeaderMap) -> showtimes_gql_common::Orchestrator {
-    match headers.get("x-orchestrator") {
-        None => showtimes_gql_common::Orchestrator::Standalone,
-        Some(value) => match value.to_str() {
-            Ok(header) => showtimes_gql_common::Orchestrator::from_header(Some(header)),
-            Err(_) => showtimes_gql_common::Orchestrator::Standalone,
-        },
+/// Get the user that a service with the master key acts for.
+///
+/// The header is either `ID <ULID>` or `Discord <Discord ID>`. Someone unknown is a user without
+/// any access, and a header that makes no sense is refused: it must never fall back to the Owner.
+async fn load_orchestrated_user(db: &DatabaseShared, header: &HeaderValue) -> GQLResult<User> {
+    let header = header.to_str().ok().and_then(|h| h.split_once(' '));
+    match header {
+        Some(("ID", id)) => {
+            let id = Ulid::from_string(id).extend_error(GQLErrorCode::ParseUlidError, |_| {})?;
+            let user = users::find_by_ids(db, &[id])
+                .await
+                .db_error(GQLErrorCode::UserRequestFails)?
+                .pop();
+            Ok(user.unwrap_or_else(|| User::stub_with_id(id)))
+        }
+        Some(("Discord", id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
+            let user = users::find_by_discord_ids(db, &[id.to_string()])
+                .await
+                .db_error(GQLErrorCode::UserRequestFails)?
+                .pop();
+            Ok(user.unwrap_or_else(|| User::stub_with_discord_id(id)))
+        }
+        _ => GQLError::new(
+            "Invalid X-Orchestrator header",
+            GQLErrorCode::InvalidRequest,
+        )
+        .into(),
     }
+}
+
+/// Get the user behind a session
+async fn load_user(state: &ShowtimesState, session: &ShowtimesUserSession) -> GQLResult<User> {
+    let metadata = session.get_claims().get_metadata();
+    let user = match session.get_claims().get_audience() {
+        ShowtimesAudience::User => {
+            let id =
+                Ulid::from_string(metadata).extend_error(GQLErrorCode::ParseUlidError, |_| {})?;
+            users::find_by_ids(&state.db, &[id]).await
+        }
+        ShowtimesAudience::APIKey => {
+            let key = showtimes_shared::APIKey::from_string(metadata)
+                .extend_error(GQLErrorCode::ParseAPIKeyError, |_| {})?;
+            users::find_by_api_keys(&state.db, &[key]).await
+        }
+        ShowtimesAudience::MasterKey => {
+            return Ok(STUBBED_OWNER.get_or_init(User::stub_owner).clone());
+        }
+        _ => {
+            return GQLError::new(
+                "Invalid audience type for this session",
+                GQLErrorCode::UserInvalidAudience,
+            )
+            .into();
+        }
+    };
+
+    user.db_error(GQLErrorCode::UserRequestFails)?
+        .pop()
+        .ok_or_else(|| GQLError::new("User not found", GQLErrorCode::UserNotFound).into())
+}
+
+/// Get the user that makes this request
+async fn load_request_user(
+    state: &ShowtimesState,
+    session: &ShowtimesUserSession,
+    headers: &HeaderMap,
+) -> GQLResult<User> {
+    match headers.get("x-orchestrator") {
+        None => load_user(state, session).await,
+        Some(header) if session.get_claims().get_audience() == ShowtimesAudience::MasterKey => {
+            load_orchestrated_user(&state.db, header).await
+        }
+        Some(_) => GQLError::new(
+            "X-Orchestrator needs the master key",
+            GQLErrorCode::UserInsufficientPrivilege,
+        )
+        .into(),
+    }
+}
+
+/// The address to limit login attempts by
+fn client_ip(peer: SocketAddr, headers: &HeaderMap, trusted_proxy: bool) -> ClientIp {
+    // Clients can send this header too, only the last entry is from our proxy
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .filter(|_| trusted_proxy)
+        .and_then(|value| value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
+    let ip: IpAddr = forwarded.unwrap_or(peer.ip()).to_canonical();
+    ClientIp(match ip {
+        IpAddr::V4(ip) => ip.to_string(),
+        // One person has a whole /64 of these
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).to_string(),
+    })
 }
 
 /// The main GraphQL handler
@@ -124,122 +218,100 @@ fn get_orchestrator(headers: &HeaderMap) -> showtimes_gql_common::Orchestrator {
 /// This handler will handle all GraphQL requests, it will also handle the authentication
 pub async fn graphql_handler(
     State(state): State<SharedShowtimesState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     req: GraphQLRequest,
 ) -> GraphQLResponse {
-    let mut req = req.into_inner();
-    req = req.data(state.db.clone());
-    req = req.data(state.config.clone());
+    let ip = client_ip(peer, &headers, state.config.trusted_proxy);
+    let mut req = req.into_inner().data(ip);
 
-    let discord_client = DISCORD_CLIENT.get_or_init(|| {
-        Arc::new(DiscordClient::new(
-            state.config.discord.client_id.clone(),
-            state.config.discord.client_secret.clone(),
-        ))
-    });
-
-    req = req.data(discord_client.clone());
-    req = req.data(state.meili.clone());
-    req = req.data(state.clickhouse.clone());
-    req = req.data(state.session.clone());
-    req = req.data(state.jwt.clone());
-    req = req.data(state.storage.clone());
-    req = req.data(state.anilist_provider.clone());
-    if let Some(tmdb_provider) = state.tmdb_provider.as_ref() {
-        req = req.data(tmdb_provider.clone());
-    }
-    if let Some(vndb_provider) = state.vndb_provider.as_ref() {
-        req = req.data(vndb_provider.clone());
-    }
-
+    let mut refreshed = None;
     if let Some((kind, token)) = get_token_or_bearer(&headers, &state.config) {
-        match state.session.lock().await.get_session(token, kind).await {
-            Ok(session) => {
-                tracing::debug!("Got session: {:?}", session);
-                // Always provide user info
-                match load_authenticated_user(&session, &state.db).await {
-                    Ok(user) => {
-                        req = req.data(session.get_claims().clone());
-                        req = req.data(session);
-                        req = req.data(user);
-                    }
-                    Err(err) => {
-                        tracing::error!("Error loading authenticated user: {:?}", &err);
-                        return GraphQLResponse::from(err);
-                    }
-                }
-            }
+        match state.session.get_session(token, kind).await {
+            Ok(session) => match load_request_user(&state, &session, &headers).await {
+                Ok(user) => req = req.data(session).data(user),
+                Err(err) => return error_response(err),
+            },
             Err(err) => {
-                tracing::error!("Error getting session: {:?}", err);
+                tracing::error!("Error getting session: {err}");
             }
         }
-    };
-
-    // Set orchestrator
-    req = req.data(get_orchestrator(&headers));
-
-    // Check for x-refresh-token header
-    let mut active_refresh = None;
-    if let Some(refresh_token) = headers.get("x-refresh-token")
-        && let Ok(real_token) = refresh_token.to_str()
-    {
-        let session = state
-            .session
-            .lock()
-            .await
-            .get_refresh_session(real_token)
-            .await;
-
-        match session {
-            Ok((refresh_session, current_token)) => {
-                tracing::debug!("Got refresh session: {:?}", &refresh_session);
-                req = req.data(refresh_session.clone());
-                active_refresh = Some((refresh_session, current_token));
+    } else if let Some(cookies) = login_cookies(&headers, &state.ui_origin) {
+        let session = match &cookies.session {
+            Some(token) => state.session.get_session(token, SessionKind::Bearer).await,
+            None => Err(SessionError::SessionNotFound),
+        };
+        let session = match (session, &cookies.refresh) {
+            (Ok(session), _) => Some(session),
+            (Err(_), Some(refresh_token)) => {
+                let session = refresh_session(&state, refresh_token).await;
+                refreshed = session
+                    .as_ref()
+                    .map(|s| cookies.save_session(s.get_token()));
+                session
             }
-            Err(err) => {
-                tracing::error!("Error getting refresh session: {:?}", err);
+            (Err(_), None) => None,
+        };
+        if let Some(session) = session {
+            match load_user(&state, &session).await {
+                Ok(user) => req = req.data(session).data(user),
+                // Nobody can remove these cookies by hand, so the user has to be able to log in again
+                Err(err) => tracing::warn!("Ignored a login cookie: {}", err.message),
             }
         }
+        req = req.data(cookies);
     }
 
     let mut resp = state.schema.execute(req).await;
-    if resp.is_ok()
-        && let Some((refresh_session, _)) = active_refresh
+    // A login or logout in this request sets its own cookies
+    if let Some(cookie) = refreshed
+        && !resp.http_headers.contains_key(SET_COOKIE)
+        && let Ok(cookie) = HeaderValue::from_str(&cookie)
     {
-        let refreshed_data = showtimes_session::refresh_session(
-            refresh_session.get_token(),
-            &state.jwt,
-            state.config.jwt.get_expiration() as i64,
-        );
-
-        match refreshed_data {
-            Ok(session_claims) => {
-                match state
-                    .session
-                    .lock()
-                    .await
-                    .set_refresh_session(refresh_session.get_token(), session_claims.get_token())
-                    .await
-                {
-                    Err(err) => {
-                        tracing::error!("Failed to save refresh session: {}", err);
-                    }
-                    Ok(_) => {
-                        resp.http_headers.append(
-                            "x-refreshed-token",
-                            axum::http::HeaderValue::from_str(session_claims.get_token())
-                                .expect("Failed to serialize header value for refreshed token"),
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to refresh session: {}", e);
-            }
-        };
+        resp.http_headers.append(SET_COOKIE, cookie);
     }
 
     resp.into()
+}
+
+/// The login cookies, if the UI made this request.
+///
+/// Browsers also send them along with requests of other sites, but they always tell where a POST
+/// request comes from.
+fn login_cookies(headers: &HeaderMap, ui_origin: &HeaderValue) -> Option<LoginCookies> {
+    let secure = ui_origin.as_bytes().starts_with(b"https:");
+    let cookies = headers.get_all(COOKIE).iter();
+    (headers.get(ORIGIN) == Some(ui_origin))
+        .then(|| LoginCookies::new(cookies.filter_map(|value| value.to_str().ok()), secure))
+}
+
+/// Replace the session that belongs to this refresh token with a new one
+async fn refresh_session(
+    state: &ShowtimesState,
+    refresh_token: &str,
+) -> Option<ShowtimesUserSession> {
+    let refresh = async {
+        state.session.get_refresh_session(refresh_token).await?;
+        let session = showtimes_session::refresh_session(
+            refresh_token,
+            &state.jwt,
+            state.config.jwt.get_expiration() as i64,
+        )?;
+        let token = session.get_token();
+        state
+            .session
+            .set_session(token, session.get_claims())
+            .await?;
+        state
+            .session
+            .set_refresh_session(refresh_token, token)
+            .await?;
+        color_eyre::Result::<_>::Ok(session)
+    };
+    refresh
+        .await
+        .inspect_err(|err| tracing::warn!("A session was not refreshed: {err}"))
+        .ok()
 }
 
 /// Websocket handler for GraphQL
@@ -265,236 +337,116 @@ async fn on_ws_init(
     state: SharedShowtimesState,
     headers: HeaderMap,
     value: serde_json::Value,
-) -> Result<GQLData, GQLError> {
-    #[derive(serde::Deserialize)]
-    struct Payload {
-        token: String,
-    }
+) -> GQLResult<GQLData> {
+    // Browsers cannot set headers on a websocket, so the token can also be in the payload
+    let from_payload = value.get("token").and_then(|token| token.as_str());
+    let credentials = match from_payload {
+        Some(token) if is_master_key(token, &state.config) => {
+            Some((SessionKind::MasterKey, token.to_string()))
+        }
+        Some(token) if showtimes_shared::APIKey::from_string(token).is_ok() => {
+            Some((SessionKind::APIKey, token.to_string()))
+        }
+        Some(token) => Some((SessionKind::Bearer, token.to_string())),
+        None => get_token_or_bearer(&headers, &state.config),
+    };
+    let Some((kind, token)) = credentials else {
+        // Close/deny the connection
+        return GQLError::new(
+            "No token found in payload or header",
+            GQLErrorCode::Unauthorized,
+        )
+        .into();
+    };
+
+    let session = state
+        .session
+        .get_session(token, kind)
+        .await
+        .extend_error(GQLErrorCode::InvalidToken, |_| {})?;
+    let user = load_request_user(&state, &session, &headers).await?;
 
     let mut data = GQLData::default();
-
-    match serde_json::from_value::<Payload>(value) {
-        Ok(payload) => {
-            // If master key, format is MasterKey
-            let session_kind = if payload.token == state.config.master_key {
-                SessionKind::MasterKey
-            } else if payload.token.starts_with("nsh_") {
-                // Try parse API key, if fails then assume bearer
-                showtimes_shared::APIKey::from_string(&payload.token)
-                    .map(|_| SessionKind::APIKey)
-                    .ok()
-                    .unwrap_or(SessionKind::Bearer)
-            } else {
-                SessionKind::Bearer
-            };
-
-            match state
-                .session
-                .lock()
-                .await
-                .get_session(payload.token, session_kind)
-                .await
-            {
-                Ok(session) => {
-                    tracing::debug!("[WS] Got session (from payload): {:?}", session);
-                    data.insert(session.get_claims().clone());
-                    data.insert(session);
-                }
-                Err(err) => {
-                    tracing::error!("[WS] Error getting session (from payload): {:?}", err);
-                    return Err(GQLError::new(format!(
-                        "Error validating token session: {err}"
-                    )));
-                }
-            }
-        }
-        _ => {
-            match get_token_or_bearer(&headers, &state.config) {
-                Some((kind, token)) => {
-                    match state.session.lock().await.get_session(token, kind).await {
-                        Ok(session) => {
-                            tracing::debug!("[WS] Got session (from header): {:?}", session);
-                            data.insert(session.get_claims().clone());
-                            data.insert(session);
-                        }
-                        Err(err) => {
-                            tracing::error!("[WS] Error getting session (from header): {:?}", err);
-                            return Err(GQLError::new(format!(
-                                "Error validating token session: {err}"
-                            )));
-                        }
-                    }
-                }
-                _ => {
-                    tracing::error!("[WS] No token found in payload or header");
-                    // Close/deny the connection
-                    return Err(GQLError::new("No token found in payload or header"));
-                }
-            }
-        }
-    }
-
-    data.insert(state.db.clone());
-    data.insert(state.config.clone());
-
-    let discord_client = DISCORD_CLIENT.get_or_init(|| {
-        Arc::new(DiscordClient::new(
-            state.config.discord.client_id.clone(),
-            state.config.discord.client_secret.clone(),
-        ))
-    });
-
-    data.insert(discord_client.clone());
-    data.insert(state.meili.clone());
-    data.insert(state.clickhouse.clone());
-    data.insert(state.session.clone());
-    data.insert(state.storage.clone());
-    data.insert(state.anilist_provider.clone());
-    if let Some(tmdb_provider) = state.tmdb_provider.as_ref() {
-        data.insert(tmdb_provider.clone());
-    }
-    if let Some(vndb_provider) = state.vndb_provider.as_ref() {
-        data.insert(vndb_provider.clone());
-    }
-
+    data.insert(session);
+    data.insert(user);
     Ok(data)
 }
 
-async fn load_authenticated_user(
-    session: &showtimes_session::ShowtimesUserSession,
-    database: &DatabaseShared,
-) -> Result<showtimes_db::m::User, GQLResponse> {
-    let user_db = showtimes_db::UserHandler::new(database);
-
-    let audience = session.get_claims().get_audience();
-
-    let load_method = match audience {
-        showtimes_session::ShowtimesAudience::User => {
-            // load as ULID
-            let user_id =
-                showtimes_shared::ulid::Ulid::from_string(session.get_claims().get_metadata())
-                    .map_err(|e| {
-                        // make error
-                        let gql_error = showtimes_gql_common::errors::GQLError::new(
-                            e.to_string(),
-                            GQLErrorCode::ParseUlidError,
-                        )
-                        .extend(|e| {
-                            e.set("value", session.get_claims().get_metadata());
-                            e.set("audience", audience.to_string());
-                        })
-                        .build();
-
-                        error_to_gql_response(gql_error)
-                    })?;
-
-            user_db
-                .find_by(showtimes_db::mongodb::bson::doc! {
-                    "id": user_id.to_string(),
-                })
-                .await
-                .map_err(|e| {
-                    // make error
-                    let gql_error = showtimes_gql_common::errors::GQLError::new(
-                        e.to_string(),
-                        GQLErrorCode::UserRequestFails,
-                    )
-                    .extend(|e| {
-                        e.set("id", user_id.to_string());
-                        e.set("audience", audience.to_string());
-                        e.set("where", GQLDataLoaderWhere::UserLoaderId);
-                    })
-                    .build();
-
-                    error_to_gql_response(gql_error)
-                })?
-        }
-        showtimes_session::ShowtimesAudience::APIKey => {
-            let api_key_raw = session.get_claims().get_metadata();
-            let api_key = showtimes_shared::APIKey::try_from(api_key_raw).map_err(|e| {
-                // make error
-                let gql_error = showtimes_gql_common::errors::GQLError::new(
-                    e.to_string(),
-                    GQLErrorCode::ParseAPIKeyError,
-                )
-                .extend(|e| {
-                    e.set("value", api_key_raw);
-                    e.set("audience", audience.to_string());
-                })
-                .build();
-
-                error_to_gql_response(gql_error)
-            })?;
-
-            user_db
-                .find_by(showtimes_db::mongodb::bson::doc! {
-                    "api_key.key": api_key.to_string(),
-                })
-                .await
-                .map_err(|e| {
-                    // make error
-                    let gql_error = showtimes_gql_common::errors::GQLError::new(
-                        e.to_string(),
-                        GQLErrorCode::UserRequestFails,
-                    )
-                    .extend(|e| {
-                        e.set("id", api_key.to_string());
-                        e.set("audience", audience.to_string());
-                        e.set("where", GQLDataLoaderWhere::UserLoaderAPIKey);
-                    })
-                    .build();
-
-                    error_to_gql_response(gql_error)
-                })?
-        }
-        showtimes_session::ShowtimesAudience::MasterKey => {
-            let result = STUBBED_OWNER.get_or_init(|| {
-                showtimes_db::m::User::stub_owner(session.get_claims().get_metadata())
-            });
-
-            Some(result.clone())
-        }
-        _ => {
-            let gql_error = showtimes_gql_common::errors::GQLError::new(
-                "Invalid audience type for this session",
-                GQLErrorCode::UserInvalidAudience,
-            )
-            .extend(|e| {
-                e.set("value", session.get_claims().get_metadata());
-                e.set("audience", audience.to_string());
-            })
-            .build();
-
-            return Err(error_to_gql_response(gql_error));
-        }
-    };
-
-    match load_method {
-        Some(user) => Ok(user),
-        None => {
-            let gql_error = showtimes_gql_common::errors::GQLError::new(
-                "User not found",
-                GQLErrorCode::UserNotFound,
-            )
-            .extend(|e| {
-                e.set("id", session.get_claims().get_metadata());
-                e.set("audience", audience.to_string());
-            })
-            .build();
-
-            Err(error_to_gql_response(gql_error))
-        }
-    }
+fn error_response(error: Error) -> GraphQLResponse {
+    GQLResponse::from_errors(vec![error.into_server_error(Default::default())]).into()
 }
 
-fn error_to_gql_response(error: GQLError) -> GQLResponse {
-    let srv_error = GQLServerError {
-        message: error.message,
-        source: error.source,
-        locations: vec![],
-        path: vec![],
-        extensions: error.extensions,
-    };
+#[cfg(test)]
+mod tests {
+    use axum::http::header::AUTHORIZATION;
 
-    GQLResponse::from_errors(vec![srv_error])
+    use super::*;
+
+    #[test]
+    fn only_the_whole_master_key_is_accepted() {
+        let example = include_str!("../../../config.toml.example");
+        let config: Config = toml::from_str(example).unwrap();
+        let kind = |value: &str| {
+            let headers = HeaderMap::from_iter([(AUTHORIZATION, value.parse().unwrap())]);
+            get_token_or_bearer(&headers, &config).map(|(kind, _)| kind)
+        };
+        assert!(matches!(
+            kind("Token masterkey"),
+            Some(SessionKind::MasterKey)
+        ));
+        for wrong in ["", "masterke", "masterkez", "masterkey1", "Masterkey"] {
+            let found = kind(&format!("Token {wrong}"));
+            assert!(matches!(found, Some(SessionKind::APIKey)), "{wrong}");
+        }
+        assert!(matches!(
+            kind("Bearer masterkey"),
+            Some(SessionKind::Bearer)
+        ));
+    }
+
+    #[test]
+    fn only_the_ui_can_use_the_login_cookies() {
+        let ui = HeaderValue::from_static("https://panel.example.com");
+        let mut headers = HeaderMap::new();
+        headers.insert(COOKIE, "__Host-naotimes-session=abc".parse().unwrap());
+        // Something that is not a browser, or an old one
+        assert!(login_cookies(&headers, &ui).is_none());
+        for other in [
+            "https://evil.example.com",
+            "https://panel.example.com.evil.test",
+            "http://panel.example.com",
+            "https://panel.example.com:8443",
+            "null",
+        ] {
+            headers.insert(ORIGIN, other.parse().unwrap());
+            assert!(login_cookies(&headers, &ui).is_none(), "{other}");
+        }
+        headers.insert(ORIGIN, ui.clone());
+        let cookies = login_cookies(&headers, &ui).unwrap();
+        assert_eq!(cookies.session.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn test_client_ip() {
+        let mut headers = HeaderMap::new();
+        let peer = "10.0.0.1:1234".parse().unwrap();
+        assert_eq!(client_ip(peer, &headers, true).0, "10.0.0.1");
+        headers.append("x-forwarded-for", "1.1.1.1, 2.2.2.2".parse().unwrap());
+        assert_eq!(client_ip(peer, &headers, true).0, "2.2.2.2");
+        assert_eq!(client_ip(peer, &headers, false).0, "10.0.0.1");
+        headers.append("x-forwarded-for", "2001:db8::1:2:3:4".parse().unwrap());
+        assert_eq!(client_ip(peer, &headers, true).0, "2001:db8::");
+        headers.append("x-forwarded-for", "nonsense".parse().unwrap());
+        assert_eq!(client_ip(peer, &headers, true).0, "10.0.0.1");
+    }
+
+    #[tokio::test]
+    async fn type_names_are_written_out() {
+        let db = showtimes_db::sqlx::PgPool::connect_lazy("postgres://localhost").unwrap();
+        let schema = super::create_schema(&db).finish().sdl();
+        assert!(schema.contains("scalar UlidGQL"));
+        // The library makes this from a name with GQL, so the type needs `name = "..."`
+        let wrong: Vec<_> = schema.lines().filter(|l| l.contains("Gql")).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }

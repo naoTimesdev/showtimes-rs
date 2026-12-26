@@ -1,31 +1,37 @@
 use async_graphql::{InputObject, dataloader::DataLoader};
 use showtimes_db::{
-    CollaborationInviteHandler, DatabaseShared,
-    m::{ServerCollaborationSyncTarget, UserKind},
-    mongodb::bson::doc,
+    DatabaseShared, collabs,
+    m::{
+        Project, ServerCollaborationInvite, ServerCollaborationInviteSource,
+        ServerCollaborationInviteTarget, ServerCollaborationSync, ServerCollaborationSyncTarget,
+        User, UserPrivilege,
+    },
+    projects,
 };
-use showtimes_search::SearchClientShared;
-
+use showtimes_events::m::{
+    CollabAcceptedEvent, CollabCreatedEvent, CollabRejectedEvent, CollabRetractedEvent, EventKind,
+    ProjectCreatedEvent,
+};
 use showtimes_gql_common::{
-    GQLErrorCode, OkResponse, UlidGQL,
+    DbErrorExt, GQLErrorCode, OkResponse, UlidGQL,
     data_loader::{ProjectDataLoader, ServerDataLoader, ServerInviteLoader, ServerSyncLoader},
     errors::GQLError,
 };
 use showtimes_gql_models::collaborations::{CollaborationInviteGQL, CollaborationSyncGQL};
+use showtimes_shared::ulid::Ulid;
 
-use crate::execute_search_events;
+use crate::{begin, events_by, push_collab_left, server_with_privilege};
 
-/// The user input object on what to update
-///
-/// All fields are optional
+/// The input to start a collaboration
 #[derive(InputObject)]
+#[graphql(name = "CollaborationRequestInputGQL")]
 pub struct CollaborationRequestInputGQL {
     /// The original project request
     project: UlidGQL,
     /// The target project request
     ///
-    /// If not provided, this will duplicate the original
-    /// project information into this server
+    /// If not provided, this is the one for the same series. Without any, accepting
+    /// this will duplicate the original project information into the target server
     #[graphql(name = "targetProject")]
     target_project: Option<UlidGQL>,
     /// The target server request
@@ -33,541 +39,328 @@ pub struct CollaborationRequestInputGQL {
     target_server: UlidGQL,
 }
 
-impl CollaborationRequestInputGQL {
-    fn dump_query(&self, ctx: &mut async_graphql::ErrorExtensionValues) {
-        ctx.set("project", self.project.to_string());
-        ctx.set("target_server", self.target_server.to_string());
-        if let Some(target) = &self.target_project {
-            ctx.set("target_project", target.to_string());
-        }
-    }
+fn project_not_found(id: Ulid) -> GQLError {
+    GQLError::new("Project not found", GQLErrorCode::ProjectNotFound)
+        .extend(|e| e.set("id", id.to_string()))
 }
 
-async fn check_permissions(
-    ctx: &async_graphql::Context<'_>,
-    user: &showtimes_db::m::User,
-    id: showtimes_shared::ulid::Ulid,
-) -> async_graphql::Result<showtimes_db::m::Server> {
-    let srv_loader = ctx.data_unchecked::<DataLoader<ServerDataLoader>>();
+fn invite_not_found(id: Ulid) -> GQLError {
+    GQLError::new(
+        "Collaboration invite not found",
+        GQLErrorCode::ServerInviteNotFound,
+    )
+    .extend(|e| e.set("id", id.to_string()))
+}
 
-    let srv = srv_loader.load_one(id).await?.ok_or_else(|| {
-        GQLError::new("Server not found", GQLErrorCode::ServerNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
-
-    let find_user = srv.owners.iter().find(|o| o.id == user.id);
-
-    match (find_user, user.kind) {
-        (Some(user), showtimes_db::m::UserKind::User) => {
-            // Check if we are allowed to do collaboration
-            if user.privilege < showtimes_db::m::UserPrivilege::Manager {
-                GQLError::new(
-                    "User not allowed to manage collaborations",
-                    GQLErrorCode::UserInsufficientPrivilege,
-                )
-                .extend(|e| {
-                    e.set("id", id.to_string());
-                    e.set("current", user.privilege.to_string());
-                    e.set(
-                        "required",
-                        showtimes_db::m::UserPrivilege::Manager.to_string(),
-                    );
-                    e.set("is_in_server", true);
-                })
-                .into()
-            } else {
-                Ok(srv)
-            }
-        }
-        (None, showtimes_db::m::UserKind::User) => GQLError::new(
-            "User not allowed to manage collaborations",
-            GQLErrorCode::UserInsufficientPrivilege,
-        )
-        .extend(|e| {
-            e.set("id", id.to_string());
-            e.set("is_in_server", false);
-        })
-        .into(),
-        _ => {
-            // Allow anyone to manage collaboration
-            Ok(srv)
-        }
-    }
+fn sync_not_found(id: Ulid) -> GQLError {
+    GQLError::new(
+        "Collaboration sync not found",
+        GQLErrorCode::ServerSyncNotFound,
+    )
+    .extend(|e| e.set("id", id.to_string()))
 }
 
 pub async fn mutate_collaborations_initiate(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     input: CollaborationRequestInputGQL,
 ) -> async_graphql::Result<CollaborationInviteGQL> {
-    let prj_loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-    let db = ctx.data_unchecked::<DatabaseShared>();
-    let meili = ctx.data_unchecked::<SearchClientShared>();
+    let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
+    let project = loader
+        .load_one(*input.project)
+        .await?
+        .ok_or_else(|| project_not_found(*input.project))?;
 
-    let project = prj_loader.load_one(*input.project).await?.ok_or_else(|| {
-        GQLError::new("Project not found", GQLErrorCode::ProjectNotFound)
-            .extend(|e| e.set("id", input.project.to_string()))
-    })?;
+    server_with_privilege(ctx, user, project.creator, UserPrivilege::Manager).await?;
 
-    check_permissions(ctx, &user, project.creator).await?;
-
-    let target_proj_id = match input.target_project {
-        Some(target) => match prj_loader.load_one(*target).await? {
-            Some(prj) => {
-                if prj.creator != *input.target_server {
-                    return GQLError::new(
-                        "Target project has invalid owner",
-                        GQLErrorCode::ProjectInvalidOwner,
-                    )
-                    .extend(|e| {
-                        e.set("id", target.to_string());
-                        e.set("server", input.target_server.to_string());
-                        e.set("project_server", prj.creator.to_string());
-                    })
+    let target = match input.target_project {
+        Some(target) => {
+            let target_project = loader
+                .load_one(*target)
+                .await?
+                .ok_or_else(|| project_not_found(*target))?;
+            if target_project.creator != *input.target_server {
+                return GQLError::new(
+                    "Target project has invalid owner",
+                    GQLErrorCode::ProjectInvalidOwner,
+                )
+                .extend(|e| {
+                    e.set("id", target.to_string());
+                    e.set("server", input.target_server.to_string());
+                })
+                .into();
+            }
+            ServerCollaborationInviteTarget::new_with_project(*input.target_server, *target)
+        }
+        None => {
+            let servers = ctx.data_unchecked::<DataLoader<ServerDataLoader>>();
+            if servers.load_one(*input.target_server).await?.is_none() {
+                return GQLError::new("Target server not found", GQLErrorCode::ServerNotFound)
+                    .extend(|e| e.set("id", input.target_server.to_string()))
                     .into();
-                } else {
-                    Some(prj.id)
+            }
+            let db = ctx.data_unchecked::<DatabaseShared>();
+            match projects::find_same(db, *input.target_server, &project)
+                .await
+                .db_error(GQLErrorCode::ProjectRequestFails)?
+            {
+                Some(same) => {
+                    ServerCollaborationInviteTarget::new_with_project(*input.target_server, same)
                 }
+                None => ServerCollaborationInviteTarget::new(*input.target_server),
             }
-            None => {
-                return GQLError::new("Target project not found", GQLErrorCode::ProjectNotFound)
-                    .extend(|e| {
-                        e.set("id", target.to_string());
-                        e.set("server", input.target_server.to_string());
-                    })
-                    .into();
-            }
-        },
-        None => None,
+        }
     };
 
-    let source_invite =
-        showtimes_db::m::ServerCollaborationInviteSource::new(project.creator, project.id);
-    let target_invite = match target_proj_id {
-        Some(target) => showtimes_db::m::ServerCollaborationInviteTarget::new_with_project(
-            *input.target_server,
-            target,
-        ),
-        None => showtimes_db::m::ServerCollaborationInviteTarget::new(*input.target_server),
-    };
-
-    // Save the invite
-    let mut collab_invite =
-        showtimes_db::m::ServerCollaborationInvite::new(source_invite, target_invite);
-
-    let invite_handler = CollaborationInviteHandler::new(db);
-    invite_handler
-        .save(&mut collab_invite, None)
+    let mut tx = begin(ctx).await?;
+    // Two invites at the same time have to see each other
+    projects::find_for_update(&mut tx, &[project.id])
         .await
-        .map_err(|e| {
-            GQLError::new(e.to_string(), GQLErrorCode::ServerInviteCreateError).extend(|f| {
-                f.set("id", collab_invite.id.to_string());
-                input.dump_query(f);
-            })
-        })?;
+        .db_error(GQLErrorCode::ProjectRequestFails)?;
+    let mut ids = vec![project.id];
+    ids.extend(target.project);
+    let syncs = collabs::find_syncs_by_projects(&mut *tx, &ids)
+        .await
+        .db_error(GQLErrorCode::ServerSyncRequestFails)?;
+    let mut linked = syncs.iter().flat_map(|sync| &sync.projects);
+    if target.server == project.creator
+        || linked.any(|p| p.server == target.server || Some(p.project) == target.project)
+    {
+        return GQLError::new(
+            "Target server already works on this in a collaboration",
+            GQLErrorCode::ServerSyncAlreadyExists,
+        )
+        .extend(|e| e.set("id", target.server.to_string()))
+        .into();
+    }
+    let invites = collabs::find_invites_by_projects(&mut *tx, &[project.id])
+        .await
+        .db_error(GQLErrorCode::ServerInviteRequestFails)?;
+    if invites
+        .iter()
+        .any(|i| i.source.project == project.id && i.target.server == target.server)
+    {
+        return GQLError::new(
+            "Target server is invited already",
+            GQLErrorCode::ServerInviteAlreadyExists,
+        )
+        .extend(|e| e.set("id", target.server.to_string()))
+        .into();
+    }
 
-    // Save in search index
-    let invite_clone = collab_invite.clone();
-    let meili_clone = meili.clone();
-    let task_search = tokio::task::spawn(async move {
-        let invite_search = showtimes_search::models::ServerCollabInvite::from(invite_clone);
-        invite_search.update_document(&meili_clone).await
-    });
-    // Save in event
-    let task_events = ctx
-        .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-        .create_event_async(
-            showtimes_events::m::EventKind::CollaborationCreated,
-            showtimes_events::m::CollabCreatedEvent::from(&collab_invite),
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
-        );
+    let source = ServerCollaborationInviteSource::new(project.creator, project.id);
+    let invite = ServerCollaborationInvite::new(source, target);
+    collabs::insert_invite(&mut *tx, &invite)
+        .await
+        .db_error(GQLErrorCode::ServerInviteCreateError)?;
+    let mut events = events_by(user);
+    events.push(
+        EventKind::CollaborationCreated,
+        CollabCreatedEvent::from(&invite),
+    );
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ServerInviteCreateError)?;
 
-    execute_search_events(task_search, task_events).await?;
-
-    Ok(collab_invite.into())
+    Ok(invite.into())
 }
 
 pub async fn mutate_collaborations_accept(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     invite: UlidGQL,
 ) -> async_graphql::Result<CollaborationSyncGQL> {
-    let db = ctx.data_unchecked::<DatabaseShared>();
-    let meili = ctx.data_unchecked::<SearchClientShared>();
-    let prj_loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-    let invite_loader = ctx.data_unchecked::<DataLoader<ServerInviteLoader>>();
-
-    let invite_db = showtimes_db::CollaborationInviteHandler::new(db);
-    let invite_data = invite_loader.load_one(*invite).await?.ok_or_else(|| {
-        GQLError::new(
-            "Collaboration invite not found",
-            GQLErrorCode::ServerInviteNotFound,
-        )
-        .extend(|e| {
-            e.set("id", invite.to_string());
-        })
-    })?;
-
-    let target_srv = check_permissions(ctx, &user, invite_data.target.server).await?;
-
-    let orig_proj = prj_loader
-        .load_one(invite_data.source.project)
+    let invite = ctx
+        .data_unchecked::<DataLoader<ServerInviteLoader>>()
+        .load_one(*invite)
         .await?
-        .ok_or_else(|| {
-            GQLError::new(
-                "Original/source project not found",
-                GQLErrorCode::ProjectNotFound,
-            )
-            .extend(|e| {
-                e.set("id", invite_data.source.project.to_string());
-                e.set("invite_id", invite.to_string());
-            })
-        })?;
+        .ok_or_else(|| invite_not_found(*invite))?;
 
-    // Check done, see if we can just use the existing project or should we duplicate
-    let mut target_proj = if let Some(project_id) = invite_data.target.project {
-        let project = prj_loader.load_one(project_id).await?;
+    server_with_privilege(ctx, user, invite.target.server, UserPrivilege::Manager).await?;
 
-        match project {
-            None => orig_proj.duplicate(target_srv.id),
-            Some(target_proj) => target_proj,
+    let mut tx = begin(ctx).await?;
+    // Only one answer to an invite can win, the other one finds nothing left to delete
+    let is_open = collabs::delete_invite(&mut *tx, invite.id)
+        .await
+        .db_error(GQLErrorCode::ServerInviteDeleteError)?;
+    if !is_open {
+        return Err(invite_not_found(invite.id).into());
+    }
+
+    let mut ids = vec![invite.source.project];
+    ids.extend(invite.target.project);
+    let locked = projects::find_for_update(&mut tx, &ids)
+        .await
+        .db_error(GQLErrorCode::ProjectRequestFails)?;
+    let find = |id: Ulid| {
+        let found: Option<&Project> = locked.iter().find(|p| p.id == id);
+        found.cloned().ok_or_else(|| project_not_found(id))
+    };
+
+    let mut events = events_by(user);
+    let source = find(invite.source.project)?;
+    let target = match invite.target.project {
+        Some(target) => find(target)?,
+        None => {
+            let mut copy = source.duplicate(invite.target.server);
+            projects::save(&mut tx, &mut copy)
+                .await
+                .db_error(GQLErrorCode::ProjectCreateError)?;
+            events.push(EventKind::ProjectCreated, ProjectCreatedEvent::from(&copy));
+            copy
         }
-    } else {
-        orig_proj.duplicate(target_srv.id)
     };
 
-    // Save the project to DB first for target
-    let prj_handler = showtimes_db::ProjectHandler::new(db);
-    prj_handler
-        .save(&mut target_proj, None)
+    let mut syncs = collabs::find_syncs_by_projects(&mut *tx, &[source.id, target.id])
         .await
-        .map_err(|e| {
-            GQLError::new(e.to_string(), GQLErrorCode::ProjectUpdateError).extend(|f| {
-                f.set("id", target_proj.id.to_string());
-                f.set("invite_id", invite.to_string());
-                f.set("from", "invite_accept");
-            })
-        })?;
+        .db_error(GQLErrorCode::ServerSyncRequestFails)?;
+    if syncs
+        .iter()
+        .any(|sync| sync.projects.iter().any(|p| p.project == target.id))
+    {
+        return GQLError::new(
+            "Target project already is in a collaboration",
+            GQLErrorCode::ServerSyncAlreadyExists,
+        )
+        .extend(|e| e.set("id", target.id.to_string()))
+        .into();
+    }
 
-    // Save to search index
-    let prj_search = showtimes_search::models::Project::from(target_proj.clone());
-    prj_search.update_document(meili).await.map_err(|e| {
-        GQLError::new(e.to_string(), GQLErrorCode::ProjectUpdateSearchError).extend(|f| {
-            f.set("id", target_proj.id.to_string());
-            f.set("invite_id", invite.to_string());
-            f.set("from", "invite_accept");
-        })
-    })?;
-
-    // Find any pre-existing sync
-    let sync_handler = showtimes_db::CollaborationSyncHandler::new(db);
-    let mut sync_ss = sync_handler
-        .find_by(doc! {
-            "projects.project": orig_proj.id.to_string(),
-        })
-        .await
-        .map_err(|e| {
-            GQLError::new(e.to_string(), GQLErrorCode::ServerSyncRequestFails).extend(|f| {
-                f.set("source_project", orig_proj.id.to_string());
-                f.set("invite_id", invite.to_string());
-                f.set("from", "invite_accept");
-            })
-        })?;
-
-    let sync_mut = sync_ss.as_mut();
-
-    // Match, update the list then save
-    let sync_gql: CollaborationSyncGQL = if let Some(sync) = sync_mut {
-        sync.projects
-            .push(ServerCollaborationSyncTarget::from(target_proj));
-
-        // Update DB
-        sync_handler.save(sync, None).await.map_err(|e| {
-            GQLError::new(e.to_string(), GQLErrorCode::ServerSyncUpdateError).extend(|f| {
-                f.set("id", sync.id.to_string());
-                f.set("invite_id", invite.to_string());
-                f.set("from", "invite_accept");
-                f.set("is_new", false);
-            })
-        })?;
-
-        // Save in search index
-        let sync_clone = sync.clone();
-        let meili_clone = meili.clone();
-        let task_search = tokio::task::spawn(async move {
-            let sync_search = showtimes_search::models::ServerCollabSync::from(sync_clone);
-            sync_search.update_document(&meili_clone).await
-        });
-        // Save in event
-        let task_events = ctx
-            .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-            .create_event_async(
-                showtimes_events::m::EventKind::CollaborationAccepted,
-                showtimes_events::m::CollabAcceptedEvent::new(invite_data.id, sync.id),
-                if user.kind == UserKind::Owner {
-                    None
-                } else {
-                    Some(user.id.to_string())
-                },
-            );
-
-        execute_search_events(task_search, task_events).await?;
-
-        sync.clone().into()
-    } else {
-        // Create a new sync
-        let src_sync = showtimes_db::m::ServerCollaborationSyncTarget::from(orig_proj);
-        let target_sync = showtimes_db::m::ServerCollaborationSyncTarget::from(target_proj);
-
-        let mut sync = showtimes_db::m::ServerCollaborationSync::new(vec![src_sync, target_sync]);
-
-        // Save to DB
-        sync_handler.save(&mut sync, None).await.map_err(|e| {
-            GQLError::new(e.to_string(), GQLErrorCode::ServerSyncCreateError).extend(|f| {
-                f.set("id", sync.id.to_string());
-                f.set("invite_id", invite.to_string());
-                f.set("from", "invite_accept");
-                f.set("is_new", true);
-            })
-        })?;
-
-        // Save in search index
-        let sync_clone = sync.clone();
-        let meili_clone = meili.clone();
-        let task_search = tokio::task::spawn(async move {
-            let sync_search = showtimes_search::models::ServerCollabSync::from(sync_clone);
-            sync_search.update_document(&meili_clone).await
-        });
-        // Save in event
-        let task_events = ctx
-            .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-            .create_event_async(
-                showtimes_events::m::EventKind::CollaborationAccepted,
-                showtimes_events::m::CollabAcceptedEvent::new(invite_data.id, sync.id),
-                if user.kind == UserKind::Owner {
-                    None
-                } else {
-                    Some(user.id.to_string())
-                },
-            );
-
-        execute_search_events(task_search, task_events).await?;
-
-        sync.clone().into()
+    let target = ServerCollaborationSyncTarget::from(target);
+    let mut sync = match syncs.pop() {
+        Some(mut sync) => {
+            sync.projects.push(target);
+            sync
+        }
+        None => ServerCollaborationSync::new(vec![source.into(), target]),
     };
+    collabs::save_sync(&mut tx, &mut sync)
+        .await
+        .db_error(GQLErrorCode::ServerSyncCreateError)?;
 
-    // Delete invite
-    invite_db.delete(&invite_data).await.map_err(|e| {
-        GQLError::new(e.to_string(), GQLErrorCode::ServerInviteDeleteError).extend(|f| {
-            f.set("id", invite.to_string());
-            f.set("from", "invite_accept");
-        })
-    })?;
-    // Remove from search index
-    let invite_search = showtimes_search::models::ServerCollabInvite::from(invite_data.clone());
-    invite_search.delete_document(meili).await.map_err(|e| {
-        GQLError::new(e.to_string(), GQLErrorCode::ServerInviteDeleteSearchError).extend(|f| {
-            f.set("id", invite.to_string());
-            f.set("from", "invite_accept");
-        })
-    })?;
+    events.push(
+        EventKind::CollaborationAccepted,
+        CollabAcceptedEvent::new(invite.id, sync.id),
+    );
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ServerSyncCreateError)?;
 
-    Ok(sync_gql)
+    Ok(sync.into())
 }
 
 pub async fn mutate_collaborations_cancel(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     invite: UlidGQL,
     is_deny: bool,
 ) -> async_graphql::Result<OkResponse> {
-    let db = ctx.data_unchecked::<DatabaseShared>();
-    let meili = ctx.data_unchecked::<SearchClientShared>();
-    let invite_loader = ctx.data_unchecked::<DataLoader<ServerInviteLoader>>();
+    let invite = ctx
+        .data_unchecked::<DataLoader<ServerInviteLoader>>()
+        .load_one(*invite)
+        .await?
+        .ok_or_else(|| invite_not_found(*invite))?;
 
-    let invite_db = showtimes_db::CollaborationInviteHandler::new(db);
-    let invite_data = invite_loader.load_one(*invite).await?.ok_or_else(|| {
-        GQLError::new(
-            "Collaboration invite not found",
-            GQLErrorCode::ServerInviteNotFound,
-        )
-        .extend(|e| {
-            e.set("id", invite.to_string());
-        })
-    })?;
-
-    // Check target server permissions
-    let server_id = if is_deny {
-        invite_data.target.server
+    // The target denies, the source retracts
+    let server = if is_deny {
+        invite.target.server
     } else {
-        invite_data.source.server
+        invite.source.server
     };
-    check_permissions(ctx, &user, server_id).await?;
+    server_with_privilege(ctx, user, server, UserPrivilege::Manager).await?;
 
-    // Deny the invite
-    invite_db.delete(&invite_data).await.map_err(|e| {
-        GQLError::new(e.to_string(), GQLErrorCode::ServerInviteDeleteError).extend(|f| {
-            f.set("id", invite.to_string());
-            f.set(
-                "from",
-                if is_deny {
-                    "invite_deny"
-                } else {
-                    "invite_retract"
-                },
-            );
-        })
-    })?;
-
-    // Remove from search index
-    let meili_clone = meili.clone();
-    let invite_clone = invite_data.clone();
-
-    let task_search = tokio::task::spawn(async move {
-        let invite_search = showtimes_search::models::ServerCollabInvite::from(invite_clone);
-        invite_search.delete_document(&meili_clone).await
-    });
-
-    // Save in event
-    let event_ch = ctx.data_unchecked::<showtimes_events::SharedSHClickHouse>();
-    let task_events = if is_deny {
-        event_ch.create_event_async(
-            showtimes_events::m::EventKind::CollaborationRejected,
-            showtimes_events::m::CollabRejectedEvent::from(&invite_data),
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
-        )
-    } else {
-        event_ch.create_event_async(
-            showtimes_events::m::EventKind::CollaborationRetracted,
-            showtimes_events::m::CollabRetractedEvent::from(&invite_data),
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
-        )
-    };
-
-    execute_search_events(task_search, task_events).await?;
-
-    if is_deny {
-        Ok(OkResponse::ok("Invite denied"))
-    } else {
-        Ok(OkResponse::ok("Invite retracted"))
+    let mut tx = begin(ctx).await?;
+    let is_open = collabs::delete_invite(&mut *tx, invite.id)
+        .await
+        .db_error(GQLErrorCode::ServerInviteDeleteError)?;
+    if !is_open {
+        return Err(invite_not_found(invite.id).into());
     }
+
+    let mut events = events_by(user);
+    if is_deny {
+        events.push(
+            EventKind::CollaborationRejected,
+            CollabRejectedEvent::from(&invite),
+        );
+    } else {
+        events.push(
+            EventKind::CollaborationRetracted,
+            CollabRetractedEvent::from(&invite),
+        );
+    }
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ServerInviteDeleteError)?;
+
+    Ok(OkResponse::ok(if is_deny {
+        "Invite denied"
+    } else {
+        "Invite retracted"
+    }))
 }
 
 pub async fn mutate_collaborations_unlink(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     sync_id: UlidGQL,
-    initiator: UlidGQL,
+    project: UlidGQL,
 ) -> async_graphql::Result<OkResponse> {
-    let loader = ctx.data_unchecked::<DataLoader<ServerSyncLoader>>();
-    let db = ctx.data_unchecked::<DatabaseShared>();
-
-    let sync_handler = showtimes_db::CollaborationSyncHandler::new(db);
-    let mut sync = loader.load_one(*sync_id).await?.ok_or_else(|| {
-        GQLError::new(
-            "Collaboration sync not found",
-            GQLErrorCode::ServerSyncNotFound,
-        )
-        .extend(|e| {
-            e.set("id", sync_id.to_string());
-        })
-    })?;
-
-    // Initiator is the project ID, find the project
-    let project_sync = sync.get_and_remove(*initiator).ok_or_else(|| {
+    let not_in_sync = || {
         GQLError::new(
             "Project not found in collaboration data",
             GQLErrorCode::ProjectNotFound,
         )
         .extend(|e| {
-            e.set("id", initiator.to_string());
-            e.set("collab_id", sync.id.to_string());
+            e.set("id", project.to_string());
+            e.set("collab_id", sync_id.to_string());
         })
-    })?;
+    };
 
-    // Check permissions
-    check_permissions(ctx, &user, project_sync.server).await?;
+    let sync = ctx
+        .data_unchecked::<DataLoader<ServerSyncLoader>>()
+        .load_one(*sync_id)
+        .await?
+        .ok_or_else(|| sync_not_found(*sync_id))?;
+    let target = sync
+        .projects
+        .iter()
+        .find(|p| p.project == *project)
+        .ok_or_else(not_in_sync)?;
+    server_with_privilege(ctx, user, target.server, UserPrivilege::Manager).await?;
 
-    // Check if we need to delete the sync
+    let mut tx = begin(ctx).await?;
+    // Changes to a collaboration lock its projects, then read it again
+    let ids: Vec<Ulid> = sync.projects.iter().map(|p| p.project).collect();
+    projects::find_for_update(&mut tx, &ids)
+        .await
+        .db_error(GQLErrorCode::ProjectRequestFails)?;
+    let syncs = collabs::find_syncs_by_ids(&mut *tx, &[*sync_id])
+        .await
+        .db_error(GQLErrorCode::ServerSyncRequestFails)?;
+
+    let mut events = events_by(user);
+    push_collab_left(&mut events, &syncs, |p| p.project == *project);
+
+    let mut sync = syncs
+        .into_iter()
+        .next()
+        .ok_or_else(|| sync_not_found(*sync_id))?;
+    sync.get_and_remove(*project).ok_or_else(not_in_sync)?;
     if sync.length() < 2 {
-        // Delete the sync
-        sync_handler.delete(&sync).await.map_err(|e| {
-            GQLError::new(e.to_string(), GQLErrorCode::ServerSyncDeleteError).extend(|f| {
-                f.set("id", sync.id.to_string());
-                f.set("from", "invite_unlink");
-                f.set("action", "delete");
-                f.set("initiator", initiator.to_string());
-            })
-        })?;
-
-        // Remove from search index
-        let sync_clone = sync.clone();
-        let meili_clone = ctx.data_unchecked::<SearchClientShared>().clone();
-        let task_search = tokio::task::spawn(async move {
-            let sync_search = showtimes_search::models::ServerCollabSync::from(sync_clone);
-            sync_search.delete_document(&meili_clone).await
-        });
-
-        // Save in event
-        let task_events = ctx
-            .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-            .create_event_async(
-                showtimes_events::m::EventKind::CollaborationDeleted,
-                showtimes_events::m::CollabDeletedEvent::new(sync.id, &project_sync, true),
-                if user.kind == UserKind::Owner {
-                    None
-                } else {
-                    Some(user.id.to_string())
-                },
-            );
-
-        execute_search_events(task_search, task_events).await?;
+        collabs::delete_sync(&mut *tx, sync.id).await
     } else {
-        // Update the server sync with our server removed.
-        sync_handler.save(&mut sync, None).await.map_err(|e| {
-            GQLError::new(e.to_string(), GQLErrorCode::ServerSyncUpdateError).extend(|f| {
-                f.set("id", sync.id.to_string());
-                f.set("from", "invite_unlink");
-                f.set("action", "unlink");
-                f.set("initiator", initiator.to_string());
-            })
-        })?;
-
-        // Save in search index
-        let sync_clone = sync.clone();
-        let meili_clone = ctx.data_unchecked::<SearchClientShared>().clone();
-        let task_search = tokio::task::spawn(async move {
-            let sync_search = showtimes_search::models::ServerCollabSync::from(sync_clone);
-            sync_search.update_document(&meili_clone).await
-        });
-
-        // Save in event
-        let task_events = ctx
-            .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-            .create_event_async(
-                showtimes_events::m::EventKind::CollaborationDeleted,
-                showtimes_events::m::CollabDeletedEvent::new(sync.id, &project_sync, false),
-                if user.kind == UserKind::Owner {
-                    None
-                } else {
-                    Some(user.id.to_string())
-                },
-            );
-
-        execute_search_events(task_search, task_events).await?;
+        collabs::save_sync(&mut tx, &mut sync).await
     }
+    .db_error(GQLErrorCode::ServerSyncUpdateError)?;
+
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ServerSyncUpdateError)?;
 
     Ok(OkResponse::ok("Collaboration deleted or unlinked"))
 }

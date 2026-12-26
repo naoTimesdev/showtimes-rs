@@ -2,7 +2,6 @@
 
 use showtimes_derive::EnumName;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 use async_graphql::{Enum, Object, SimpleObject};
 use showtimes_gql_common::{GQLErrorCode, ProjectKindGQL, errors::GQLError};
@@ -13,7 +12,7 @@ use showtimes_metadata::{
 
 use super::projects::{ProjectTypeGQL, RoleGQL};
 
-type AnilistProviderShared = Arc<Mutex<AnilistProvider>>;
+type AnilistProviderShared = Arc<AnilistProvider>;
 type TMDbProviderShared = Arc<TMDbProvider>;
 type VNDBProviderShared = Arc<VndbProvider>;
 
@@ -116,7 +115,11 @@ impl ExternalSearch {
                 native: media.title.native.clone(),
                 romanized: media.title.romaji.clone(),
             },
-            format: media.format.into(),
+            // Not known yet is not the same as a single one
+            format: media
+                .format
+                .with_episodes(media.episodes.unwrap_or(0) as usize)
+                .into(),
             description: media.description.clone(),
             release_date: media.start_date.map(|d| d.into()),
             image: media.cover_image.get_image(),
@@ -265,6 +268,7 @@ impl From<AnilistFuzzyDate> for ExternalSearchFuzzyDate {
 
 /// The list of defualt roles that can be used
 #[derive(SimpleObject)]
+#[graphql(name = "DefaultRolesGQL")]
 struct DefaultRolesGQL {
     /// The list of default roles
     roles: Vec<RoleGQL>,
@@ -277,6 +281,18 @@ pub struct QuerySearchRoot;
 /// The root query for external search to multiple external sources.
 #[Object]
 impl QuerySearchRoot {
+    /// The sources that this server is set up for
+    async fn sources(&self, ctx: &async_graphql::Context<'_>) -> Vec<ExternalSearchSource> {
+        let mut sources = vec![ExternalSearchSource::Anilist];
+        if ctx.data_opt::<TMDbProviderShared>().is_some() {
+            sources.push(ExternalSearchSource::TMDb);
+        }
+        if ctx.data_opt::<VNDBProviderShared>().is_some() {
+            sources.push(ExternalSearchSource::Vndb);
+        }
+        sources
+    }
+
     /// Search for media from Anilist
     async fn anilist(
         &self,
@@ -288,8 +304,7 @@ impl QuerySearchRoot {
     ) -> async_graphql::Result<ExternalSearchResults> {
         let prefer_title = prefer_title.unwrap_or(ExternalSearchTitlePrefer::English);
         let provider = ctx.data_unchecked::<AnilistProviderShared>();
-        let mut query_server = provider.lock().await;
-        let results = query_server.search(&query).await.map_err(|err| {
+        let results = provider.search(&query).await.map_err(|err| {
             GQLError::new(err.to_string(), GQLErrorCode::MetadataAnilistRequestError).extend(|e| {
                 e.set("query", &query);
                 e.set("source", "anilist");

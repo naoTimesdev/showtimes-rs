@@ -3,40 +3,52 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use ahash::HashMapExt;
 use async_graphql::{CustomValidator, Enum, InputObject, Upload, dataloader::DataLoader};
 use jiff::ToSpan;
-use showtimes_db::{DatabaseShared, ProjectHandler, m::UserKind, mongodb::bson::doc};
-use showtimes_derive::EnumName;
-use showtimes_fs::FsPool;
-use showtimes_metadata::m::AnilistMediaFormat;
-use showtimes_search::SearchClientShared;
-use tokio::{io::AsyncSeekExt, sync::Mutex};
-
-use showtimes_gql_common::{
-    DateTimeGQL, GQLErrorCode, GQLErrorExt, OkResponse, UlidGQL,
-    data_loader::{
-        ProjectDataLoader, ServerDataLoader, ServerSyncIds, ServerSyncLoader, UserDataLoader,
+use showtimes_db::{
+    collabs,
+    m::{
+        ImageMetadata, IntegrationId, IntegrationType, Project, ProjectStatus, User, UserKind,
+        UserPrivilege,
     },
+    projects,
+    sqlx::PgConnection,
+};
+use showtimes_derive::EnumName;
+use showtimes_events::{
+    Events,
+    m::{
+        CollabRetractedEvent, EventKind, ProjectChange, ProjectChangedEvent, ProjectCreatedEvent,
+        ProjectDeletedEvent,
+    },
+};
+use showtimes_fs::{FsFileKind, FsPool};
+use showtimes_gql_common::{
+    DateTimeGQL, DbErrorExt, GQLErrorCode, GQLErrorExt, OkResponse, UlidGQL,
+    data_loader::{ProjectDataLoader, UserDataLoader},
     errors::GQLError,
+    image::detect_format,
 };
 use showtimes_gql_models::{
     projects::{ProjectGQL, ProjectStatusGQL},
     search::ExternalSearchSource,
 };
+use showtimes_metadata::m::AnilistMediaFormat;
+use showtimes_session::oauth2::discord::DiscordClient;
+use showtimes_shared::{ulid::Ulid, ulid_serializer};
 
 use crate::{
-    IntegrationActionGQL, IntegrationInputGQL, IntegrationValidator, execute_search_events,
-    is_string_set, is_vec_set,
+    IntegrationInputGQL, IntegrationValidator, ValidateLink, begin, events_by, is_string_set,
+    is_vec_set, push_collab_left, server_with_privilege, store_image, store_image_content,
+    update_integrations,
 };
 
 static JST_TZ: LazyLock<jiff::tz::TimeZone> =
     LazyLock::new(|| jiff::tz::TimeZone::get("Asia/Tokyo").unwrap());
 
-type IndexMapQueries = async_graphql::indexmap::IndexMap<async_graphql::Name, async_graphql::Value>;
-
 /// The input information of an external metadata source
 #[derive(InputObject)]
+#[graphql(name = "ProjectCreateMetadataInputGQL")]
 pub struct ProjectCreateMetadataInputGQL {
     /// The ID of the external metadata source
     id: String,
@@ -58,28 +70,28 @@ impl CustomValidator<String> for ValidateRole {
         if value.is_empty() {
             return Err(async_graphql::InputValueError::custom(format!(
                 "Role `{}` key cannot be empty",
-                &value
+                value
             )));
         };
 
         if !value.is_ascii() {
             return Err(async_graphql::InputValueError::custom(format!(
                 "Role `{}` key must be ASCII",
-                &value
+                value
             )));
         }
 
         if value.contains(' ') {
             return Err(async_graphql::InputValueError::custom(format!(
                 "Role `{}` key cannot contain spaces",
-                &value
+                value
             )));
         }
 
         if &value.to_ascii_uppercase() != value {
             return Err(async_graphql::InputValueError::custom(format!(
                 "Role `{}` key must be uppercase",
-                &value
+                value
             )));
         }
 
@@ -87,25 +99,9 @@ impl CustomValidator<String> for ValidateRole {
     }
 }
 
-impl ProjectCreateMetadataInputGQL {
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut IndexMapQueries) {
-        f_mut.insert(async_graphql::Name::new("id"), self.id.clone().into());
-        f_mut.insert(async_graphql::Name::new("kind"), self.kind.to_name().into());
-        if let Some(episode) = self.episode {
-            f_mut.insert(async_graphql::Name::new("episode"), episode.into());
-        }
-        if let Some(start_date) = &self.start_date {
-            f_mut.insert(
-                async_graphql::Name::new("start_date"),
-                start_date.to_string().into(),
-            );
-        }
-    }
-}
-
 /// The input for roles information
 #[derive(InputObject)]
+#[graphql(name = "ProjectRoleInputGQL")]
 pub struct ProjectRoleInputGQL {
     /// The role key
     #[graphql(validator(custom = "ValidateRole"))]
@@ -113,14 +109,6 @@ pub struct ProjectRoleInputGQL {
     /// The role long name
     #[graphql(validator(min_length = 1))]
     name: String,
-}
-
-impl ProjectRoleInputGQL {
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut IndexMapQueries) {
-        f_mut.insert(async_graphql::Name::new("key"), self.key.clone().into());
-        f_mut.insert(async_graphql::Name::new("name"), self.name.clone().into());
-    }
 }
 
 /// The action for updating a role
@@ -138,6 +126,7 @@ pub enum ProjectRoleUpdateAction {
 
 /// The update information for a role
 #[derive(InputObject)]
+#[graphql(name = "ProjectRoleUpdateInputGQL")]
 pub struct ProjectRoleUpdateInputGQL {
     /// The role itself
     role: ProjectRoleInputGQL,
@@ -145,24 +134,9 @@ pub struct ProjectRoleUpdateInputGQL {
     action: ProjectRoleUpdateAction,
 }
 
-impl ProjectRoleUpdateInputGQL {
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut IndexMapQueries) {
-        let mut role_map = async_graphql::indexmap::IndexMap::new();
-        self.role.dump_query(&mut role_map);
-        f_mut.insert(
-            async_graphql::Name::new("role"),
-            async_graphql::Value::Object(role_map),
-        );
-        f_mut.insert(
-            async_graphql::Name::new("action"),
-            self.action.to_name().into(),
-        );
-    }
-}
-
 /// The input assignees for a project
 #[derive(InputObject)]
+#[graphql(name = "ProjectAssigneeInputGQL")]
 pub struct ProjectAssigneeInputGQL {
     /// The user ID
     id: UlidGQL,
@@ -171,16 +145,9 @@ pub struct ProjectAssigneeInputGQL {
     role: String,
 }
 
-impl ProjectAssigneeInputGQL {
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut IndexMapQueries) {
-        f_mut.insert(async_graphql::Name::new("id"), self.id.to_string().into());
-        f_mut.insert(async_graphql::Name::new("role"), self.role.clone().into());
-    }
-}
-
 /// The update information for a assignee for a project
 #[derive(InputObject)]
+#[graphql(name = "ProjectAssigneeUpdateInputGQL")]
 pub struct ProjectAssigneeUpdateInputGQL {
     /// The person itself
     ///
@@ -191,34 +158,15 @@ pub struct ProjectAssigneeUpdateInputGQL {
     role: String,
 }
 
-impl ProjectAssigneeUpdateInputGQL {
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut IndexMapQueries) {
-        if let Some(id) = &self.id {
-            f_mut.insert(async_graphql::Name::new("id"), id.to_string().into());
-        } else {
-            f_mut.insert(async_graphql::Name::new("id"), async_graphql::Value::Null);
-        }
-        f_mut.insert(async_graphql::Name::new("role"), self.role.clone().into());
-    }
-}
-
 /// The update information of a status on each role of a progress
 #[derive(InputObject)]
+#[graphql(name = "ProjectProgressStatusUpdateInputGQL")]
 pub struct ProjectProgressStatusUpdateInputGQL {
     /// The role key
     #[graphql(validator(custom = "ValidateRole"))]
     role: String,
     /// The status of the role
     finished: bool,
-}
-
-impl ProjectProgressStatusUpdateInputGQL {
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut IndexMapQueries) {
-        f_mut.insert(async_graphql::Name::new("role"), self.role.clone().into());
-        f_mut.insert(async_graphql::Name::new("finished"), self.finished.into());
-    }
 }
 
 /// The update information for a progress in the project
@@ -229,6 +177,7 @@ impl ProjectProgressStatusUpdateInputGQL {
 /// This is only used in `projectUpdate` mutation, if you want to
 /// remove or add episode manually use `projectProgressUpdate` mutation
 #[derive(InputObject)]
+#[graphql(name = "ProjectProgressUpdateInputGQL")]
 pub struct ProjectProgressUpdateInputGQL {
     /// The episode number
     number: u64,
@@ -243,6 +192,14 @@ pub struct ProjectProgressUpdateInputGQL {
     /// precedence over `delayReason`
     #[graphql(name = "unsetDelay")]
     unset_delay: Option<bool>,
+    /// Another name for the episode/chapter, an empty one goes back to only the number
+    #[graphql(validator(chars_max_length = 128))]
+    title: Option<String>,
+    /// Where the release can be found, an empty one removes it
+    ///
+    /// Only released episodes have one: it is ignored for others, and undoing a release removes it
+    #[graphql(name = "releaseUrl", validator(custom = "ValidateLink"))]
+    release_url: Option<String>,
     /// The status of each role in the episode
     ///
     /// This will only update the status for the role that is provided
@@ -256,58 +213,9 @@ pub struct ProjectProgressUpdateInputGQL {
     silent: bool,
 }
 
-impl ProjectProgressUpdateInputGQL {
-    /// Check if any field is set
-    fn is_any_set(&self) -> bool {
-        self.is_any_set_except_status() || is_vec_set(&self.statuses)
-    }
-
-    /// Check if any field is set that is not status
-    fn is_any_set_except_status(&self) -> bool {
-        self.finished.is_some()
-            || self.aired.is_some()
-            || is_string_set(&self.delay_reason)
-            || self.unset_delay.is_some()
-    }
-
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut IndexMapQueries) {
-        f_mut.insert(async_graphql::Name::new("number"), self.number.into());
-        if let Some(finished) = self.finished {
-            f_mut.insert(async_graphql::Name::new("finished"), finished.into());
-        }
-        if let Some(aired) = &self.aired {
-            f_mut.insert(async_graphql::Name::new("aired"), aired.to_string().into());
-        }
-        if let Some(delay_reason) = &self.delay_reason {
-            f_mut.insert(
-                async_graphql::Name::new("delay_reason"),
-                delay_reason.into(),
-            );
-        }
-        if let Some(unset_delay) = self.unset_delay {
-            f_mut.insert(async_graphql::Name::new("unset_delay"), unset_delay.into());
-        }
-        if let Some(statuses) = &self.statuses {
-            f_mut.insert(
-                async_graphql::Name::new("statuses"),
-                statuses
-                    .iter()
-                    .map(|d| {
-                        let mut f_new = async_graphql::indexmap::IndexMap::new();
-                        d.dump_query(&mut f_new);
-                        async_graphql::Value::Object(f_new)
-                    })
-                    .collect::<Vec<async_graphql::Value>>()
-                    .into(),
-            );
-        }
-        f_mut.insert(async_graphql::Name::new("silent"), self.silent.into());
-    }
-}
-
 /// The input object for creating a new project
 #[derive(InputObject)]
+#[graphql(name = "ProjectCreateInputGQL")]
 pub struct ProjectCreateInputGQL {
     /// The external metadata being used to create the project
     metadata: ProjectCreateMetadataInputGQL,
@@ -328,50 +236,11 @@ pub struct ProjectCreateInputGQL {
     /// If provided, the aliases from metadata will be ignored
     #[graphql(validator(custom = "super::NonEmptyValidator"))]
     aliases: Option<Vec<String>>,
-}
-
-impl ProjectCreateInputGQL {
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut async_graphql::ErrorExtensionValues) {
-        let mut metadata_map = async_graphql::indexmap::IndexMap::new();
-        self.metadata.dump_query(&mut metadata_map);
-        f_mut.set("metadata", async_graphql::Value::Object(metadata_map));
-
-        if let Some(roles) = &self.roles {
-            f_mut.set(
-                "roles",
-                roles
-                    .iter()
-                    .map(|r| {
-                        let mut role_map = async_graphql::indexmap::IndexMap::new();
-                        r.dump_query(&mut role_map);
-                        async_graphql::Value::Object(role_map)
-                    })
-                    .collect::<Vec<async_graphql::Value>>(),
-            );
-        }
-
-        f_mut.set(
-            "assignees",
-            self.assignees
-                .iter()
-                .map(|a| {
-                    let mut role_map = async_graphql::indexmap::IndexMap::new();
-                    a.dump_query(&mut role_map);
-                    async_graphql::Value::Object(role_map)
-                })
-                .collect::<Vec<async_graphql::Value>>(),
-        );
-
-        f_mut.set("has_poster", self.poster.is_some());
-        if let Some(poster_color) = self.poster_color {
-            f_mut.set("poster_color", poster_color);
-        }
-
-        if let Some(aliases) = &self.aliases {
-            f_mut.set("aliases", aliases.clone());
-        }
-    }
+    /// Create a role for the project in the linked Discord server
+    ///
+    /// The project has no `DISCORD_ROLE` integration if that did not work
+    #[graphql(default)]
+    create_discord_role: bool,
 }
 
 /// The input object for update a project
@@ -386,6 +255,7 @@ impl ProjectCreateInputGQL {
 /// 4. Update the progress
 /// 5. Update the poster + poster color
 #[derive(InputObject)]
+#[graphql(name = "ProjectUpdateInputGQL")]
 pub struct ProjectUpdateInputGQL {
     /// The title of the project
     #[graphql(validator(min_length = 1))]
@@ -434,7 +304,8 @@ impl ProjectUpdateInputGQL {
     /// Check if any field is set
     fn is_any_set(&self) -> bool {
         is_string_set(&self.title)
-            || is_vec_set(&self.aliases)
+            || self.aliases.is_some()
+            || self.status.is_some()
             || is_vec_set(&self.roles)
             || is_vec_set(&self.assignees)
             || self.sync_metadata
@@ -442,76 +313,6 @@ impl ProjectUpdateInputGQL {
             || self.poster.is_some()
             || self.poster_color.is_some()
             || is_vec_set(&self.integrations)
-    }
-
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut async_graphql::ErrorExtensionValues) {
-        if let Some(title) = &self.title {
-            f_mut.set("title", title);
-        }
-        if let Some(aliases) = &self.aliases {
-            f_mut.set("aliases", aliases.clone());
-        }
-        if let Some(roles) = &self.roles {
-            f_mut.set(
-                "roles",
-                roles
-                    .iter()
-                    .map(|r| {
-                        let mut role_map = async_graphql::indexmap::IndexMap::new();
-                        r.dump_query(&mut role_map);
-                        async_graphql::Value::Object(role_map)
-                    })
-                    .collect::<Vec<async_graphql::Value>>(),
-            );
-        }
-        if let Some(assignees) = &self.assignees {
-            f_mut.set(
-                "assignees",
-                assignees
-                    .iter()
-                    .map(|a| {
-                        let mut assignee_map = async_graphql::indexmap::IndexMap::new();
-                        a.dump_query(&mut assignee_map);
-                        async_graphql::Value::Object(assignee_map)
-                    })
-                    .collect::<Vec<async_graphql::Value>>(),
-            );
-        }
-        if let Some(integrations) = &self.integrations {
-            f_mut.set(
-                "integrations",
-                integrations
-                    .iter()
-                    .map(|d| {
-                        let mut f_new = async_graphql::indexmap::IndexMap::new();
-                        d.dump_query(&mut f_new);
-                        async_graphql::Value::Object(f_new)
-                    })
-                    .collect::<Vec<async_graphql::Value>>(),
-            );
-        }
-        f_mut.set("has_poster", self.poster.is_some());
-        if let Some(poster_color) = self.poster_color {
-            f_mut.set("poster_color", poster_color);
-        }
-        if let Some(status) = &self.status {
-            f_mut.set("status", status.to_name());
-        }
-        f_mut.set("sync_metadata", self.sync_metadata);
-        if let Some(progress) = &self.progress {
-            f_mut.set(
-                "progress",
-                progress
-                    .iter()
-                    .map(|p| {
-                        let mut progress_map = async_graphql::indexmap::IndexMap::new();
-                        p.dump_query(&mut progress_map);
-                        async_graphql::Value::Object(progress_map)
-                    })
-                    .collect::<Vec<async_graphql::Value>>(),
-            );
-        }
     }
 }
 
@@ -522,21 +323,12 @@ impl ProjectUpdateInputGQL {
 ///
 /// Note: This can make the system out of sync with the external metadata.
 #[derive(InputObject)]
+#[graphql(name = "ProgressCreateInputGQL")]
 pub struct ProgressCreateInputGQL {
     /// The episode title
     number: u64,
     /// Airing date of the progress
     aired: Option<DateTimeGQL>,
-}
-
-impl ProgressCreateInputGQL {
-    /// Dump the input into query information
-    fn dump_query(&self, f_mut: &mut IndexMapQueries) {
-        f_mut.insert(async_graphql::Name::new("number"), self.number.into());
-        if let Some(aired) = &self.aired {
-            f_mut.insert(async_graphql::Name::new("aired"), aired.to_string().into());
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -567,7 +359,7 @@ fn fuzzy_yyyy_mm_dd_to_timestamp(date: &str) -> Option<jiff::Timestamp> {
     // If all None, return None
     match (year, month, day) {
         (Some(year), Some(month), Some(day)) => jiff::civil::Date::new(year, month, day)
-            .and_then(|date| date.to_zoned(JST_TZ.clone()))
+            .and_then(|date| date.to_zoned_datetime(JST_TZ.clone()))
             .map(|dt| dt.timestamp())
             .ok(),
         _ => None,
@@ -587,10 +379,9 @@ async fn fetch_metadata_via_anilist(
                 e.set("source", "anilist");
             })?;
 
-    let anilist_loader = ctx.data_unchecked::<Arc<Mutex<showtimes_metadata::AnilistProvider>>>();
-    let mut anilist = anilist_loader.lock().await;
+    let anilist = ctx.data_unchecked::<Arc<showtimes_metadata::AnilistProvider>>();
 
-    let anilist_info = anilist.get_media(id_fetch).await.map_err(|err| {
+    let (anilist_info, mut air_sched) = anilist.get_media(id_fetch).await.map_err(|err| {
         GQLError::new(err.to_string(), GQLErrorCode::MetadataAnilistRequestError).extend(|e| {
             e.set("id", id_fetch);
             e.set("source", "anilist");
@@ -633,10 +424,19 @@ async fn fetch_metadata_via_anilist(
     })?;
 
     let mut merged_episodes: Vec<ExternalMediaFetchProgressResult> = vec![];
-    let mut continue_fetch = true;
     let mut current_page = 1;
-    while continue_fetch {
-        let air_sched = anilist
+    loop {
+        let schedules = air_sched.airing_schedules.iter();
+        merged_episodes.extend(schedules.map(|sched| ExternalMediaFetchProgressResult {
+            number: sched.episode as u32,
+            aired_at: Some(unix_to_timestamp(sched.airing_at)),
+        }));
+        if !air_sched.page_info.has_next_page {
+            break;
+        }
+
+        current_page += 1;
+        air_sched = anilist
             .get_airing_schedules(id_fetch, Some(current_page))
             .await
             .map_err(|err| {
@@ -649,23 +449,6 @@ async fn fetch_metadata_via_anilist(
                     },
                 )
             })?;
-        let resultings: Vec<ExternalMediaFetchProgressResult> = air_sched
-            .airing_schedules
-            .iter()
-            .map(|sched| ExternalMediaFetchProgressResult {
-                number: sched.episode as u32,
-                aired_at: Some(unix_to_timestamp(sched.airing_at)),
-            })
-            .collect();
-
-        merged_episodes.extend(resultings);
-
-        if air_sched.page_info.has_next_page {
-            continue_fetch = true;
-            current_page += 1;
-        } else {
-            continue_fetch = false;
-        }
     }
 
     let est_episode = match anilist_info.kind {
@@ -720,7 +503,7 @@ async fn fetch_metadata_via_anilist(
 
     if merged_episodes.is_empty() && est_episode > 0 {
         // Extrapolate the episodes, we separate the episode start date by 1 week
-        let mut current_time = start_time.to_zoned(JST_TZ.clone());
+        let mut current_time = start_time.to_zoned_datetime(JST_TZ.clone());
         for i in 1..=est_episode {
             merged_episodes.push(ExternalMediaFetchProgressResult {
                 number: i as u32,
@@ -731,7 +514,7 @@ async fn fetch_metadata_via_anilist(
         }
     }
 
-    merged_episodes.sort_by(|a, b| a.number.cmp(&b.number));
+    merged_episodes.sort_by_key(|a| a.number);
 
     match anilist_info.format {
         showtimes_metadata::m::AnilistMediaFormat::Tv
@@ -772,7 +555,9 @@ async fn fetch_metadata_via_anilist(
             let est_ep_u32: u32 = est_episode.try_into().unwrap();
             if last_ep.number < est_ep_u32 {
                 // Extrapolate forward, use the last episode start as the basis
-                let mut last_ep_start = last_ep.aired_at.map(|last| last.to_zoned(JST_TZ.clone()));
+                let mut last_ep_start = last_ep
+                    .aired_at
+                    .map(|last| last.to_zoned_datetime(JST_TZ.clone()));
                 for i in (last_ep.number + 1)..=est_ep_u32 {
                     let aired_at = match last_ep_start {
                         Some(last) => {
@@ -801,9 +586,9 @@ async fn fetch_metadata_via_anilist(
     }
 
     // Final sort
-    merged_episodes.sort_by(|a, b| a.number.cmp(&b.number));
+    merged_episodes.sort_by_key(|a| a.number);
 
-    let media_kind = match anilist_info.format {
+    let media_kind = match anilist_info.format.with_episodes(merged_episodes.len()) {
         AnilistMediaFormat::Tv | AnilistMediaFormat::TvShort | AnilistMediaFormat::ONA => {
             showtimes_db::m::ProjectType::Series
         }
@@ -833,32 +618,29 @@ async fn fetch_metadata_via_vndb(
     ctx: &async_graphql::Context<'_>,
     input: &ProjectCreateMetadataInputGQL,
 ) -> async_graphql::Result<ExternalMediaFetchResult> {
-    let vndb_loader = ctx.data_unchecked::<Arc<showtimes_metadata::VndbProvider>>();
+    let vndb_loader = ctx
+        .data_opt::<Arc<showtimes_metadata::VndbProvider>>()
+        .ok_or_else(|| {
+            GQLError::new(
+                "VNDB is not configured on this server",
+                GQLErrorCode::MetadataUnknownSource,
+            )
+        })?;
 
-    let input_id = &input.id;
-    if input_id.starts_with("v") {
+    // VNDB has the "v" as a part of the ID, but people often leave it out
+    let number = input.id.trim_start_matches('v');
+    if number.parse::<u64>().is_err() {
         return GQLError::new(
-            "VNDB ID must not start with 'v'",
+            "VNDB ID must be a number, with or without a 'v' before it",
             GQLErrorCode::MetadataVNDBInvalidId,
         )
         .extend(|e| {
-            e.set("id", input_id);
+            e.set("id", &input.id);
             e.set("source", "vndb");
         })
         .into();
     }
-    let id_test = input_id.trim_start_matches('v');
-    if id_test.parse::<u64>().is_err() {
-        return GQLError::new(
-            "VNDB ID must have a number only after 'v'",
-            GQLErrorCode::MetadataVNDBInvalidId,
-        )
-        .extend(|e| {
-            e.set("id", input_id);
-            e.set("source", "vndb");
-        })
-        .into();
-    }
+    let input_id = &format!("v{number}");
 
     let vndb_info = vndb_loader.get(input_id).await.map_err(|err| {
         GQLError::new(err.to_string(), GQLErrorCode::MetadataVNDBRequestError).extend(|e| {
@@ -934,7 +716,14 @@ async fn fetch_metadata_via_tmdb(
             e.set("source", "tmdb");
         })
     })?;
-    let tmdb_loader = ctx.data_unchecked::<Arc<showtimes_metadata::TMDbProvider>>();
+    let tmdb_loader = ctx
+        .data_opt::<Arc<showtimes_metadata::TMDbProvider>>()
+        .ok_or_else(|| {
+            GQLError::new(
+                "TMDb is not configured on this server",
+                GQLErrorCode::MetadataUnknownSource,
+            )
+        })?;
 
     let tmdb_info = tmdb_loader
         .get_movie_details(input_id)
@@ -991,165 +780,202 @@ async fn fetch_metadata_via_tmdb(
     })
 }
 
-enum ProjectEventsError {
-    SearchError(showtimes_search::MeiliError),
-    EventsError(showtimes_events::ClickHouseError),
+fn project_not_found(id: Ulid) -> GQLError {
+    GQLError::new("Project not found", GQLErrorCode::ProjectNotFound)
+        .extend(|e| e.set("id", id.to_string()))
 }
 
-impl From<showtimes_search::MeiliError> for ProjectEventsError {
-    fn from(e: showtimes_search::MeiliError) -> Self {
-        ProjectEventsError::SearchError(e)
-    }
+/// Everyone on a project may mark their own role as done, and the QC may release or explain a delay.
+/// Nothing else.
+fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL) -> bool {
+    // Every field is listed, so a new one is not allowed by accident
+    let ProjectUpdateInputGQL {
+        title: None,
+        aliases: None,
+        roles: None,
+        assignees: None,
+        integrations: None,
+        poster: None,
+        poster_color: None,
+        status: None,
+        sync_metadata: false,
+        progress: Some(episodes),
+    } = input
+    else {
+        return false;
+    };
+    let has_role = |key: &str| {
+        let mut assignees = project.assignees.iter();
+        assignees.any(|assignee| assignee.key() == key && assignee.actor() == Some(user))
+    };
+
+    episodes.iter().all(|episode| {
+        let ProjectProgressUpdateInputGQL {
+            number: _,
+            finished,
+            aired: None,
+            title: None,
+            delay_reason,
+            unset_delay,
+            release_url,
+            statuses,
+            silent: _,
+        } = episode
+        else {
+            return false;
+        };
+        let mut statuses = statuses.iter().flatten();
+        let needs_qc = finished.is_some()
+            || delay_reason.is_some()
+            || unset_delay.is_some()
+            || release_url.is_some();
+        (!needs_qc || has_role("QC")) && statuses.all(|status| has_role(&status.role))
+    })
 }
 
-impl From<showtimes_events::ClickHouseError> for ProjectEventsError {
-    fn from(e: showtimes_events::ClickHouseError) -> Self {
-        ProjectEventsError::EventsError(e)
-    }
-}
-
-impl std::fmt::Debug for ProjectEventsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ProjectEventsError::SearchError(e) => write!(f, "{e:?}"),
-            ProjectEventsError::EventsError(e) => write!(f, "{e:?}"),
-        }
-    }
-}
-
-impl std::fmt::Display for ProjectEventsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ProjectEventsError::SearchError(e) => write!(f, "{e}"),
-            ProjectEventsError::EventsError(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-async fn check_permissions(
+async fn find_project(
     ctx: &async_graphql::Context<'_>,
-    id: showtimes_shared::ulid::Ulid,
-    user: &showtimes_db::m::User,
-    project_id: Option<showtimes_shared::ulid::Ulid>,
-) -> async_graphql::Result<showtimes_db::m::Server> {
-    let srv_loader = ctx.data_unchecked::<DataLoader<ServerDataLoader>>();
+    id: Ulid,
+) -> async_graphql::Result<Project> {
+    let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
+    Ok(loader
+        .load_one(id)
+        .await?
+        .ok_or_else(|| project_not_found(id))?)
+}
 
-    let srv = srv_loader.load_one(id).await?.ok_or_else(|| {
-        GQLError::new("Server not found", GQLErrorCode::ServerNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
+/// Get a project, but only if the user may change it
+async fn load_project(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    id: Ulid,
+) -> async_graphql::Result<Project> {
+    let project = find_project(ctx, id).await?;
+    refuse_outsider(ctx, user, &project).await?;
+    Ok(project)
+}
 
-    let find_user = srv.owners.iter().find(|o| o.id == user.id);
-
-    match (find_user, user.kind) {
-        (Some(user), showtimes_db::m::UserKind::User) => {
-            // Check if we are allowed to create a project
-            match project_id {
-                Some(project_id) => {
-                    if user.privilege == showtimes_db::m::UserPrivilege::ProjectManager
-                        && !user.has_id(project_id)
-                    {
-                        GQLError::new(
-                            "User not allowed to manage project",
-                            GQLErrorCode::UserInsufficientPrivilege,
-                        )
-                        .extend(|e| {
-                            e.set("id", id.to_string());
-                            e.set("current", user.privilege.to_string());
-                            e.set(
-                                "required",
-                                showtimes_db::m::UserPrivilege::ProjectManager.to_string(),
-                            );
-                            e.set("is_in_server", true);
-                        })
-                        .into()
-                    } else {
-                        Ok(srv)
-                    }
-                }
-                None => {
-                    if user.privilege < showtimes_db::m::UserPrivilege::Manager {
-                        GQLError::new(
-                            "User not allowed to create/delete projects",
-                            GQLErrorCode::UserInsufficientPrivilege,
-                        )
-                        .extend(|e| {
-                            e.set("id", id.to_string());
-                            e.set("current", user.privilege.to_string());
-                            e.set(
-                                "required",
-                                showtimes_db::m::UserPrivilege::Manager.to_string(),
-                            );
-                            e.set("is_in_server", true);
-                        })
-                        .into()
-                    } else {
-                        Ok(srv)
-                    }
-                }
-            }
-        }
-        (None, showtimes_db::m::UserKind::User) => GQLError::new(
-            "User not allowed to manage projects",
+async fn refuse_outsider(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    project: &Project,
+) -> async_graphql::Result<()> {
+    let id = project.id;
+    let server =
+        server_with_privilege(ctx, user, project.creator, UserPrivilege::ProjectManager).await?;
+    let member = server.owners.iter().find(|o| o.id == user.id);
+    if user.kind == UserKind::User
+        && member.is_some_and(|m| m.privilege == UserPrivilege::ProjectManager && !m.has_id(id))
+    {
+        return GQLError::new(
+            "User not allowed to manage project",
             GQLErrorCode::UserInsufficientPrivilege,
         )
         .extend(|e| {
             e.set("id", id.to_string());
-            e.set("is_in_server", false);
+            e.set("server", server.id.to_string());
+            e.set("is_in_server", true);
         })
-        .into(),
-        _ => {
-            // Allow anyone to create a project
-            Ok(srv)
-        }
+        .into();
     }
+
+    Ok(())
 }
 
-async fn fetch_project_collaborators(
-    ctx: &async_graphql::Context<'_>,
-    project: &showtimes_db::m::Project,
-) -> async_graphql::Result<Vec<showtimes_db::m::Project>> {
-    let collab_loader = ctx.data_unchecked::<DataLoader<ServerSyncLoader>>();
-    let collab_res = collab_loader
-        .load_one(ServerSyncIds::new(project.creator, project.id))
-        .await?;
-
-    match collab_res {
-        Some(collab) => {
-            let prj_loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-            let other_projects: Vec<showtimes_shared::ulid::Ulid> = collab
-                .projects
-                .iter()
-                .filter_map(|p| {
-                    if p.project == project.id {
-                        None
-                    } else {
-                        Some(p.project)
-                    }
-                })
-                .collect();
-
-            let loaded_projects = prj_loader.load_many(other_projects).await?;
-
-            // Get values of (a)hashmap
-            Ok(loaded_projects.values().cloned().collect())
-        }
-        None => Ok(vec![]),
+fn refuse_archived(project: &Project) -> async_graphql::Result<()> {
+    if project.status == ProjectStatus::Archived {
+        return GQLError::new("Project is archived", GQLErrorCode::ProjectArchived)
+            .extend(|e| e.set("id", project.id.to_string()))
+            .into();
     }
+    Ok(())
+}
+
+/// Lock a project together with the ones it is kept in sync with.
+///
+/// The project itself comes first.
+async fn lock_projects(tx: &mut PgConnection, id: Ulid) -> async_graphql::Result<Vec<Project>> {
+    let mut ids = vec![id];
+    let syncs = collabs::find_syncs_by_projects(&mut *tx, &[id])
+        .await
+        .db_error(GQLErrorCode::ServerSyncRequestFails)?;
+    for target in syncs.iter().flat_map(|sync| &sync.projects) {
+        if target.project != id {
+            ids.push(target.project);
+        }
+    }
+
+    let mut locked = projects::find_for_update(tx, &ids)
+        .await
+        .db_error(GQLErrorCode::ProjectRequestFails)?;
+    let index = locked
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or_else(|| project_not_found(id))?;
+    locked.swap(0, index);
+    Ok(locked)
+}
+
+/// Save a changed project, with an event for everything that is different now
+async fn save_changes(
+    tx: &mut PgConnection,
+    events: &mut Events,
+    batch: Ulid,
+    old: &Project,
+    project: &mut Project,
+    is_silent: impl Fn(&ProjectChange) -> bool,
+) -> async_graphql::Result<()> {
+    for change in ProjectChange::find_all(old, project) {
+        let silent = is_silent(&change);
+        events.push(
+            EventKind::ProjectChanged,
+            ProjectChangedEvent::new(project, batch, silent, change),
+        );
+    }
+    projects::save(tx, project)
+        .await
+        .db_error(GQLErrorCode::ProjectUpdateError)
+}
+
+/// Make the same change to the episodes of a project and the ones it is kept in sync with
+async fn change_episodes(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    id: Ulid,
+    change: impl Fn(&mut Project) -> async_graphql::Result<()>,
+) -> async_graphql::Result<ProjectGQL> {
+    load_project(ctx, user, id).await?;
+
+    let mut tx = begin(ctx).await?;
+    let mut locked = lock_projects(&mut tx, id).await?;
+    refuse_archived(&locked[0])?;
+
+    let mut events = events_by(user);
+    let batch = ulid_serializer::default();
+    for project in &mut locked {
+        let old = project.clone();
+        change(project)?;
+        let silent = project.id != id && project.status == ProjectStatus::Archived;
+        save_changes(&mut tx, &mut events, batch, &old, project, |_| silent).await?;
+    }
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ProjectUpdateError)?;
+
+    Ok(ProjectGQL::from(&locked[0]))
 }
 
 pub async fn mutate_projects_create(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     id: UlidGQL,
     input: ProjectCreateInputGQL,
 ) -> async_graphql::Result<ProjectGQL> {
     let usr_loader = ctx.data_unchecked::<DataLoader<UserDataLoader>>();
-    let db = ctx.data_unchecked::<DatabaseShared>();
-    let storages = ctx.data_unchecked::<Arc<FsPool>>();
 
     // Check perms
-    let srv = check_permissions(ctx, *id, &user, None).await?;
+    let srv = server_with_privilege(ctx, user, *id, UserPrivilege::Manager).await?;
 
     // Fetch all assignees
     let assignee_keys = input
@@ -1194,59 +1020,19 @@ pub async fn mutate_projects_create(
     };
 
     // Create the assignees
-    let mut assignees: Vec<showtimes_db::m::RoleAssignee> = vec![];
-    for role in all_roles.iter() {
-        let assignee = input.assignees.iter().find(|&a| a.role == role.key());
-
-        match assignee {
-            Some(assignee) => {
-                let user_info = all_assignees.get(&*assignee.id);
-                match user_info {
-                    Some(user_info) => {
-                        assignees.push(
-                            showtimes_db::m::RoleAssignee::new(role.key(), Some(user_info.id))
-                                .map_err(|e_root| {
-                                    GQLError::new(e_root.to_string(), GQLErrorCode::InvalidRequest)
-                                        .extend(|e| {
-                                            e.set("server", srv.id.to_string());
-                                            e.set("role", role.key());
-                                            e.set("user_id", assignee.id.to_string());
-                                            e.set("mode", "update_assignee");
-                                        })
-                                })?,
-                        );
-                    }
-                    None => {
-                        assignees.push(
-                            showtimes_db::m::RoleAssignee::new(role.key(), None).map_err(
-                                |e_root| {
-                                    GQLError::new(e_root.to_string(), GQLErrorCode::InvalidRequest)
-                                        .extend(|e| {
-                                            e.set("server", srv.id.to_string());
-                                            e.set("role", role.key());
-                                            e.set("mode", "update_assignee");
-                                        })
-                                },
-                            )?,
-                        );
-                    }
-                }
-            }
-            None => {
-                assignees.push(
-                    showtimes_db::m::RoleAssignee::new(role.key(), None).map_err(|e_root| {
-                        GQLError::new(e_root.to_string(), GQLErrorCode::InvalidRequest).extend(
-                            |e| {
-                                e.set("server", id.to_string());
-                                e.set("role", role.key());
-                                e.set("mode", "create_assignee");
-                            },
-                        )
-                    })?,
-                );
-            }
-        }
-    }
+    let assignees = all_roles
+        .iter()
+        .map(|role| {
+            let assignee = input.assignees.iter().find(|a| a.role == role.key());
+            let user = assignee.and_then(|a| all_assignees.get(&*a.id));
+            showtimes_db::m::RoleAssignee::new(role.key(), user.map(|u| u.id)).map_err(|err| {
+                GQLError::new(err.to_string(), GQLErrorCode::InvalidRequest).extend(|e| {
+                    e.set("server", srv.id.to_string());
+                    e.set("role", role.key());
+                })
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     // Create the progress
     let mut all_progress: Vec<showtimes_db::m::EpisodeProgress> = vec![];
@@ -1265,7 +1051,6 @@ pub async fn mutate_projects_create(
             GQLError::new(err.to_string(), GQLErrorCode::ProjectInitError).extend(|e| {
                 e.set("server", srv.id.to_string());
                 e.set("title", &metadata.title);
-                input.dump_query(e);
             })
         })?;
     project.roles = all_roles;
@@ -1280,219 +1065,76 @@ pub async fn mutate_projects_create(
     }
     project.integrations = metadata.integrations;
 
-    // Upload the poster
-    let mut poster_color_collect: Option<u32> = None;
-    let poster_url = match (input.poster, metadata.poster_url) {
-        (Some(poster), _) => {
-            let info_up = poster.value(ctx).map_err(|err| {
-                GQLError::new(
-                    format!("Failed to read image upload: {err}"),
-                    GQLErrorCode::IOError,
-                )
-                .extend(|e| {
-                    e.set("id", project.id.to_string());
-                    e.set("where", "project");
-                    e.set("original", format!("{err}"));
-                    e.set("original_code", format!("{}", err.kind()));
-                })
-            })?;
-            let mut file_target = tokio::fs::File::from_std(info_up.content);
-
-            // Get format
-            let format = showtimes_gql_common::image::detect_upload_data(&mut file_target)
-                .await
-                .map_err(|err| {
-                    GQLError::new(
-                        format!("Failed to detect image format: {err}"),
-                        GQLErrorCode::IOError,
-                    )
-                    .extend(|e| {
-                        e.set("id", project.id.to_string());
-                        e.set("where", "project");
-                        e.set("original", format!("{err}"));
-                        e.set("original_code", format!("{}", err.kind()));
-                    })
-                })?;
-
-            // Seek back to the start of the file
-            file_target
-                .seek(std::io::SeekFrom::Start(0))
-                .await
-                .map_err(|err| {
-                    GQLError::new(
-                        format!("Failed to seek to image to start: {err}"),
-                        GQLErrorCode::IOError,
-                    )
-                    .extend(|e| {
-                        e.set("id", project.id.to_string());
-                        e.set("where", "project");
-                        e.set("when", "before_colors");
-                        e.set("original", format!("{err}"));
-                        e.set("original_code", format!("{}", err.kind()));
-                    })
-                })?;
-
-            let mut copy_target = Vec::new();
-            if (tokio::io::copy(&mut file_target, &mut copy_target).await).is_ok()
-                && let Ok(colors) = showtimes_metadata::image::get_dominant_colors(&copy_target)
-                && let Some(color) = colors.first()
-            {
-                // Read the colors
-                poster_color_collect = Some(*color);
-            }
-
-            // Seek back to the start of the file
-            file_target
-                .seek(std::io::SeekFrom::Start(0))
-                .await
-                .map_err(|err| {
-                    GQLError::new(
-                        format!("Failed to seek to image to start: {err}"),
-                        GQLErrorCode::IOError,
-                    )
-                    .extend(|e| {
-                        e.set("id", project.id.to_string());
-                        e.set("where", "project");
-                        e.set("when", "after_colors");
-                        e.set("original", format!("{err}"));
-                        e.set("original_code", format!("{}", err.kind()));
-                    })
-                })?;
-
-            let filename = format!("cover.{}", format.as_extension());
-
-            storages
-                .file_stream_upload(
-                    project.id,
-                    &filename,
-                    file_target,
-                    Some(&srv.id.to_string()),
-                    Some(showtimes_fs::FsFileKind::Images),
-                )
-                .await
-                .map_err(|err| {
-                    GQLError::new(
-                        format!("Failed to upload image: {err}"),
-                        GQLErrorCode::ImageUploadError,
-                    )
-                    .extend(|e| {
-                        e.set("id", project.id.to_string());
-                        e.set("where", "project");
-                        e.set("original", format!("{err}"));
-                    })
-                })?;
-
-            showtimes_db::m::ImageMetadata::new(
-                showtimes_fs::FsFileKind::Images.to_name(),
-                project.id,
-                &filename,
-                format.as_extension(),
-                Some(srv.id.to_string()),
-            )
+    // Store the poster
+    let uploaded = match (input.poster, metadata.poster_url) {
+        (Some(upload), _) => {
+            Some(store_image(ctx, upload, project.id, "cover", Some(srv.id)).await?)
         }
-        (None, Some(poster)) => {
-            let cover_bytes = download_cover(&poster).await?;
-
-            // We ignore errors
-            let dominant_colors = showtimes_metadata::image::get_dominant_colors(&cover_bytes)
-                .ok()
-                .unwrap_or_default();
-
-            if let Some(first_col) = dominant_colors.first() {
-                poster_color_collect = Some(*first_col);
-            }
-
-            let cover_format = poster.split('.').next_back().unwrap_or("jpg");
-
-            let cover_key = format!("cover.{cover_format}");
-
-            let stream = std::io::Cursor::new(cover_bytes);
-
-            storages
-                .file_stream_upload(
-                    project.id,
-                    &cover_key,
-                    stream,
-                    Some(&srv.id.to_string()),
-                    Some(showtimes_fs::FsFileKind::Images),
-                )
-                .await
-                .map_err(|err| {
-                    GQLError::new(
-                        format!("Failed to upload image: {err}"),
-                        GQLErrorCode::ImageUploadError,
-                    )
-                    .extend(|e| {
-                        e.set("id", project.id.to_string());
-                        e.set("where", "project");
-                        e.set("original", format!("{err}"));
-                    })
-                })?;
-
-            showtimes_db::m::ImageMetadata::new(
-                showtimes_fs::FsFileKind::Images.to_name(),
+        (None, Some(url)) => {
+            let content = download_cover(&url).await?;
+            let extension = detect_format(&content).map_or("jpg", |f| f.as_extension());
+            let image = store_image_content(
+                ctx,
+                content.clone(),
                 project.id,
-                &cover_key,
-                cover_format,
-                Some(srv.id.to_string()),
+                "cover",
+                extension,
+                Some(srv.id),
             )
+            .await?;
+            Some((image, content))
         }
-        (None, None) => showtimes_db::m::ImageMetadata::new(
-            showtimes_fs::FsFileKind::Invalids.to_name(),
-            "project",
-            "default.png",
-            "png",
-            None::<String>,
+        (None, None) => None,
+    };
+    let (image, color) = match uploaded {
+        Some((image, content)) => (image, dominant_color(content).await?),
+        None => (
+            ImageMetadata::new(
+                FsFileKind::Invalids.to_name(),
+                "project",
+                "default.png",
+                "png",
+                None::<String>,
+            ),
+            None,
         ),
     };
-
     project.poster = showtimes_db::m::Poster::new_with_color(
-        poster_url,
-        input
-            .poster_color
-            .unwrap_or_else(|| poster_color_collect.unwrap_or(16614485)),
+        image,
+        input.poster_color.or(color).unwrap_or(16614485),
     );
 
-    // Create event commit tasks
-    let event_ch = ctx
-        .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-        .clone();
-    let prj_clone = project.clone();
-    let task_events = tokio::task::spawn(async move {
-        event_ch
-            .create_event(
-                showtimes_events::m::EventKind::ProjectCreated,
-                showtimes_events::m::ProjectCreatedEvent::from(&prj_clone),
-                if user.kind == UserKind::Owner {
-                    None
-                } else {
-                    Some(user.id.to_string())
-                },
-            )
-            .await
-    });
+    let mut guilds = srv.integrations.iter();
+    if input.create_discord_role
+        && let Some(guild) = guilds.find(|i| *i.kind() == IntegrationType::DiscordGuild)
+    {
+        let discord = ctx.data_unchecked::<Arc<DiscordClient>>();
+        let color = project.poster.color.unwrap_or_default();
+        match discord.create_role(guild.id(), &project.title, color).await {
+            Ok(role) => {
+                let role = role.map(|id| IntegrationId::new(id, IntegrationType::DiscordRole));
+                project.integrations.extend(role);
+            }
+            // The project is what matters
+            Err(err) => tracing::warn!("Failed to create a role in the guild of {}: {err}", srv.id),
+        }
+    }
 
-    // Save the project
-    let prj_handler = ProjectHandler::new(db);
-    prj_handler.save(&mut project, None).await.extend_error(
-        GQLErrorCode::ProjectCreateError,
-        |e| {
-            e.set("id", project.id.to_string());
-            e.set("server", id.to_string());
-            input.dump_query(e);
-        },
-    )?;
+    let mut tx = begin(ctx).await?;
+    projects::save(&mut tx, &mut project)
+        .await
+        .db_error(GQLErrorCode::ProjectCreateError)?;
+    let mut events = events_by(user);
+    events.push(
+        EventKind::ProjectCreated,
+        ProjectCreatedEvent::from(&project),
+    );
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ProjectCreateError)?;
 
-    // Update index
-    let prj_search = showtimes_search::models::Project::from(&project);
-    let meili_clone = ctx.data_unchecked::<SearchClientShared>().clone();
-    let task_search =
-        tokio::task::spawn(async move { prj_search.update_document(&meili_clone).await });
-
-    execute_search_events(task_search, task_events).await?;
-
-    let prj_gql = ProjectGQL::from(&project);
-    Ok(prj_gql)
+    Ok(ProjectGQL::from(&project))
 }
 
 async fn download_cover(url: &str) -> async_graphql::Result<Vec<u8>> {
@@ -1517,7 +1159,6 @@ async fn download_cover(url: &str) -> async_graphql::Result<Vec<u8>> {
     let client = reqwest::ClientBuilder::new()
         .http2_adaptive_window(true)
         .default_headers(header_maps)
-        .use_rustls_tls()
         .build()
         .map_err(|e| {
             GQLError::new(
@@ -1569,409 +1210,129 @@ async fn download_cover(url: &str) -> async_graphql::Result<Vec<u8>> {
 
 pub async fn mutate_projects_delete(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     id: UlidGQL,
 ) -> async_graphql::Result<OkResponse> {
-    let srv_loader = ctx.data_unchecked::<DataLoader<ServerDataLoader>>();
-    let prj_loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-    let db = ctx.data_unchecked::<DatabaseShared>();
-    let storages = ctx.data_unchecked::<Arc<FsPool>>();
-    let meili = ctx.data_unchecked::<SearchClientShared>();
-
-    // Fetch project
-    let prj_info = prj_loader.load_one(*id).await?.ok_or_else(|| {
-        GQLError::new("Project not found", GQLErrorCode::ProjectNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
-
-    let srv = srv_loader
-        .load_one(prj_info.creator)
+    let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
+    let project = loader
+        .load_one(*id)
         .await?
-        .ok_or_else(|| {
-            GQLError::new("Server not found", GQLErrorCode::ServerNotFound)
-                .extend(|e| e.set("id", prj_info.creator.to_string()))
-        })?;
+        .ok_or_else(|| project_not_found(*id))?;
+    server_with_privilege(ctx, user, project.creator, UserPrivilege::Manager).await?;
 
-    let find_user = srv.owners.iter().find(|o| o.id == user.id);
-    match (find_user, user.kind) {
-        (Some(user), showtimes_db::m::UserKind::User) => {
-            // Check if we are allowed to create a project
-            if user.privilege < showtimes_db::m::UserPrivilege::Manager {
-                return GQLError::new(
-                    "User not allowed to delete projects",
-                    GQLErrorCode::UserInsufficientPrivilege,
-                )
-                .extend(|e| {
-                    e.set("id", id.to_string());
-                    e.set("server", srv.id.to_string());
-                    e.set("current", user.privilege.to_string());
-                    e.set(
-                        "required",
-                        showtimes_db::m::UserPrivilege::Manager.to_string(),
-                    );
-                    e.set("is_in_server", true);
-                })
-                .into();
-            }
-        }
-        (None, showtimes_db::m::UserKind::User) => {
-            return GQLError::new(
-                "User not allowed to delete projects",
-                GQLErrorCode::UserInsufficientPrivilege,
-            )
-            .extend(|e| {
-                e.set("id", id.to_string());
-                e.set("server", srv.id.to_string());
-                e.set("is_in_server", false);
-            })
-            .into();
-        }
-        _ => {
-            // Allow anyone to delete a project
-        }
-    }
+    let mut tx = begin(ctx).await?;
+    let project = lock_projects(&mut tx, *id).await?.swap_remove(0);
 
-    let collab_handler = showtimes_db::CollaborationSyncHandler::new(db);
-    let collab_info = collab_handler
-        .find_by(doc! {
-            "projects.project": prj_info.id.to_string(),
-            "projects.server": srv.id.to_string()
-        })
+    let mut events = events_by(user);
+    let syncs = collabs::find_syncs_by_projects(&mut *tx, &[*id])
         .await
-        .extend_error(GQLErrorCode::ServerSyncRequestFails, |e| {
-            e.set("id", id.to_string());
-            e.set("server", srv.id.to_string());
-        })?;
-
-    if let Some(collab_info) = collab_info {
-        let mut collab_info = collab_info;
-        // Remove ourselves from the collab
-        let collab_project = collab_info.get_and_remove(prj_info.id);
-
-        // Check if actually removed
-        if let Some(collab_project) = collab_project {
-            // If only 1 or zero, delete this link
-            if collab_info.length() < 2 {
-                // Delete from DB
-                collab_handler.delete(&collab_info).await.extend_error(
-                    GQLErrorCode::ServerSyncDeleteError,
-                    |e| {
-                        e.set("id", prj_info.id.to_string());
-                        e.set("server", srv.id.to_string());
-                        e.set("collab_id", collab_info.id.to_string());
-                    },
-                )?;
-
-                // Delete from search engine
-                let collab_search =
-                    showtimes_search::models::ServerCollabSync::from(collab_info.clone());
-                collab_search.delete_document(meili).await.extend_error(
-                    GQLErrorCode::ServerSyncDeleteSearchError,
-                    |e| {
-                        e.set("id", prj_info.id.to_string());
-                        e.set("server", srv.id.to_string());
-                        e.set("collab_id", collab_info.id.to_string());
-                    },
-                )?;
-
-                // Delete from search engine
-                let collab_clone = collab_info.clone();
-                let meili_clone = meili.clone();
-                let task_search = tokio::task::spawn(async move {
-                    let collab_search =
-                        showtimes_search::models::ServerCollabSync::from(collab_clone);
-                    collab_search.delete_document(&meili_clone).await
-                });
-                // Create task events
-                let task_events = ctx
-                    .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-                    .create_event_async(
-                        showtimes_events::m::EventKind::CollaborationDeleted,
-                        showtimes_events::m::CollabDeletedEvent::new(
-                            collab_info.id,
-                            &collab_project,
-                            true,
-                        ),
-                        if user.kind == UserKind::Owner {
-                            None
-                        } else {
-                            Some(user.id.to_string())
-                        },
-                    );
-
-                execute_search_events(task_search, task_events).await?;
-            } else {
-                // Save the collab
-                collab_handler
-                    .save(&mut collab_info, None)
-                    .await
-                    .extend_error(GQLErrorCode::ServerSyncUpdateError, |e| {
-                        e.set("id", prj_info.id.to_string());
-                        e.set("server", srv.id.to_string());
-                        e.set("collab_id", collab_info.id.to_string());
-                    })?;
-
-                // Update search engine
-                let collab_clone = collab_info.clone();
-                let meili_clone = meili.clone();
-                let task_search = tokio::task::spawn(async move {
-                    let collab_search =
-                        showtimes_search::models::ServerCollabSync::from(collab_clone);
-                    collab_search.update_document(&meili_clone).await
-                });
-                // Create task events
-                let task_events = ctx
-                    .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-                    .create_event_async(
-                        showtimes_events::m::EventKind::CollaborationDeleted,
-                        showtimes_events::m::CollabDeletedEvent::new(
-                            collab_info.id,
-                            &collab_project,
-                            false,
-                        ),
-                        if user.kind == UserKind::Owner {
-                            None
-                        } else {
-                            Some(user.id.to_string())
-                        },
-                    );
-
-                execute_search_events(task_search, task_events).await?;
-            }
-        }
-    }
-
-    let collab_invite_handler = showtimes_db::CollaborationInviteHandler::new(db);
-    let collab_invite_info = collab_invite_handler
-        .find_all_by(doc! {
-            "$or": [
-                {
-                    "source.project": prj_info.id.to_string(),
-                    "source.server": srv.id.to_string()
-                },
-                {
-                    "target.project": prj_info.id.to_string(),
-                }
-            ]
-        })
+        .db_error(GQLErrorCode::ServerSyncRequestFails)?;
+    push_collab_left(&mut events, &syncs, |p| p.project == *id);
+    let invites = collabs::find_invites_by_projects(&mut *tx, &[*id])
         .await
-        .extend_error(GQLErrorCode::ServerInviteRequestFails, |e| {
-            e.set("id", id.to_string());
-            e.set("server", srv.id.to_string());
-        })?;
-
-    let all_ids = collab_invite_info
-        .iter()
-        .map(|c| c.id.to_string())
-        .collect::<Vec<String>>();
-
-    if !all_ids.is_empty() {
-        // Delete from DB
-        collab_invite_handler
-            .delete_by(doc! {
-                "id": {
-                    "$in": all_ids.clone()
-                }
-            })
-            .await
-            .extend_error(GQLErrorCode::ServerInviteDeleteError, |e| {
-                e.set("id", id.to_string());
-                e.set("server", srv.id.to_string());
-                e.set("invite_ids", all_ids.clone());
-            })?;
-
-        // Delete from search engine
-        let index_invite = meili.index(showtimes_search::models::ServerCollabInvite::index_name());
-
-        let meili_clone = meili.clone();
-        let task_search = tokio::task::spawn(async move {
-            match index_invite.delete_documents(&all_ids).await {
-                Ok(task_del) => {
-                    match task_del.wait_for_completion(&meili_clone, None, None).await {
-                        Ok(_) => Ok(()),
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(e) => Err(e),
-            }
-        });
-
-        let deleted_events: Vec<showtimes_events::m::CollabRetractedEvent> = collab_invite_info
-            .iter()
-            .map(|collab| showtimes_events::m::CollabRetractedEvent::new(collab.id))
-            .collect();
-
-        // Create task events
-        let task_events = ctx
-            .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-            .create_event_many_async(
-                showtimes_events::m::EventKind::CollaborationRetracted,
-                deleted_events,
-                if user.kind == UserKind::Owner {
-                    None
-                } else {
-                    Some(user.id.to_string())
-                },
-            );
-
-        execute_search_events(task_search, task_events).await?;
-    }
-
-    // Delete poster
-    let poster_info = &prj_info.poster.image;
-    if poster_info.kind == showtimes_fs::FsFileKind::Images.to_name() {
-        storages
-            .file_delete(
-                poster_info.key.clone(),
-                &poster_info.filename,
-                poster_info.parent.as_deref(),
-                Some(showtimes_fs::FsFileKind::Images),
-            )
-            .await
-            .extend_error(GQLErrorCode::ImageDeleteError, |e| {
-                e.set("id", id.to_string());
-                e.set("server", srv.id.to_string());
-                e.set("key", poster_info.key.clone());
-                e.set("filename", &poster_info.filename);
-                if let Some(parent) = &poster_info.parent {
-                    e.set("parent", parent);
-                }
-                e.set("kind", showtimes_fs::FsFileKind::Images.to_name());
-            })?;
-    }
-
-    // Delete project
-    let prj_handler = ProjectHandler::new(db);
-    prj_handler
-        .delete(&prj_info)
-        .await
-        .extend_error(GQLErrorCode::ProjectDeleteError, |e| {
-            e.set("id", id.to_string());
-            e.set("server", srv.id.to_string());
-        })?;
-
-    // Delete from search engine
-    let prj_clone = prj_info.clone();
-    let meili_clone = meili.clone();
-    let task_search = tokio::task::spawn(async move {
-        let project_search = showtimes_search::models::Project::from(prj_clone);
-        project_search.delete_document(&meili_clone).await
-    });
-    // Create task events
-    let task_events = ctx
-        .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-        .create_event_async(
-            showtimes_events::m::EventKind::ProjectDeleted,
-            showtimes_events::m::ProjectCreatedEvent::from(&prj_info),
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
+        .db_error(GQLErrorCode::ServerInviteRequestFails)?;
+    for invite in &invites {
+        events.push(
+            EventKind::CollaborationRetracted,
+            CollabRetractedEvent::from(invite),
         );
+    }
 
-    execute_search_events(task_search, task_events).await?;
+    projects::delete(&mut tx, &[*id])
+        .await
+        .db_error(GQLErrorCode::ProjectDeleteError)?;
+    events.push(
+        EventKind::ProjectDeleted,
+        ProjectDeletedEvent::from(&project).with_shared(!syncs.is_empty()),
+    );
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ProjectDeleteError)?;
+
+    // A project copied by a collaboration still shows the poster of the original
+    let poster = &project.poster.image;
+    if poster.kind == FsFileKind::Images.to_name() && poster.key == project.id.to_string() {
+        let deleted = ctx
+            .data_unchecked::<Arc<FsPool>>()
+            .file_delete(
+                poster.key.clone(),
+                &poster.filename,
+                poster.parent.as_deref(),
+                Some(FsFileKind::Images),
+            )
+            .await;
+        // The project is gone already, so a leftover image is no reason to fail
+        if let Err(err) = deleted {
+            tracing::warn!("Failed to delete the poster of project {}: {err}", *id);
+        }
+    }
 
     Ok(OkResponse::ok("Project deleted"))
+}
+
+/// The main color of a poster. One without a color is still fine
+async fn dominant_color(content: Vec<u8>) -> async_graphql::Result<Option<u32>> {
+    let colors = tokio::task::spawn_blocking(move || {
+        showtimes_metadata::image::get_dominant_colors(&content)
+    })
+    .await?;
+    Ok(colors.ok().and_then(|colors| colors.first().copied()))
 }
 
 /// Update a single project
 ///
 /// This will mutate the project in-place so it can be saved later.
-async fn update_single_project(
-    ctx: &async_graphql::Context<'_>,
+fn update_single_project(
     project: &mut showtimes_db::m::Project,
+    user: &User,
     input: &ProjectUpdateInputGQL,
     metadata: Option<&ExternalMediaFetchResult>,
-    loaded_users: &ahash::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User>,
+    loaded_users: &std::collections::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User>,
+    poster: Option<&showtimes_db::m::Poster>,
     is_main: bool,
-) -> async_graphql::Result<(
-    showtimes_events::m::ProjectUpdatedEvent,
-    Vec<showtimes_events::m::ProjectEpisodeUpdatedEvent>,
-)> {
-    let storages = ctx.data_unchecked::<Arc<FsPool>>();
+) -> async_graphql::Result<()> {
     let prj_id = project.id;
     let prj_srv_id = project.creator;
 
-    let mut before_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-    let mut after_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
     if is_main {
-        // Update title
         if let Some(title) = &input.title {
-            before_project.set_title(&project.title);
             project.title = title.clone();
-            after_project.set_title(&project.title);
         }
-
-        // Update aliases
         if let Some(aliases) = &input.aliases {
-            before_project.set_aliases(&project.aliases.clone());
             project.aliases = aliases.clone();
-            after_project.set_aliases(&project.aliases.clone());
         }
-
-        // Update integrations
-        if let Some(integrations) = &input.integrations {
-            before_project.set_integrations(&project.integrations);
-
-            let mut has_any_changes = false;
-            for integration in integrations.iter() {
-                match (integration.action, &integration.original_id) {
-                    (IntegrationActionGQL::Update, Some(original_id)) => {
-                        let find_integration = project
-                            .integrations
-                            .iter_mut()
-                            .find(|i| i.id() == original_id);
-
-                        if let Some(integration_info) = find_integration {
-                            integration_info.set_id(&integration.id);
-                            integration_info.set_kind(integration.kind.into());
-                            has_any_changes = true;
-                        }
-                    }
-                    (IntegrationActionGQL::Add, _) => {
-                        let new_integration = showtimes_db::m::IntegrationId::new(
-                            &integration.id,
-                            integration.kind.into(),
-                        );
-
-                        project.add_integration(new_integration);
-                        has_any_changes = true;
-                    }
-                    (IntegrationActionGQL::Remove, _) => {
-                        // Check if the integration exists
-                        let integration: showtimes_db::m::IntegrationId = integration.into();
-                        let original_size = project.integrations.len();
-                        project.remove_integration(&integration);
-                        if project.integrations.len() != original_size {
-                            has_any_changes = true;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            if has_any_changes {
-                after_project.set_integrations(&project.integrations);
-            } else {
-                before_project.clear_integrations();
-            }
-        }
+        update_integrations(
+            user,
+            &mut project.integrations,
+            input.integrations.as_deref().unwrap_or_default(),
+        )?;
     }
 
     // Update roles
     if let Some(roles_update) = &input.roles {
-        before_project.set_roles(&project.roles);
-
-        let mut any_role_changes = false;
-
         for role in roles_update {
             match role.action {
                 ProjectRoleUpdateAction::Update => {
                     let find_role = project.roles.iter_mut().find(|r| r.key() == role.role.key);
                     if let Some(role_info) = find_role {
                         role_info.set_name(role.role.name.clone());
-                        any_role_changes = true;
+                    }
+                }
+                ProjectRoleUpdateAction::Add
+                    if project.roles.iter().any(|r| r.key() == role.role.key) =>
+                {
+                    // Another project in the same collaboration can have it already
+                    if is_main {
+                        return GQLError::new(
+                            format!("Role `{}` exists already", role.role.key),
+                            GQLErrorCode::ProjectRoleExists,
+                        )
+                        .extend(|e| {
+                            e.set("id", prj_id.to_string());
+                            e.set("key", role.role.key.clone());
+                        })
+                        .into();
                     }
                 }
                 ProjectRoleUpdateAction::Add => {
@@ -1992,29 +1353,18 @@ async fn update_single_project(
                     ordered_roles.sort_by_key(|a| a.order());
                     let last_order = ordered_roles.last().map(|r| r.order()).unwrap_or(0);
                     project.roles.push(new_role.with_order(last_order + 1));
-                    any_role_changes = true;
                 }
                 ProjectRoleUpdateAction::Remove => {
-                    let role_count = project.roles.len();
                     project.roles.retain(|r| r.key() != role.role.key);
-                    any_role_changes = role_count != project.roles.len();
                 }
             }
         }
 
-        if any_role_changes {
-            project.propagate_roles();
-            after_project.set_roles(&project.roles);
-        } else {
-            before_project.clear_roles();
-        }
+        project.propagate_roles();
     }
 
     // Update assignees
     if let Some(assignees_update) = &input.assignees {
-        before_project.set_assignees(&project.assignees);
-        let mut any_assignee_changes = false;
-
         for assignee in assignees_update {
             // Depending on the ID, remove or add
             let find_role = project
@@ -2044,60 +1394,20 @@ async fn update_single_project(
                         role_info.set_actor(None);
                     }
                 }
-                any_assignee_changes = true;
             }
-        }
-
-        if any_assignee_changes {
-            after_project.set_assignees(&project.assignees);
-        } else {
-            before_project.clear_assignees();
         }
     }
 
     if let Some(metadata_res) = metadata {
         // Update the metadata
         for episode in &metadata_res.progress {
-            let find_episode = project.find_episode_mut(episode.number as u64);
-            match find_episode {
-                Some(db_ep) => {
-                    let mut aired_before =
-                        showtimes_events::m::ProjectUpdatedEpisodeDataEvent::updated(
-                            episode.number as u64,
-                        );
-                    if let Some(aired_at) = db_ep.aired {
-                        aired_before.set_aired(aired_at.as_second());
-                    }
-                    before_project.add_progress(aired_before);
-                    db_ep.set_aired(episode.aired_at);
-                    let mut aired_after =
-                        showtimes_events::m::ProjectUpdatedEpisodeDataEvent::updated(
-                            episode.number as u64,
-                        );
-                    if let Some(aired_at) = episode.aired_at {
-                        aired_after.set_aired(aired_at.as_second());
-                    }
-                    after_project.add_progress(aired_after);
+            let number = episode.number as u64;
+            match (project.find_episode_mut(number), episode.aired_at) {
+                (Some(db_ep), aired_at) => db_ep.set_aired(aired_at),
+                (None, Some(aired_at)) => {
+                    project.add_episode_with_number_and_airing(number, aired_at)
                 }
-                None => match episode.aired_at {
-                    Some(aired_at) => {
-                        project.add_episode_with_number_and_airing(episode.number as u64, aired_at);
-                        let mut ep_events =
-                            showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(
-                                episode.number as u64,
-                            );
-                        ep_events.set_aired(aired_at.as_second());
-                        after_project.add_progress(ep_events);
-                    }
-                    None => {
-                        project.add_episode_with_number(episode.number as u64);
-                        after_project.add_progress(
-                            showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(
-                                episode.number as u64,
-                            ),
-                        );
-                    }
-                },
+                (None, None) => project.add_episode_with_number(number),
             }
         }
 
@@ -2118,189 +1428,83 @@ async fn update_single_project(
 
         for remove_ep in to_be_removed {
             project.remove_episode(remove_ep);
-            before_project.add_progress(
-                showtimes_events::m::ProjectUpdatedEpisodeDataEvent::removed(remove_ep),
-            );
         }
     }
 
     // Update progress
-    let mut progress_event: Vec<showtimes_events::m::ProjectEpisodeUpdatedEvent> = vec![];
-
-    let is_archived = project.status == showtimes_db::m::ProjectStatus::Archived;
-
-    if let Some(progress) = &input.progress {
-        for episode in progress {
-            if !episode.is_any_set() {
-                continue;
-            }
-
-            let find_episode = project.find_episode_mut(episode.number);
-            if let Some(db_ep) = find_episode {
-                let is_archived_silent = !is_main && is_archived;
-                let mut ep_event = showtimes_events::m::ProjectEpisodeUpdatedEvent::new(
-                    prj_id,
-                    db_ep.number,
-                    episode.silent || is_archived_silent,
-                );
-
-                let mut before_episode =
-                    showtimes_events::m::ProjectUpdatedEpisodeDataEvent::updated(db_ep.number);
-                let mut after_episode = before_episode.clone();
-
-                let aired_at = episode.aired.map(|a| *a);
-                if let Some(original) = db_ep.aired {
-                    before_episode.set_aired(original.as_second());
-                }
-                db_ep.set_aired(aired_at);
-                if let Some(after) = db_ep.aired {
-                    after_episode.set_aired(after.as_second());
-                }
-
-                if let Some(true) = episode.unset_delay {
-                    if let Some(delay) = &db_ep.delay_reason {
-                        before_episode.set_delay_reason(delay);
-                    }
-                    db_ep.clear_delay_reason();
-                } else if let Some(delay) = &episode.delay_reason {
-                    if let Some(original) = &db_ep.delay_reason {
-                        before_episode.set_delay_reason(original);
-                    }
-                    db_ep.set_delay_reason(delay);
-                    after_episode.set_delay_reason(delay);
-                }
-
-                if let Some(finished) = episode.finished {
-                    db_ep.set_finished(finished);
-                    ep_event.set_finished(finished);
-                }
-
-                if let Some(statuses) = &episode.statuses {
-                    for status in statuses {
-                        let find_status =
-                            db_ep.statuses.iter_mut().find(|s| s.key() == status.role);
-                        if let Some(status_info) = find_status {
-                            ep_event.push_before(status_info);
-                            status_info.set_finished(status.finished);
-                            ep_event.push_after(status_info);
-                        }
-                    }
-                }
-
-                if ep_event.has_changes() {
-                    progress_event.push(ep_event);
-                }
-
-                if episode.is_any_set_except_status() {
-                    before_project.add_progress(before_episode);
-                    after_project.add_progress(after_episode);
-                }
+    for episode in input.progress.iter().flatten() {
+        let Some(db_ep) = project.find_episode_mut(episode.number) else {
+            continue;
+        };
+        if let Some(aired) = &episode.aired {
+            db_ep.set_aired(Some(**aired));
+        }
+        if let Some(true) = episode.unset_delay {
+            db_ep.clear_delay_reason();
+        } else if let Some(delay) = &episode.delay_reason {
+            db_ep.set_delay_reason(delay);
+        }
+        if let Some(title) = &episode.title {
+            let title = title.trim();
+            db_ep.title = (!title.is_empty()).then(|| title.to_string());
+        }
+        if let Some(finished) = episode.finished {
+            db_ep.set_finished(finished);
+        }
+        if let Some(url) = &episode.release_url
+            && db_ep.is_finished()
+        {
+            db_ep.release_url = url::Url::parse(url.trim()).ok().map(String::from);
+        }
+        for status in episode.statuses.iter().flatten() {
+            let mut statuses = db_ep.statuses.iter_mut();
+            if let Some(status_info) = statuses.find(|s| s.key() == status.role) {
+                status_info.set_finished(status.finished);
             }
         }
     }
 
     // Update poster
-    if is_main && let Some(poster_upload) = input.poster {
-        let info_up = poster_upload.value(ctx).map_err(|err| {
-            GQLError::new(
-                format!("Failed to read image upload: {err}"),
-                GQLErrorCode::IOError,
-            )
-            .extend(|e| {
-                e.set("id", prj_id.to_string());
-                e.set("server", prj_srv_id.to_string());
-                e.set("where", "project");
-                e.set("original", format!("{err}"));
-                e.set("original_code", format!("{}", err.kind()));
-            })
-        })?;
-        let mut file_target = tokio::fs::File::from_std(info_up.content);
-
-        // Get format
-        let format = showtimes_gql_common::image::detect_upload_data(&mut file_target)
-            .await
-            .map_err(|err| {
-                GQLError::new(
-                    format!("Failed to detect image format: {err}"),
-                    GQLErrorCode::IOError,
-                )
-                .extend(|e| {
-                    e.set("id", prj_id.to_string());
-                    e.set("server", prj_srv_id.to_string());
-                    e.set("where", "project");
-                    e.set("original", format!("{err}"));
-                    e.set("original_code", format!("{}", err.kind()));
-                })
-            })?;
-        // Seek back to the start of the file
-        file_target
-            .seek(std::io::SeekFrom::Start(0))
-            .await
-            .map_err(|err| {
-                GQLError::new(
-                    format!("Failed to seek to image to start: {err}"),
-                    GQLErrorCode::IOError,
-                )
-                .extend(|e| {
-                    e.set("id", prj_id.to_string());
-                    e.set("server", prj_srv_id.to_string());
-                    e.set("where", "project");
-                    e.set("original", format!("{err}"));
-                    e.set("original_code", format!("{}", err.kind()));
-                })
-            })?;
-
-        let filename = format!("cover.{}", format.as_extension());
-
-        storages
-            .file_stream_upload(
-                prj_id,
-                &filename,
-                file_target,
-                Some(&project.creator.to_string()),
-                Some(showtimes_fs::FsFileKind::Images),
-            )
-            .await
-            .map_err(|err| {
-                GQLError::new(
-                    format!("Failed to upload image: {err}"),
-                    GQLErrorCode::ImageUploadError,
-                )
-                .extend(|e| {
-                    e.set("id", prj_id.to_string());
-                    e.set("server", prj_srv_id.to_string());
-                    e.set("where", "project");
-                    e.set("original", format!("{err}"));
-                })
-            })?;
-
-        let image_meta = showtimes_db::m::ImageMetadata::new(
-            showtimes_fs::FsFileKind::Images.to_name(),
-            prj_id,
-            &filename,
-            format.as_extension(),
-            Some(project.creator.to_string()),
-        );
-
-        before_project.set_poster_image(&project.poster.image);
-        project.poster.image = image_meta;
-        after_project.set_poster_image(&project.poster.image);
+    if let Some(poster) = poster {
+        project.poster = poster.clone();
     }
-
-    // Update poster color
     if is_main && let Some(poster_color) = input.poster_color {
         project.poster.color = Some(poster_color);
     }
 
-    Ok((
-        showtimes_events::m::ProjectUpdatedEvent::new(project.id, before_project, after_project),
-        progress_event,
-    ))
+    Ok(())
+}
+
+/// Change only the status, this is how a project gets archived and back
+async fn update_status(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    id: Ulid,
+    status: ProjectStatus,
+) -> async_graphql::Result<ProjectGQL> {
+    let mut tx = begin(ctx).await?;
+    let mut project = projects::find_for_update(&mut tx, &[id])
+        .await
+        .db_error(GQLErrorCode::ProjectRequestFails)?
+        .pop()
+        .ok_or_else(|| project_not_found(id))?;
+
+    let old = project.clone();
+    project.status = status;
+    let mut events = events_by(user);
+    let batch = ulid_serializer::default();
+    save_changes(&mut tx, &mut events, batch, &old, &mut project, |_| false).await?;
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ProjectUpdateError)?;
+
+    Ok(ProjectGQL::from(&project))
 }
 
 pub async fn mutate_projects_update(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     id: UlidGQL,
     input: ProjectUpdateInputGQL,
 ) -> async_graphql::Result<ProjectGQL> {
@@ -2308,176 +1512,25 @@ pub async fn mutate_projects_update(
         return GQLError::new("No fields to update", GQLErrorCode::MissingModification).into();
     }
 
-    let prj_loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
     let usr_loader = ctx.data_unchecked::<DataLoader<UserDataLoader>>();
-    let db = ctx.data_unchecked::<DatabaseShared>();
+    let prj_info = find_project(ctx, *id).await?;
+    if !staff_may_update(&prj_info, user.id, &input) {
+        refuse_outsider(ctx, user, &prj_info).await?;
+    }
 
-    let prj_handler = ProjectHandler::new(db);
-
-    // Fetch project
-    let mut prj_info = prj_loader.load_one(*id).await?.ok_or_else(|| {
-        GQLError::new("Project not found", GQLErrorCode::ProjectNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
-
-    // Check perms
-    check_permissions(ctx, prj_info.creator, &user, Some(prj_info.id)).await?;
-
-    // Check if we can update project
-    match (prj_info.status, input.status) {
-        (showtimes_db::m::ProjectStatus::Archived, None) => {
-            // Missing status update and in archived mode, error!
-            return GQLError::new("Project is archived", GQLErrorCode::ProjectArchived)
-                .extend(|e| e.set("id", id.to_string()))
-                .into();
-        }
-        (showtimes_db::m::ProjectStatus::Archived, Some(new_status)) => {
-            if new_status == ProjectStatusGQL::Archived {
-                return GQLError::new("Project is archived", GQLErrorCode::ProjectArchived)
-                    .extend(|e| e.set("id", id.to_string()))
-                    .into();
-            }
-
-            let mut before_update = showtimes_events::m::ProjectUpdatedDataEvent::default();
-            let mut after_update = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-            before_update.set_status(prj_info.status);
-            prj_info.status = new_status.into();
-            after_update.set_status(prj_info.status);
-
-            // Save the project
-            prj_handler.save(&mut prj_info, None).await.extend_error(
-                GQLErrorCode::ProjectUpdateError,
-                |e| {
-                    e.set("id", id.to_string());
-                    e.set("server", prj_info.creator.to_string());
-                    input.dump_query(e);
-                },
-            )?;
-
-            // Save search results
-            let meili = ctx.data_unchecked::<SearchClientShared>().clone();
-            let proj_search = vec![showtimes_search::models::Project::from(&prj_info)];
-            let o_project_index = meili.index(showtimes_search::models::Project::index_name());
-            let task_search = tokio::task::spawn(async move {
-                match o_project_index
-                    .add_or_update(
-                        &proj_search,
-                        Some(showtimes_search::models::Project::primary_key()),
-                    )
-                    .await
-                {
-                    Ok(o_project_task) => {
-                        match o_project_task.wait_for_completion(&meili, None, None).await {
-                            Ok(_) => Ok(()),
-                            Err(e) => Err(e),
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            });
-
-            // Save the project update event
-            let task_events = ctx
-                .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-                .create_event_async(
-                    showtimes_events::m::EventKind::ProjectUpdated,
-                    showtimes_events::m::ProjectUpdatedEvent::new(
-                        prj_info.id,
-                        before_update,
-                        after_update,
-                    ),
-                    if user.kind == UserKind::Owner {
-                        None
-                    } else {
-                        Some(user.id.to_string())
-                    },
-                );
-
-            // Wait for all tasks
-            execute_search_events(task_search, task_events).await?;
-
-            // Return the updated project
-            let prj_gql = ProjectGQL::from(&prj_info);
-            return Ok(prj_gql);
-        }
-        (_, Some(new_status)) => {
-            let new_status_db: showtimes_db::m::ProjectStatus = new_status.into();
-            if prj_info.status != new_status_db {
-                // STOP!
-                let mut before_update = showtimes_events::m::ProjectUpdatedDataEvent::default();
-                let mut after_update = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-                before_update.set_status(prj_info.status);
-                prj_info.status = new_status_db;
-                after_update.set_status(prj_info.status);
-
-                // Save the project
-                prj_handler.save(&mut prj_info, None).await.extend_error(
-                    GQLErrorCode::ProjectUpdateError,
-                    |e| {
-                        e.set("id", id.to_string());
-                        e.set("server", prj_info.creator.to_string());
-                        input.dump_query(e);
-                    },
-                )?;
-
-                // Save search results
-                let meili = ctx.data_unchecked::<SearchClientShared>().clone();
-                let proj_search = vec![showtimes_search::models::Project::from(&prj_info)];
-                let o_project_index = meili.index(showtimes_search::models::Project::index_name());
-                let task_search = tokio::task::spawn(async move {
-                    match o_project_index
-                        .add_or_update(
-                            &proj_search,
-                            Some(showtimes_search::models::Project::primary_key()),
-                        )
-                        .await
-                    {
-                        Ok(o_project_task) => {
-                            match o_project_task.wait_for_completion(&meili, None, None).await {
-                                Ok(_) => Ok(()),
-                                Err(e) => Err(e),
-                            }
-                        }
-                        Err(e) => Err(e),
-                    }
-                });
-
-                // Save the project update event
-                let task_events = ctx
-                    .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-                    .create_event_async(
-                        showtimes_events::m::EventKind::ProjectUpdated,
-                        showtimes_events::m::ProjectUpdatedEvent::new(
-                            prj_info.id,
-                            before_update,
-                            after_update,
-                        ),
-                        if user.kind == UserKind::Owner {
-                            None
-                        } else {
-                            Some(user.id.to_string())
-                        },
-                    );
-
-                // Wait for all tasks
-                execute_search_events(task_search, task_events).await?;
-
-                // Return the updated project
-                let prj_gql = ProjectGQL::from(&prj_info);
-                return Ok(prj_gql);
-            }
-
-            // Ignore since it's the same
-        }
-        // Ignore since the rest should be None
-        _ => {}
-    };
+    // A new status is applied on its own, the other fields are ignored
+    if let Some(status) = input.status.map(ProjectStatus::from)
+        && status != prj_info.status
+    {
+        return update_status(ctx, user, *id, status).await;
+    }
+    refuse_archived(&prj_info)?;
 
     // Preload all user if we need to update assignees
-    let mut loaded_users: ahash::HashMap<showtimes_shared::ulid::Ulid, showtimes_db::m::User> =
-        ahash::HashMap::new();
+    let mut loaded_users: std::collections::HashMap<
+        showtimes_shared::ulid::Ulid,
+        showtimes_db::m::User,
+    > = std::collections::HashMap::new();
     if let Some(assignees_update) = &input.assignees {
         let user_ids_keys = assignees_update
             .iter()
@@ -2553,609 +1606,152 @@ pub async fn mutate_projects_update(
         }
     }
 
-    let (project_event, episode_event) = update_single_project(
-        ctx,
-        &mut prj_info,
-        &input,
-        metadata_sync.as_ref(),
-        &loaded_users,
-        true,
-    )
-    .await?;
+    let poster = match input.poster {
+        Some(upload) => {
+            let (image, content) =
+                store_image(ctx, upload, prj_info.id, "cover", Some(prj_info.creator)).await?;
+            Some(showtimes_db::m::Poster {
+                image,
+                color: dominant_color(content).await?,
+            })
+        }
+        None => None,
+    };
 
-    // Save the project
-    prj_handler.save(&mut prj_info, None).await.extend_error(
-        GQLErrorCode::ProjectUpdateError,
-        |e| {
-            e.set("id", id.to_string());
-            e.set("server", prj_info.creator.to_string());
-            input.dump_query(e);
-        },
-    )?;
+    let mut tx = begin(ctx).await?;
+    let mut locked = lock_projects(&mut tx, *id).await?;
+    refuse_archived(&locked[0])?;
 
-    // Search results
-    let mut all_project_search: Vec<showtimes_search::models::Project> =
-        vec![showtimes_search::models::Project::from(&prj_info)];
-
-    // Project update events
-    let mut all_project_update_events = vec![project_event];
-    let mut all_project_episodes_events = vec![];
-    all_project_episodes_events.extend(episode_event);
-
-    let mut other_projects = fetch_project_collaborators(ctx, &prj_info).await?;
-
-    for o_project in other_projects.iter_mut() {
-        let (project_event, episode_event) = update_single_project(
-            ctx,
-            o_project,
+    let mut events = events_by(user);
+    let batch = ulid_serializer::default();
+    let silent_episodes: Vec<u64> = input
+        .progress
+        .iter()
+        .flatten()
+        .filter(|episode| episode.silent)
+        .map(|episode| episode.number)
+        .collect();
+    for project in &mut locked {
+        let is_main = project.id == *id;
+        let old = project.clone();
+        update_single_project(
+            project,
+            user,
             &input,
             metadata_sync.as_ref(),
             &loaded_users,
-            false,
-        )
-        .await?;
-
-        // Save the project
-        prj_handler.save(o_project, None).await.extend_error(
-            GQLErrorCode::ProjectUpdateError,
-            |e| {
-                e.set("id", o_project.id.to_string());
-                e.set("server", o_project.creator.to_string());
-                e.set("root_project", id.to_string());
-                input.dump_query(e);
-            },
+            poster.as_ref().filter(|_| is_main),
+            is_main,
         )?;
 
-        // Create search results
-        let project_search = showtimes_search::models::Project::from(&prj_info);
-        all_project_search.push(project_search);
-
-        // Push events
-        all_project_update_events.push(project_event);
-        all_project_episodes_events.extend(episode_event);
-    }
-
-    // Save the search results
-    let meili = ctx.data_unchecked::<SearchClientShared>().clone();
-    let o_project_index = meili.index(showtimes_search::models::Project::index_name());
-    let task_search = tokio::task::spawn(async move {
-        match o_project_index
-            .add_or_update(
-                &all_project_search,
-                Some(showtimes_search::models::Project::primary_key()),
-            )
-            .await
-        {
-            Ok(o_project_task) => {
-                match o_project_task.wait_for_completion(&meili, None, None).await {
-                    Ok(_) => Ok(()),
-                    Err(e) => Err(e),
-                }
-            }
-            Err(e) => Err(e),
+        let silent = !is_main && project.status == ProjectStatus::Archived;
+        save_changes(&mut tx, &mut events, batch, &old, project, |change| {
+            let episode = change.episode();
+            silent || episode.is_some_and(|episode| silent_episodes.contains(&episode))
+        })
+        .await?;
+        if is_main && (poster.is_some() || old.poster.color != project.poster.color) {
+            let change = ProjectChange::PosterChanged {
+                poster: project.poster.clone(),
+            };
+            events.push(
+                EventKind::ProjectChanged,
+                ProjectChangedEvent::new(project, batch, false, change),
+            );
         }
-    });
+    }
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::ProjectUpdateError)?;
 
-    // Save the project update event
-    let task_project_events = ctx
-        .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-        .create_event_many_async(
-            showtimes_events::m::EventKind::ProjectUpdated,
-            all_project_update_events,
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
-        );
-    // Save the episode update event
-    let task_episode_events = ctx
-        .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-        .create_event_many_async(
-            showtimes_events::m::EventKind::ProjectEpisodes,
-            all_project_episodes_events,
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
-        );
-
-    // Wait for all events to finish
-    let (t_a, t_b, t_c) = tokio::try_join!(task_search, task_project_events, task_episode_events)?;
-    t_a?;
-    t_b?;
-    t_c?;
-
-    // Return the updated project
-    let prj_gql = ProjectGQL::from(&prj_info);
-    Ok(prj_gql)
+    Ok(ProjectGQL::from(&locked[0]))
 }
 
-pub async fn mutate_projects_episode_add_auto(
-    ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
-    id: UlidGQL,
+fn add_next_episodes(
+    project: &mut showtimes_db::m::Project,
     count: u64,
-) -> async_graphql::Result<ProjectGQL> {
-    let prj_loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-    let db = ctx.data_unchecked::<DatabaseShared>();
-    let prj_handler = ProjectHandler::new(db);
-
-    // Fetch project
-    let mut prj_info = prj_loader.load_one(*id).await?.ok_or_else(|| {
-        GQLError::new("Project not found", GQLErrorCode::ProjectNotFound)
-            .extend(|e| e.set("id", id.to_string()))
+) -> async_graphql::Result<()> {
+    // Add episodes from the last episode
+    let mut sorted_episodes = project.progress.clone();
+    sorted_episodes.sort();
+    let last_episode = sorted_episodes.last().ok_or_else(|| {
+        GQLError::new(
+            "Project has no episodes",
+            GQLErrorCode::ProjectEmptyEpisodes,
+        )
+        .extend(|e| e.set("id", project.id.to_string()))
     })?;
-
-    // Check perms
-    check_permissions(ctx, prj_info.creator, &user, Some(prj_info.id)).await?;
-
-    if prj_info.status == showtimes_db::m::ProjectStatus::Archived {
-        return GQLError::new("Project is archived", GQLErrorCode::ProjectArchived)
-            .extend(|e| e.set("id", id.to_string()))
-            .into();
-    }
-
-    fn update_project_inner(
-        project: &mut showtimes_db::m::Project,
-        count: u64,
-    ) -> showtimes_events::m::ProjectUpdatedEvent {
-        // Add episodes from the last episode
-        let mut sorted_episodes = project.progress.clone();
-        sorted_episodes.sort();
-        let last_episode = sorted_episodes
-            .last()
-            .expect("No episodes exist on this project");
-        let last_air_date = last_episode.aired;
-        let new_episodes = ((last_episode.number + 1)..=(last_episode.number + count))
-            .enumerate()
-            .map(|(idx, n)| {
-                let next_air_date = last_air_date.map(|d| d.to_zoned(JST_TZ.clone())).map(|d| {
+    let last_air_date = last_episode.aired;
+    let new_episodes = ((last_episode.number + 1)..=(last_episode.number + count))
+        .enumerate()
+        .map(|(idx, n)| {
+            let next_air_date = last_air_date
+                .map(|d| d.to_zoned_datetime(JST_TZ.clone()))
+                .map(|d| {
                     let week = (idx as i64) + 1;
                     d.saturating_add(week.weeks()).timestamp()
                 });
 
-                let mut ep =
-                    showtimes_db::m::EpisodeProgress::new_with_roles(n, false, &project.roles);
-                ep.set_aired(next_air_date);
-                ep
-            })
-            .collect::<Vec<showtimes_db::m::EpisodeProgress>>();
-
-        let episode_events: Vec<showtimes_events::m::ProjectUpdatedEpisodeDataEvent> = new_episodes
-            .iter()
-            .map(|episode| {
-                let mut event =
-                    showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(episode.number);
-                if let Some(aired) = episode.aired {
-                    event.set_aired(aired.as_second());
-                }
-
-                event
-            })
-            .collect();
-
-        // Extend, sort, then replace
-        sorted_episodes.extend(new_episodes);
-        sorted_episodes.sort();
-        project.progress = sorted_episodes;
-
-        let before_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-        let mut after_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-        after_project.set_progress(&episode_events);
-
-        showtimes_events::m::ProjectUpdatedEvent::new(project.id, before_project, after_project)
-    }
-
-    // Events and search
-    let mut all_events_content = vec![];
-    let mut all_search_contents = vec![];
-
-    if prj_info.progress.is_empty() {
-        return GQLError::new(
-            "Project has no episodes",
-            GQLErrorCode::ProjectEmptyEpisodes,
-        )
-        .extend(|e| {
-            e.set("id", id.to_string());
+            let mut ep = showtimes_db::m::EpisodeProgress::new_with_roles(n, false, &project.roles);
+            ep.set_aired(next_air_date);
+            ep
         })
-        .into();
-    }
+        .collect::<Vec<showtimes_db::m::EpisodeProgress>>();
 
-    // Save the project
-    let project_event = update_project_inner(&mut prj_info, count);
-    prj_handler.save(&mut prj_info, None).await.extend_error(
-        GQLErrorCode::ProjectUpdateError,
-        |e| {
-            e.set("id", prj_info.id.to_string());
-            e.set("server", prj_info.creator.to_string());
-            e.set("auto_add", true);
-            e.set("count", count);
-        },
-    )?;
+    // Extend, sort, then replace
+    sorted_episodes.extend(new_episodes);
+    sorted_episodes.sort();
+    project.progress = sorted_episodes;
 
-    // Push to search and events
-    all_search_contents.push(showtimes_search::models::Project::from(&prj_info));
-    all_events_content.push(project_event);
+    Ok(())
+}
 
-    // Fetch collaborators
-    let mut other_projects = fetch_project_collaborators(ctx, &prj_info).await?;
-    for project in other_projects.iter_mut() {
-        if project.progress.is_empty() {
-            return GQLError::new(
-                "Collab project has no episodes",
-                GQLErrorCode::ProjectEmptyEpisodes,
-            )
-            .extend(|e| {
-                e.set("id", project.id.to_string());
-                e.set("server", project.creator.to_string());
-                e.set("root_project", id.to_string());
-            })
-            .into();
+pub async fn mutate_projects_episode_add_auto(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    id: UlidGQL,
+    count: u64,
+) -> async_graphql::Result<ProjectGQL> {
+    change_episodes(ctx, user, *id, |project| add_next_episodes(project, count)).await
+}
+
+fn add_episodes(project: &mut showtimes_db::m::Project, episodes: &[ProgressCreateInputGQL]) {
+    for episode in episodes {
+        match (project.find_episode_mut(episode.number), &episode.aired) {
+            (Some(existing), Some(aired)) => existing.set_aired(Some(**aired)),
+            (Some(_), None) => {}
+            (None, Some(aired)) => {
+                project.add_episode_with_number_and_airing(episode.number, **aired)
+            }
+            (None, None) => project.add_episode_with_number(episode.number),
         }
-
-        let project_event = update_project_inner(project, count);
-        // Save other project
-        prj_handler.save(project, None).await.extend_error(
-            GQLErrorCode::ProjectUpdateError,
-            |e| {
-                e.set("id", project.id.to_string());
-                e.set("server", project.creator.to_string());
-                e.set("root_project", id.to_string());
-                e.set("auto_add", true);
-                e.set("count", count);
-            },
-        )?;
-
-        // Push to search and events
-        all_search_contents.push(showtimes_search::models::Project::from(project));
-        all_events_content.push(project_event);
     }
-
-    let meili = ctx.data_unchecked::<SearchClientShared>().clone();
-    let task_search = tokio::task::spawn(async move {
-        let search_index = meili.index(showtimes_search::models::Project::index_name());
-        match search_index
-            .add_or_update(
-                &all_search_contents,
-                Some(showtimes_search::models::Project::primary_key()),
-            )
-            .await
-        {
-            Ok(search_task) => match search_task.wait_for_completion(&meili, None, None).await {
-                Ok(_) => Ok(()),
-                Err(e) => Err(e),
-            },
-            Err(e) => Err(e),
-        }
-    });
-    let task_events = ctx
-        .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-        .create_event_many_async(
-            showtimes_events::m::EventKind::ProjectUpdated,
-            all_events_content,
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
-        );
-
-    // Execute the tasks
-    execute_search_events(task_search, task_events).await?;
-
-    // Return the updated project
-    let prj_gql = ProjectGQL::from(&prj_info);
-
-    Ok(prj_gql)
+    project.sort_progress();
 }
 
 pub async fn mutate_projects_episode_add_manual(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     id: UlidGQL,
     episodes: &[ProgressCreateInputGQL],
 ) -> async_graphql::Result<ProjectGQL> {
-    let prj_loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-    let db = ctx.data_unchecked::<DatabaseShared>();
-    let prj_handler = ProjectHandler::new(db);
-
-    // Fetch project
-    let mut prj_info = prj_loader.load_one(*id).await?.ok_or_else(|| {
-        GQLError::new("Project not found", GQLErrorCode::ProjectNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
-
-    // Check perms
-    check_permissions(ctx, prj_info.creator, &user, Some(prj_info.id)).await?;
-
-    if prj_info.status == showtimes_db::m::ProjectStatus::Archived {
-        return GQLError::new("Project is archived", GQLErrorCode::ProjectArchived)
-            .extend(|e| e.set("id", id.to_string()))
-            .into();
-    }
-
-    fn update_project_inner(
-        project: &mut showtimes_db::m::Project,
-        episodes: &[ProgressCreateInputGQL],
-    ) -> showtimes_events::m::ProjectUpdatedEvent {
-        let mut before_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-        let mut after_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-        // Add episodes
-        for episode in episodes {
-            let exist_mut = project.find_episode_mut(episode.number);
-            if let Some(repl_mut) = exist_mut {
-                let mut aired_before =
-                    showtimes_events::m::ProjectUpdatedEpisodeDataEvent::updated(repl_mut.number);
-                let mut aired_after = aired_before.clone();
-                if let Some(aired_at) = repl_mut.aired {
-                    aired_before.set_aired(aired_at.as_second());
-                }
-                if let Some(aired) = &episode.aired {
-                    repl_mut.set_aired(Some(**aired));
-                }
-                if let Some(aired_at) = repl_mut.aired {
-                    aired_after.set_aired(aired_at.as_second());
-                }
-                before_project.add_progress(aired_before);
-                after_project.add_progress(aired_after);
-            } else {
-                match &episode.aired {
-                    Some(aired) => {
-                        project.add_episode_with_number_and_airing(episode.number, **aired);
-                        let mut ep_events =
-                            showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(
-                                episode.number,
-                            );
-                        ep_events.set_aired(aired.as_second());
-                        after_project.add_progress(ep_events);
-                    }
-                    None => {
-                        project.add_episode_with_number(episode.number);
-                        after_project.add_progress(
-                            showtimes_events::m::ProjectUpdatedEpisodeDataEvent::added(
-                                episode.number,
-                            ),
-                        );
-                    }
-                }
-            }
-        }
-
-        // Sort the episodes
-        project.sort_progress();
-
-        showtimes_events::m::ProjectUpdatedEvent::new(project.id, before_project, after_project)
-    }
-
-    let project_event = update_project_inner(&mut prj_info, episodes);
-    let mut all_events_content = vec![project_event];
-
-    // Save the project
-    prj_handler.save(&mut prj_info, None).await.extend_error(
-        GQLErrorCode::ProjectUpdateError,
-        |e| {
-            e.set("id", id.to_string());
-            e.set("server", prj_info.creator.to_string());
-            e.set("auto_add", true);
-            let episodes_dumps = episodes
-                .iter()
-                .map(|e| {
-                    let mut map = IndexMapQueries::new();
-                    e.dump_query(&mut map);
-                    async_graphql::Value::Object(map)
-                })
-                .collect::<Vec<async_graphql::Value>>();
-            e.set("episodes", episodes_dumps);
-        },
-    )?;
-    let mut all_search_contents = vec![showtimes_search::models::Project::from(&prj_info)];
-
-    // Sync the collaborations
-    let mut other_projects = fetch_project_collaborators(ctx, &prj_info).await?;
-
-    for project in other_projects.iter_mut() {
-        let project_event = update_project_inner(project, episodes);
-        // Save other project
-        prj_handler.save(project, None).await.extend_error(
-            GQLErrorCode::ProjectUpdateError,
-            |e| {
-                e.set("id", project.id.to_string());
-                e.set("server", project.creator.to_string());
-                e.set("root_project", id.to_string());
-                e.set("auto_add", false);
-                let episodes_dumps = episodes
-                    .iter()
-                    .map(|e| {
-                        let mut map = IndexMapQueries::new();
-                        e.dump_query(&mut map);
-                        async_graphql::Value::Object(map)
-                    })
-                    .collect::<Vec<async_graphql::Value>>();
-                e.set("episodes", episodes_dumps);
-            },
-        )?;
-
-        // Push to search and events
-        all_search_contents.push(showtimes_search::models::Project::from(project));
-        all_events_content.push(project_event);
-    }
-
-    // Save the search results
-    let meili = ctx.data_unchecked::<SearchClientShared>().clone();
-    let o_project_index = meili.index(showtimes_search::models::Project::index_name());
-    let task_search = tokio::task::spawn(async move {
-        match o_project_index
-            .add_or_update(
-                &all_search_contents,
-                Some(showtimes_search::models::Project::primary_key()),
-            )
-            .await
-        {
-            Ok(o_project_task) => {
-                match o_project_task.wait_for_completion(&meili, None, None).await {
-                    Ok(_) => Ok(()),
-                    Err(e) => Err(e),
-                }
-            }
-            Err(e) => Err(e),
-        }
-    });
-
-    // Create task events
-    let task_events = ctx
-        .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-        .create_event_many_async(
-            showtimes_events::m::EventKind::ProjectUpdated,
-            all_events_content,
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
-        );
-
-    // Save the project update event
-    execute_search_events(task_search, task_events).await?;
-
-    // Return the updated project
-    let prj_gql = ProjectGQL::from(&prj_info);
-    Ok(prj_gql)
+    change_episodes(ctx, user, *id, |project| {
+        add_episodes(project, episodes);
+        Ok(())
+    })
+    .await
 }
 
 pub async fn mutate_projects_episode_remove(
     ctx: &async_graphql::Context<'_>,
-    user: showtimes_db::m::User,
+    user: &User,
     id: UlidGQL,
     episodes: &[u64],
 ) -> async_graphql::Result<ProjectGQL> {
-    let prj_loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
-    let db = ctx.data_unchecked::<DatabaseShared>();
-
-    // Fetch project
-    let mut prj_info = prj_loader.load_one(*id).await?.ok_or_else(|| {
-        GQLError::new("Project not found", GQLErrorCode::ProjectNotFound)
-            .extend(|e| e.set("id", id.to_string()))
-    })?;
-
-    // Check perms
-    check_permissions(ctx, prj_info.creator, &user, Some(prj_info.id)).await?;
-
-    if prj_info.status == showtimes_db::m::ProjectStatus::Archived {
-        return GQLError::new("Project is archived", GQLErrorCode::ProjectArchived)
-            .extend(|e| e.set("id", id.to_string()))
-            .into();
-    }
-
-    fn update_project_inner(
-        project: &mut showtimes_db::m::Project,
-        episodes: &[u64],
-    ) -> showtimes_events::m::ProjectUpdatedEvent {
-        let mut to_be_removed: Vec<u64> = vec![];
-        let mut before_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-        for episode in episodes {
-            let find_episode = project.find_episode(*episode);
-            if find_episode.is_some() {
-                to_be_removed.push(*episode);
-                before_project.add_progress(
-                    showtimes_events::m::ProjectUpdatedEpisodeDataEvent::removed(*episode),
-                );
-            }
-        }
-
-        // Remove episodes marked
-        project
-            .progress
-            .retain(|ep| !to_be_removed.contains(&ep.number));
-
-        // Sort the episodes
-        project.sort_progress();
-
-        let after_project = showtimes_events::m::ProjectUpdatedDataEvent::default();
-
-        showtimes_events::m::ProjectUpdatedEvent::new(project.id, before_project, after_project)
-    }
-
-    let project_event = update_project_inner(&mut prj_info, episodes);
-    let mut all_events_content = vec![project_event];
-
-    // Save the project
-    let prj_handler = ProjectHandler::new(db);
-    prj_handler.save(&mut prj_info, None).await.extend_error(
-        GQLErrorCode::ProjectUpdateError,
-        |e| {
-            e.set("id", id.to_string());
-            e.set("server", prj_info.creator.to_string());
-            e.set("episodes", episodes);
-        },
-    )?;
-
-    // Create search results
-    let mut all_search_contents = vec![showtimes_search::models::Project::from(&prj_info)];
-
-    // Sync the collaborations
-    let mut other_projects = fetch_project_collaborators(ctx, &prj_info).await?;
-
-    for project in other_projects.iter_mut() {
-        let project_event = update_project_inner(project, episodes);
-        // Save other project
-        prj_handler.save(project, None).await.extend_error(
-            GQLErrorCode::ProjectUpdateError,
-            |e| {
-                e.set("id", project.id.to_string());
-                e.set("server", project.creator.to_string());
-                e.set("root_project", id.to_string());
-                e.set("episodes", episodes);
-            },
-        )?;
-
-        // Push to search and events
-        all_search_contents.push(showtimes_search::models::Project::from(project));
-        all_events_content.push(project_event);
-    }
-
-    // Save the search results
-    let meili = ctx.data_unchecked::<SearchClientShared>().clone();
-    let o_project_index = meili.index(showtimes_search::models::Project::index_name());
-    let task_search = tokio::task::spawn(async move {
-        match o_project_index
-            .add_or_update(
-                &all_search_contents,
-                Some(showtimes_search::models::Project::primary_key()),
-            )
-            .await
-        {
-            Ok(o_project_task) => {
-                match o_project_task.wait_for_completion(&meili, None, None).await {
-                    Ok(_) => Ok(()),
-                    Err(e) => Err(e),
-                }
-            }
-            Err(e) => Err(e),
-        }
-    });
-
-    // Create task events
-    let task_events = ctx
-        .data_unchecked::<showtimes_events::SharedSHClickHouse>()
-        .create_event_many_async(
-            showtimes_events::m::EventKind::ProjectUpdated,
-            all_events_content,
-            if user.kind == UserKind::Owner {
-                None
-            } else {
-                Some(user.id.to_string())
-            },
-        );
-
-    // Save the project update event
-    execute_search_events(task_search, task_events).await?;
-
-    // Return the updated project
-    let prj_gql = ProjectGQL::from(&prj_info);
-    Ok(prj_gql)
+    change_episodes(ctx, user, *id, |project| {
+        project.progress.retain(|ep| !episodes.contains(&ep.number));
+        Ok(())
+    })
+    .await
 }

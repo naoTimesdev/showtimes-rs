@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use executor::{EventWatcher, EventWatcherWithUser, stream_rss_events};
+use executor::{stream_events, stream_events_with_user, stream_rss_events};
 use futures_util::Stream;
 
 use async_graphql::{Context, Subscription};
@@ -15,22 +15,22 @@ use showtimes_gql_events_models::collaborations::{
 };
 use showtimes_gql_events_models::prelude::EventGQL;
 use showtimes_gql_events_models::projects::{
-    ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL, ProjectEpisodeUpdatedEventDataGQL,
-    ProjectUpdatedEventDataGQL,
+    ProjectChangedEventDataGQL, ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL,
 };
 use showtimes_gql_events_models::rss::RSSEventGQL;
 use showtimes_gql_events_models::servers::{
     ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL,
 };
 use showtimes_gql_events_models::users::{
-    UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserUpdatedEventDataGQL,
+    UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserMergedEventDataGQL,
+    UserUpdatedEventDataGQL,
 };
 
 mod executor;
 
 static STUBBED_ADMIN: LazyLock<ServerQueryUser> = LazyLock::new(|| {
     ServerQueryUser::new(
-        showtimes_shared::ulid::Ulid::new(),
+        showtimes_shared::ulid_serializer::default(),
         showtimes_db::m::UserKind::Admin,
     )
 });
@@ -52,11 +52,12 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<UserCreatedEventDataGQL>> + use<> {
-        EventWatcherWithUser::<showtimes_events::m::UserCreatedEvent, UserCreatedEventDataGQL>::new(
+        stream_events_with_user::<showtimes_events::m::UserCreatedEvent, UserCreatedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::UserCreated,
             *STUBBED_ADMIN,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for user updates events
@@ -70,11 +71,12 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<UserUpdatedEventDataGQL>> + use<> {
-        EventWatcherWithUser::<showtimes_events::m::UserUpdatedEvent, UserUpdatedEventDataGQL>::new(
+        stream_events_with_user::<showtimes_events::m::UserUpdatedEvent, UserUpdatedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::UserUpdated,
             *STUBBED_ADMIN,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for user deleted events
@@ -88,10 +90,29 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<UserDeletedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::UserDeletedEvent, UserDeletedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::UserDeletedEvent, UserDeletedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::UserDeleted,
         )
-        .stream(ctx, id)
+    }
+
+    /// Watch for user merged events
+    #[graphql(
+        name = "watchUserMerged",
+        guard = "guard::AuthUserMinimumGuard::new(UserKindGQL::Admin)",
+        visible = "guard::visible_minimum_admin"
+    )]
+    async fn watch_user_merged(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
+    ) -> impl Stream<Item = EventGQL<UserMergedEventDataGQL>> + use<> {
+        stream_events::<showtimes_events::m::UserMergedEvent, UserMergedEventDataGQL>(
+            ctx,
+            id,
+            showtimes_events::m::EventKind::UserMerged,
+        )
     }
 
     /// Watch for server created events
@@ -105,10 +126,11 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<ServerCreatedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::ServerCreatedEvent, ServerCreatedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::ServerCreatedEvent, ServerCreatedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::ServerCreated,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for server updates events
@@ -122,10 +144,11 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<ServerUpdatedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::ServerUpdatedEvent, ServerUpdatedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::ServerUpdatedEvent, ServerUpdatedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::ServerUpdated,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for server deleted events
@@ -139,10 +162,11 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<ServerDeletedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::ServerDeletedEvent, ServerDeletedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::ServerDeletedEvent, ServerDeletedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::ServerDeleted,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for project created events
@@ -156,45 +180,29 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<ProjectCreatedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::ProjectCreatedEvent, ProjectCreatedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::ProjectCreatedEvent, ProjectCreatedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::ProjectCreated,
         )
-        .stream(ctx, id)
     }
 
-    /// Watch for project updates events
+    /// Watch for everything that changes in projects
     #[graphql(
-        name = "watchProjectUpdated",
+        name = "watchProjectChanged",
         guard = "guard::AuthUserMinimumGuard::new(UserKindGQL::Admin)",
         visible = "guard::visible_minimum_admin"
     )]
-    async fn watch_project_updated(
+    async fn watch_project_changed(
         &self,
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
-    ) -> impl Stream<Item = EventGQL<ProjectUpdatedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::ProjectUpdatedEvent, ProjectUpdatedEventDataGQL>::new(
-            showtimes_events::m::EventKind::ProjectUpdated,
+    ) -> impl Stream<Item = EventGQL<ProjectChangedEventDataGQL>> + use<> {
+        stream_events::<showtimes_events::m::ProjectChangedEvent, ProjectChangedEventDataGQL>(
+            ctx,
+            id,
+            showtimes_events::m::EventKind::ProjectChanged,
         )
-        .stream(ctx, id)
-    }
-
-    /// Watch for project episodes update events
-    #[graphql(
-        name = "watchProjectEpisodeUpdated",
-        guard = "guard::AuthUserMinimumGuard::new(UserKindGQL::Admin)",
-        visible = "guard::visible_minimum_admin"
-    )]
-    async fn watch_project_episode_updated(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
-    ) -> impl Stream<Item = EventGQL<ProjectEpisodeUpdatedEventDataGQL>> + use<> {
-        EventWatcher::<
-            showtimes_events::m::ProjectEpisodeUpdatedEvent,
-            ProjectEpisodeUpdatedEventDataGQL,
-        >::new(showtimes_events::m::EventKind::ProjectEpisodes)
-        .stream(ctx, id)
     }
 
     /// Watch for project deleted events
@@ -208,10 +216,11 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<ProjectDeletedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::ProjectDeletedEvent, ProjectDeletedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::ProjectDeletedEvent, ProjectDeletedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::ProjectDeleted,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for collaboration created events
@@ -225,10 +234,11 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<CollabCreatedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::CollabCreatedEvent, CollabCreatedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::CollabCreatedEvent, CollabCreatedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::CollaborationCreated,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for collaboration acceptances events
@@ -242,10 +252,11 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<CollabAcceptedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::CollabAcceptedEvent, CollabAcceptedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::CollabAcceptedEvent, CollabAcceptedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::CollaborationAccepted,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for collaboration rejection events
@@ -259,10 +270,11 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<CollabRejectedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::CollabRejectedEvent, CollabRejectedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::CollabRejectedEvent, CollabRejectedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::CollaborationRejected,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for collaboration retraction events
@@ -276,10 +288,11 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<CollabRetractedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::CollabRetractedEvent, CollabRetractedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::CollabRetractedEvent, CollabRetractedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::CollaborationRetracted,
         )
-        .stream(ctx, id)
     }
 
     /// Watch for collaboration deleted events
@@ -293,13 +306,14 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = EventGQL<CollabDeletedEventDataGQL>> + use<> {
-        EventWatcher::<showtimes_events::m::CollabDeletedEvent, CollabDeletedEventDataGQL>::new(
+        stream_events::<showtimes_events::m::CollabDeletedEvent, CollabDeletedEventDataGQL>(
+            ctx,
+            id,
             showtimes_events::m::EventKind::CollaborationDeleted,
         )
-        .stream(ctx, id)
     }
 
-    /// Watch for RSS entry feed event for specific RSS feed
+    /// Watch for new RSS entries, from one feed or from all of them
     #[graphql(
         name = "watchRSS",
         guard = "guard::AuthUserMinimumGuard::new(UserKindGQL::Admin)"
@@ -307,7 +321,9 @@ impl SubscriptionRoot {
     async fn watch_rss_entry(
         &self,
         ctx: &Context<'_>,
-        #[graphql(desc = "The RSS feed to query")] feed_id: showtimes_gql_common::UlidGQL,
+        #[graphql(desc = "Only watch this RSS feed")] feed_id: Option<
+            showtimes_gql_common::UlidGQL,
+        >,
         #[graphql(desc = "The starting ID to query")] id: Option<showtimes_gql_common::UlidGQL>,
     ) -> impl Stream<Item = RSSEventGQL> + use<> {
         stream_rss_events(ctx, feed_id, id)

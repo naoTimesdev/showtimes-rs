@@ -17,6 +17,7 @@ use super::{
 /// Enum to hold project types or kinds.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord)]
 #[graphql(
+    name = "ProjectTypeGQL",
     remote = "showtimes_db::m::ProjectType",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -45,6 +46,7 @@ pub enum ProjectTypeGQL {
 /// Enum to hold project status.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
 #[graphql(
+    name = "ProjectStatusGQL",
     remote = "showtimes_db::m::ProjectStatus",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -70,6 +72,7 @@ pub enum ProjectStatusGQL {
 
 /// The project poster information
 #[derive(SimpleObject)]
+#[graphql(name = "PosterGQL")]
 pub struct PosterGQL {
     /// The poster metadata information
     image: ImageMetadataGQL,
@@ -79,6 +82,7 @@ pub struct PosterGQL {
 
 /// The role information on the project
 #[derive(SimpleObject, Clone)]
+#[graphql(name = "RoleGQL")]
 pub struct RoleGQL {
     /// The order of the role, used for sorting
     order: i32,
@@ -110,6 +114,7 @@ impl Ord for RoleGQL {
 
 /// The status of an episode for a role on the project
 #[derive(SimpleObject, Clone)]
+#[graphql(name = "RoleStatusGQL")]
 pub struct RoleStatusGQL {
     /// The role information
     role: RoleGQL,
@@ -136,7 +141,7 @@ pub struct RoleAssigneeGQL {
     user: Option<showtimes_shared::ulid::Ulid>,
 }
 
-#[Object]
+#[Object(name = "RoleAssigneeGQL")]
 impl RoleAssigneeGQL {
     /// The role information
     async fn role(&self) -> RoleGQL {
@@ -169,7 +174,7 @@ impl RoleAssigneeGQL {
 
 /// An episode or chapter or progress in a project
 #[derive(SimpleObject, Clone)]
-#[graphql(rename_fields = "camelCase")]
+#[graphql(name = "ProjectProgressGQL", rename_fields = "camelCase")]
 pub struct ProjectProgressGQL {
     /// The episode or chapter number.
     ///
@@ -183,6 +188,10 @@ pub struct ProjectProgressGQL {
     statuses: Vec<RoleStatusGQL>,
     /// The delay reason for this episode.
     delay_reason: Option<String>,
+    /// Another name for the episode or chapter, show the number if there is none.
+    title: Option<String>,
+    /// Where the release can be found.
+    release_url: Option<String>,
 }
 
 /// The project information
@@ -204,7 +213,7 @@ pub struct ProjectGQL {
     disable_collaboration_fetch: bool,
 }
 
-#[Object]
+#[Object(name = "ProjectGQL")]
 impl ProjectGQL {
     /// The project ID
     async fn id(&self) -> UlidGQL {
@@ -243,7 +252,7 @@ impl ProjectGQL {
             progress.push(ProjectProgressGQL::from_db(p.clone(), self.roles.clone())?);
         }
 
-        progress.sort_by(|a, b| a.number.cmp(&b.number));
+        progress.sort_by_key(|a| a.number);
 
         let actual_progress: Vec<ProjectProgressGQL> = if let Some(limit) = limit_latest {
             // Shift amount to the right
@@ -353,7 +362,7 @@ impl ProjectGQL {
     #[graphql(name = "startTime")]
     async fn start_time(&self) -> Option<DateTimeGQL> {
         let mut sorted_progress = self.progress.clone();
-        sorted_progress.sort_by(|a, b| a.number.cmp(&b.number));
+        sorted_progress.sort_by_key(|a| a.number);
 
         sorted_progress
             .first()
@@ -446,6 +455,8 @@ impl ProjectProgressGQL {
             finished: progress.finished,
             air_date: progress.aired.map(|d| d.into()),
             delay_reason: progress.delay_reason.clone(),
+            title: progress.title.clone(),
+            release_url: progress.release_url.clone(),
             statuses,
         })
     }

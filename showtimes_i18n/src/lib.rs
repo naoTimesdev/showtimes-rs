@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_types)]
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
 use fluent_templates::{

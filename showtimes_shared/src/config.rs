@@ -1,10 +1,10 @@
 //! Shared config handler for Showtimes
 
 use serde::Deserialize;
-use serde_repr::Deserialize_repr;
 
 const DEFAULT_SECRET: &str = "super-duper-secret-jwt-key";
 const DEFAULT_MASTER_KEY: &str = "masterkey";
+const DEFAULT_ENCRYPTION_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const EXPIRY_DEFAULT: u64 = 7 * 24 * 60 * 60;
 
 /// JWT mode
@@ -22,21 +22,32 @@ pub enum JWTMode {
     ECDSA,
     /// EdDSA mode in x25519 format (PKCS#8)
     EDDSA,
-    /// ECDSA secp256k1/P256-K1 mode
-    ES256K1,
 }
 
 /// JWT SHA encoding mode
-#[derive(Debug, Clone, Copy, Default, Deserialize_repr)]
-#[repr(u16)]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(try_from = "u16")]
 pub enum JWTSHAMode {
     /// SHA-256
-    SHA256 = 256,
+    SHA256,
     /// SHA-384 (default)
     #[default]
-    SHA384 = 384,
+    SHA384,
     /// SHA-512
-    SHA512 = 512,
+    SHA512,
+}
+
+impl TryFrom<u16> for JWTSHAMode {
+    type Error = String;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match value {
+            256 => Ok(Self::SHA256),
+            384 => Ok(Self::SHA384),
+            512 => Ok(Self::SHA512),
+            _ => Err(format!("unknown SHA variant {value}, use 256, 384 or 512")),
+        }
+    }
 }
 
 /// JWT session configuration
@@ -72,19 +83,10 @@ impl JwtSession {
 /// Database connection configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct Database {
-    /// The URL of the MongoDB server
-    pub mongodb: String,
+    /// The URL of the PostgreSQL server
+    pub postgres: String,
     /// The URL of the Redis server
     pub redis: String,
-}
-
-/// Meilisearch configuration
-#[derive(Debug, Clone, Deserialize)]
-pub struct Meilisearch {
-    /// The URL of the Meilisearch server
-    pub url: String,
-    /// The master/API key for the Meilisearch server
-    pub api_key: String,
 }
 
 /// Discord OAuth2 configuration
@@ -96,6 +98,26 @@ pub struct DiscordOAuth2 {
     pub client_secret: String,
     /// The redirect URL for the Discord OAuth2 application
     pub redirect_url: String,
+    /// The token of the bot, to look up channels and to create roles
+    pub bot_token: Option<String>,
+}
+
+/// Sending emails, to verify addresses and to reset passwords
+#[derive(Clone, Deserialize)]
+pub struct Email {
+    /// The SMTP server with the login, this is `smtps://user:password@host`
+    pub smtp_url: String,
+    /// Who the emails are from
+    pub from: String,
+}
+
+// The URL has a password
+impl std::fmt::Debug for Email {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Email")
+            .field("from", &self.from)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The external or metadata services API key
@@ -166,18 +188,6 @@ pub struct StorageS3 {
     pub path_style: StorageS3PathStyle,
 }
 
-/// ClickHouse configuration
-#[derive(Debug, Clone, Deserialize)]
-pub struct ClickHouseEvent {
-    /// The url of the ClickHouse server
-    pub url: String,
-    /// The username of the ClickHouse server
-    pub username: String,
-    /// The password of the ClickHouse server
-    #[serde(default)]
-    pub password: Option<String>,
-}
-
 /// RSS configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct RSS {
@@ -216,21 +226,27 @@ pub struct Config {
     /// Default to `5562`
     #[serde(rename = "tokio-port", default)]
     pub tokio_port: Option<u16>,
+    /// Take the address of a client from the last entry of `X-Forwarded-For`
+    ///
+    /// Only for a server behind a reverse proxy, otherwise clients can make up their address.
+    #[serde(default)]
+    pub trusted_proxy: bool,
     /// The master key for the server
     pub master_key: String,
+    /// The key for the secrets in the database, 32 bytes in base64
+    pub encryption_key: String,
     /// The log directory for the server
     #[serde(rename = "log-directory", default)]
     pub log_directory: Option<String>,
     /// The database connection configuration
     pub database: Database,
-    /// The Meilisearch configuration
-    #[serde(rename = "search")]
-    pub meilisearch: Meilisearch,
-    /// The ClickHouse configuration
-    #[serde(rename = "events")]
-    pub clickhouse: ClickHouseEvent,
     /// The Discord OAuth2 configuration
     pub discord: DiscordOAuth2,
+    /// The address of the UI, for logins, passkeys and the links in emails
+    pub ui_url: String,
+    /// Sending emails, optional
+    #[serde(default)]
+    pub email: Option<Email>,
     /// The external or metadata services API key
     pub external: ExternalServices,
     /// The storage configuration
@@ -249,6 +265,26 @@ macro_rules! bail_verify {
 }
 
 impl Config {
+    /// Replace the addresses with the ones from the environment, compose.yaml sets them
+    fn with_env(&mut self, env: impl Fn(&str) -> Option<String>) -> ConfigResult<()> {
+        if let Some(host) = env("SHOWTIMES_HOST") {
+            self.host = Some(host);
+        }
+        if let Some(port) = env("SHOWTIMES_PORT") {
+            let port = port
+                .parse()
+                .map_err(|_| ConfigVerifyError::Invalid("SHOWTIMES_PORT".to_string()))?;
+            self.port = Some(port);
+        }
+        if let Some(postgres) = env("SHOWTIMES_POSTGRES") {
+            self.database.postgres = postgres;
+        }
+        if let Some(redis) = env("SHOWTIMES_REDIS") {
+            self.database.redis = redis;
+        }
+        Ok(())
+    }
+
     fn with_defaults(&mut self) {
         if self.host.is_none() {
             self.host = Some("127.0.0.1".to_string());
@@ -286,6 +322,7 @@ impl Config {
         let buffer = std::fs::read_to_string(path)?;
 
         let mut config: Self = toml::from_str(&buffer)?;
+        config.with_env(|name| std::env::var(name).ok())?;
         config.with_defaults();
 
         Ok(config)
@@ -296,6 +333,7 @@ impl Config {
         let buffer = tokio::fs::read_to_string(path).await?;
 
         let mut config: Self = toml::from_str(&buffer)?;
+        config.with_env(|name| std::env::var(name).ok())?;
         config.with_defaults();
 
         Ok(config)
@@ -309,6 +347,13 @@ impl Config {
         }
         if self.master_key == DEFAULT_MASTER_KEY {
             bail_verify!(NoDefault, "Master key")
+        }
+
+        if self.encryption_key.is_empty() {
+            bail_verify!(Required, "Encryption key (encryption_key)")
+        }
+        if self.encryption_key == DEFAULT_ENCRYPTION_KEY {
+            bail_verify!(NoDefault, "Encryption key (encryption_key)")
         }
 
         // Verify JWT
@@ -325,7 +370,7 @@ impl Config {
                     bail_verify!(Required, "JWT secret")
                 }
             }
-            JWTMode::ECDSA | JWTMode::RSA | JWTMode::RSAPSS | JWTMode::EDDSA | JWTMode::ES256K1 => {
+            JWTMode::ECDSA | JWTMode::RSA | JWTMode::RSAPSS | JWTMode::EDDSA => {
                 if let Some(public_key) = &self.jwt.public_key {
                     // Test read
                     match std::fs::exists(public_key) {
@@ -368,9 +413,11 @@ impl Config {
             }
         }
 
+        if self.ui_url.contains("your.naotimes.ui") {
+            bail_verify!(NoDefault, "UI address (ui_url)")
+        }
+
         // --> Database will be verified when loading the connection
-        // --> Meilisearch will be verified when loading the connection
-        // --> ClickHouse will be verified when loading the connection
 
         // Verify Discord OAuth2
         if self.discord.client_id.is_empty() {
@@ -481,6 +528,8 @@ pub enum ConfigVerifyError {
     NoDefaultOrNull(String),
     /// Minimum amount is not satisfied
     MinimumAmount(String, usize),
+    /// The value cannot be used
+    Invalid(String),
     /// File does not exist
     MissingFile(String),
     /// IO error
@@ -530,6 +579,7 @@ impl std::fmt::Display for ConfigVerifyError {
                 f,
                 "Minimum amount of '{item}' {amount} is not satisfied, please change it!"
             ),
+            ConfigVerifyError::Invalid(item) => write!(f, "{item} is not valid, please change it!"),
             ConfigVerifyError::MissingFile(item) => {
                 write!(f, "File `{item}` does not exist, please ensure it exists!")
             }
@@ -545,4 +595,38 @@ impl std::error::Error for ConfigVerifyError {}
 
 fn default_true() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_config_is_complete() {
+        let example = include_str!("../../config.toml.example");
+        let config: Config = toml::from_str(example).unwrap();
+
+        // It has placeholders that must be replaced before it can be used
+        assert!(config.verify().is_err());
+    }
+
+    #[test]
+    fn the_environment_replaces_addresses() {
+        let example = include_str!("../../config.toml.example");
+        let mut config: Config = toml::from_str(example).unwrap();
+        let redis = config.database.redis.clone();
+
+        let env = |name: &str| match name {
+            "SHOWTIMES_PORT" => Some("1234".to_string()),
+            "SHOWTIMES_POSTGRES" => Some("postgres://other".to_string()),
+            _ => None,
+        };
+        config.with_env(env).unwrap();
+        assert_eq!(config.port, Some(1234));
+        assert_eq!(config.database.postgres, "postgres://other");
+        assert_eq!(config.database.redis, redis);
+
+        let wrong = |name: &str| (name == "SHOWTIMES_PORT").then(|| "a".to_string());
+        assert!(config.with_env(wrong).is_err());
+    }
 }

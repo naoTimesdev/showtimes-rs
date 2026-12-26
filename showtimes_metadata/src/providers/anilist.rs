@@ -2,67 +2,57 @@
 //!
 //! This is incomplete and only made to support what Showtimes needed.
 
-use std::str::FromStr;
+use std::sync::Mutex;
 
+use reqwest::{StatusCode, header::HeaderMap};
 use serde_json::json;
+use tokio::{
+    sync::Semaphore,
+    time::{Duration, Instant},
+};
 
 use crate::{
     errors::{DetailedSerdeError, MetadataResult},
     models::{
         AnilistAiringSchedulePaged, AnilistError, AnilistGraphQLResponseError, AnilistMedia,
-        AnilistPagedData, AnilistResponse, AnilistSingleMedia,
+        AnilistMediaAndPage, AnilistPagedData, AnilistResponse,
     },
 };
 
 const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co/";
-
-#[derive(Debug, Clone)]
-/// The rate limit from Anilist.
-pub struct AnilistRateLimit {
-    /// The maximum of queries you can do per 5 minutes.
-    pub limit: u32,
-    /// The remaining queries left.
-    pub remaining: u32,
-    /// The time when the rate limit will reset in seconds since UNIX epoch.
-    pub reset: i64,
-}
-
-impl AnilistRateLimit {
-    /// Check if the rate limit has been reached
-    pub fn exhausted(&self) -> bool {
-        self.remaining == 0
-    }
-}
-
-impl Default for AnilistRateLimit {
-    fn default() -> Self {
-        AnilistRateLimit {
-            limit: 90,
-            remaining: 90,
-            reset: -1,
-        }
-    }
-}
+/// Anilist only limits the requests for each minute, but it also refuses short bursts of many.
+/// It does not say how many that is.
+const MAX_PARALLEL: usize = 5;
+/// The limit is for each minute, so there is never a reason to wait longer
+const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The main client that provide data from Anilist
-#[derive(Debug, Clone)]
+///
+/// Requests run at the same time, and all of them wait once the rate limit is reached.
+#[derive(Debug)]
 pub struct AnilistProvider {
     client: reqwest::Client,
-    rate_limit: AnilistRateLimit,
-    wait_limit: bool,
+    url: String,
+    slots: Semaphore,
+    /// The rate limit is used up until then
+    paused_until: Mutex<Option<Instant>>,
+}
+
+impl Default for AnilistProvider {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AnilistProvider {
     /// Create a new Anilist provider
-    ///
-    /// * `wait_limit` - Whether to wait for the rate limit to reset
-    pub fn new(wait_limit: bool) -> Self {
+    pub fn new() -> Self {
         let ua_bind = reqwest::header::HeaderValue::from_str(&format!(
             "showtimes-rs-metadata/{} (+https://github.com/naoTimesdev/showtimes-rs)",
             env!("CARGO_PKG_VERSION")
         ))
         .expect("Failed to build the User-Agent header for Anilist API");
-        let mut headers = reqwest::header::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
             reqwest::header::ACCEPT,
             reqwest::header::HeaderValue::from_static("application/json"),
@@ -72,30 +62,48 @@ impl AnilistProvider {
         let client = reqwest::ClientBuilder::new()
             .http2_adaptive_window(true)
             .default_headers(headers)
-            .use_rustls_tls()
+            // One that never answers would keep its slot
+            .timeout(Duration::from_secs(20))
             .build()
             .expect("Failed to build reqwest client for Anilist API");
 
         AnilistProvider {
             client,
-            rate_limit: AnilistRateLimit::default(),
-            wait_limit,
+            url: ANILIST_GRAPHQL_URL.to_string(),
+            slots: Semaphore::new(MAX_PARALLEL),
+            paused_until: Mutex::new(None),
         }
     }
 
-    /// Get the current rate limit
-    pub fn rate_limit(&self) -> &AnilistRateLimit {
-        &self.rate_limit
+    /// Use another server than the one from Anilist, for tests
+    pub fn with_url(mut self, url: impl Into<String>) -> Self {
+        self.url = url.into();
+        self
     }
 
-    /// Check if we do wait for rate limit to reset
-    pub fn is_wait(&self) -> bool {
-        self.wait_limit
+    /// Wait until the rate limit allows more requests
+    async fn wait(&self) {
+        loop {
+            let paused_until = *self.paused_until.lock().unwrap();
+            match paused_until {
+                // Another answer can make this longer in the meantime
+                Some(until) if until > Instant::now() => tokio::time::sleep_until(until).await,
+                _ => return,
+            }
+        }
     }
 
-    /// Set the current wait limit
-    pub fn set_wait_limit(&mut self, wait_limit: bool) {
-        self.wait_limit = wait_limit;
+    /// Pause everything if this answer says that the rate limit is used up
+    fn note_limit(&self, status: StatusCode, headers: &HeaderMap) {
+        let number = |name| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+        if status != StatusCode::TOO_MANY_REQUESTS && number("x-ratelimit-remaining") != Some(0) {
+            return;
+        }
+        // Only a refused request says for how long
+        let wait = number("retry-after").map_or(MAX_WAIT, Duration::from_secs);
+        let until = Instant::now() + wait.min(MAX_WAIT);
+        let mut paused_until = self.paused_until.lock().unwrap();
+        *paused_until = (*paused_until).max(Some(until));
     }
 
     /// Do a GraphQL query
@@ -103,7 +111,7 @@ impl AnilistProvider {
     /// * `query` - The query to send
     /// * `variables` - The variables to send
     async fn query<T>(
-        &mut self,
+        &self,
         query: &str,
         variables: &serde_json::Value,
     ) -> MetadataResult<AnilistResponse<T>>
@@ -115,39 +123,30 @@ impl AnilistProvider {
             "variables": variables,
         });
 
-        if self.wait_limit && self.rate_limit.exhausted() {
-            // Reset is UNIX timestamp
-            let wait_time = self.rate_limit.reset - jiff::Timestamp::now().as_second();
-            if wait_time > 0 {
-                tokio::time::sleep(tokio::time::Duration::from_secs(wait_time as u64)).await;
+        let _slot = self.slots.acquire().await.expect("this is never closed");
+        let mut is_retry = false;
+        let res = loop {
+            self.wait().await;
+            let res = self
+                .client
+                .post(&self.url)
+                .json(&json_data)
+                .send()
+                .await
+                .map_err(AnilistError::Request)?;
+            self.note_limit(res.status(), res.headers());
+
+            // Those that were on their way at the same time can still go over the limit
+            if res.status() != StatusCode::TOO_MANY_REQUESTS || is_retry {
+                break res;
             }
-        }
-
-        let req = self
-            .client
-            .post(ANILIST_GRAPHQL_URL)
-            .json(&json_data)
-            .send()
-            .await
-            .map_err(AnilistError::Request)?;
-
-        let rate_limit: u32 = parse_header_num(req.headers(), "x-ratelimit-limit")?;
-        let rate_remaining: u32 = parse_header_num(req.headers(), "x-ratelimit-remaining")?;
-        let mut rate_reset: i64 = parse_header_num(req.headers(), "x-ratelimit-reset")?;
-        if rate_reset == 0 {
-            rate_reset = -1;
-        }
-
-        self.rate_limit = AnilistRateLimit {
-            limit: rate_limit,
-            remaining: rate_remaining,
-            reset: rate_reset,
+            is_retry = true;
         };
 
-        let status = req.status();
-        let headers = req.headers().clone();
-        let url = req.url().clone();
-        let raw_text = req.text().await.map_err(AnilistError::Request)?;
+        let status = res.status();
+        let headers = res.headers().clone();
+        let url = res.url().clone();
+        let raw_text = res.text().await.map_err(AnilistError::Request)?;
 
         // Try parsing as errors
         if let Ok(error) = serde_json::from_str::<AnilistGraphQLResponseError>(&raw_text) {
@@ -164,7 +163,7 @@ impl AnilistProvider {
     }
 
     /// Search for a media by title
-    pub async fn search(&mut self, title: impl Into<String>) -> MetadataResult<Vec<AnilistMedia>> {
+    pub async fn search(&self, title: impl Into<String>) -> MetadataResult<Vec<AnilistMedia>> {
         let queries = r#"query mediaSearch($search:String) {
             Page (page:1,perPage:25) {
                 media(search:$search,sort:[SEARCH_MATCH]) {
@@ -219,10 +218,15 @@ impl AnilistProvider {
             .unwrap_or(Vec::new()))
     }
 
-    /// Get specific media information
+    /// Get specific media information, with the first page of its airing schedules
+    ///
+    /// Both are in one request, since the rate limit only counts those.
     ///
     /// * `id` - The ID of the media
-    pub async fn get_media(&mut self, id: i32) -> MetadataResult<AnilistMedia> {
+    pub async fn get_media(
+        &self,
+        id: i32,
+    ) -> MetadataResult<(AnilistMedia, AnilistAiringSchedulePaged)> {
         let queries = r#"query mediaInfo($id:Int) {
             Media(id:$id) {
                 id
@@ -251,6 +255,21 @@ impl AnilistProvider {
                     extraLarge
                 }
             }
+            Page (page:1,perPage:50) {
+                airingSchedules(mediaId:$id,sort:[EPISODE]) {
+                    id
+                    episode
+                    airingAt
+                    mediaId
+                }
+                pageInfo {
+                    total
+                    perPage
+                    currentPage
+                    lastPage
+                    hasNextPage
+                }
+            }
         }"#;
 
         let variables = json!({
@@ -258,10 +277,10 @@ impl AnilistProvider {
         });
 
         let res = self
-            .query::<AnilistSingleMedia>(queries, &variables)
+            .query::<AnilistMediaAndPage>(queries, &variables)
             .await?;
 
-        Ok(res.data.media.clone())
+        Ok((res.data.media, res.data.page.into()))
     }
 
     /// Get the airing schedules for a media
@@ -269,7 +288,7 @@ impl AnilistProvider {
     /// * `id` - The ID of the media
     /// * `page` - The page number
     pub async fn get_airing_schedules(
-        &mut self,
+        &self,
         id: i32,
         page: Option<u32>,
     ) -> MetadataResult<AnilistAiringSchedulePaged> {
@@ -306,30 +325,6 @@ impl AnilistProvider {
 
         let res = self.query::<AnilistPagedData>(queries, &variables).await?;
 
-        Ok(res
-            .data
-            .page
-            .nodes
-            .airing_schedules()
-            .map(|schedules| AnilistAiringSchedulePaged {
-                airing_schedules: schedules.to_vec(),
-                page_info: res.data.page.page_info,
-            })
-            .unwrap_or(AnilistAiringSchedulePaged::default()))
-    }
-}
-
-// T should be u32 or i64
-fn parse_header_num<T>(header: &reqwest::header::HeaderMap, name: &str) -> Result<T, AnilistError>
-where
-    T: Default + FromStr + Copy,
-{
-    match header.get(name) {
-        Some(num) => num
-            .to_str()
-            .map_err(|_| AnilistError::HeaderToString(name.to_string()))?
-            .parse()
-            .map_err(|_| AnilistError::StringToNumber(name.to_string())),
-        None => Ok(T::default()),
+        Ok(res.data.page.into())
     }
 }

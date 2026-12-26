@@ -4,9 +4,9 @@
 use std::ops::Deref;
 
 use async_graphql::{ComplexObject, Description, Enum, Scalar, ScalarType, SimpleObject};
-use data_loader::{DiscordIdLoad, UserDataLoader};
-use showtimes_db::mongodb::bson::doc;
+use showtimes_db::page::{Page, SortBy};
 
+pub mod cookies;
 pub mod data_loader;
 pub mod errors;
 pub mod guard;
@@ -14,12 +14,11 @@ pub mod image;
 pub mod queries;
 
 pub use async_graphql::Response as GQLResponse;
-pub use async_graphql::ServerError as GQLServerError;
 /// Re-exports of the async_graphql crate
-pub use async_graphql::http::{ALL_WEBSOCKET_PROTOCOLS, GraphiQLSource, graphiql_plugin_explorer};
-pub use async_graphql::{Data, Error, Schema, dataloader::DataLoader};
+pub use async_graphql::http::ALL_WEBSOCKET_PROTOCOLS;
+pub use async_graphql::{Data, Error, Result, Schema, SchemaBuilder, dataloader::DataLoader};
 /// Re-exports of the errors enums
-pub use errors::{GQLDataLoaderWhere, GQLErrorCode, GQLErrorExt};
+pub use errors::{DbErrorExt, GQLErrorCode, GQLErrorExt};
 pub use image::MAX_IMAGE_SIZE;
 use showtimes_derive::EnumName;
 
@@ -41,7 +40,7 @@ impl Description for UlidGQL {
     }
 }
 
-#[Scalar(use_type_description = true)]
+#[Scalar(name = "UlidGQL", use_type_description = true)]
 impl ScalarType for UlidGQL {
     fn parse(value: async_graphql::Value) -> async_graphql::InputValueResult<Self> {
         match value {
@@ -198,7 +197,7 @@ impl Deref for DateTimeGQL {
     }
 }
 
-#[Scalar(use_type_description = true)]
+#[Scalar(name = "DateTimeGQL", use_type_description = true)]
 impl ScalarType for DateTimeGQL {
     fn parse(value: async_graphql::Value) -> async_graphql::InputValueResult<Self> {
         match value {
@@ -230,23 +229,23 @@ impl From<&jiff::Timestamp> for DateTimeGQL {
     }
 }
 
-impl From<jiff::Zoned> for DateTimeGQL {
-    fn from(dt: jiff::Zoned) -> Self {
+impl From<jiff::ZonedDateTime> for DateTimeGQL {
+    fn from(dt: jiff::ZonedDateTime) -> Self {
         DateTimeGQL(dt.timestamp())
     }
 }
 
-impl From<&jiff::Zoned> for DateTimeGQL {
-    fn from(dt: &jiff::Zoned) -> Self {
+impl From<&jiff::ZonedDateTime> for DateTimeGQL {
+    fn from(dt: &jiff::ZonedDateTime) -> Self {
         DateTimeGQL(dt.timestamp())
     }
 }
 
-/// A wrapper around [`jiff::Zoned`] to allow it to be used in GraphQL
+/// A wrapper around [`jiff::ZonedDateTime`] to allow it to be used in GraphQL
 #[derive(Clone)]
 pub struct DateTimeTZGQL(
     /// A datetime timestamp format in specific timezone, follows Temporal/RFC9557 format
-    jiff::Zoned,
+    jiff::ZonedDateTime,
 );
 
 impl Description for DateTimeTZGQL {
@@ -256,7 +255,7 @@ impl Description for DateTimeTZGQL {
 }
 
 impl Deref for DateTimeTZGQL {
-    type Target = jiff::Zoned;
+    type Target = jiff::ZonedDateTime;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -265,7 +264,7 @@ impl Deref for DateTimeTZGQL {
 
 impl DateTimeTZGQL {
     /// Get the internal data
-    pub fn into_inner(self) -> jiff::Zoned {
+    pub fn into_inner(self) -> jiff::ZonedDateTime {
         self.0
     }
 }
@@ -275,7 +274,7 @@ impl ScalarType for DateTimeTZGQL {
     fn parse(value: async_graphql::Value) -> async_graphql::InputValueResult<Self> {
         match value {
             async_graphql::Value::String(s) => {
-                let rfc9587 = s.parse::<jiff::Zoned>().map_err(|e| {
+                let rfc9587 = s.parse::<jiff::ZonedDateTime>().map_err(|e| {
                     async_graphql::InputValueError::custom(e.to_string())
                         .with_extension("value", &s)
                 })?;
@@ -291,21 +290,21 @@ impl ScalarType for DateTimeTZGQL {
     }
 }
 
-impl From<jiff::Zoned> for DateTimeTZGQL {
-    fn from(dt: jiff::Zoned) -> Self {
+impl From<jiff::ZonedDateTime> for DateTimeTZGQL {
+    fn from(dt: jiff::ZonedDateTime) -> Self {
         DateTimeTZGQL(dt)
     }
 }
 
-impl From<&jiff::Zoned> for DateTimeTZGQL {
-    fn from(dt: &jiff::Zoned) -> Self {
+impl From<&jiff::ZonedDateTime> for DateTimeTZGQL {
+    fn from(dt: &jiff::ZonedDateTime) -> Self {
         DateTimeTZGQL(dt.clone())
     }
 }
 
 /// Information about an image
 #[derive(SimpleObject)]
-#[graphql(complex)]
+#[graphql(name = "ImageMetadataGQL", complex)]
 pub struct ImageMetadataGQL {
     /// The type of the image
     kind: String,
@@ -324,11 +323,8 @@ impl ImageMetadataGQL {
     /// Get the full URL of the image without the host
     async fn url(&self) -> String {
         match &self.parent {
-            Some(parent) => format!(
-                "/{}/{}/{}/{}",
-                &self.kind, parent, &self.key, &self.filename
-            ),
-            None => format!("/{}/{}/{}", &self.kind, &self.key, &self.filename),
+            Some(parent) => format!("/{}/{}/{}/{}", self.kind, parent, self.key, self.filename),
+            None => format!("/{}/{}/{}", self.kind, self.key, self.filename),
         }
     }
 }
@@ -360,6 +356,7 @@ impl From<&showtimes_db::m::ImageMetadata> for ImageMetadataGQL {
 /// The list of possible integrations types.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
 #[graphql(
+    name = "IntegrationTypeGQL",
     remote = "showtimes_db::m::IntegrationType",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -467,6 +464,7 @@ pub enum APIKeyCapabilityGQL {
 
 /// A metadata collection to hold integration information with other platform
 #[derive(SimpleObject)]
+#[graphql(name = "IntegrationIdGQL")]
 pub struct IntegrationIdGQL {
     /// The ID of the integration
     id: String,
@@ -492,8 +490,12 @@ impl From<&showtimes_db::m::IntegrationId> for IntegrationIdGQL {
     }
 }
 
+/// How many entries a page has by default
+pub const DEFAULT_PER_PAGE: u32 = 20;
+
 /// A page information for pagination
 #[derive(SimpleObject, Clone, Copy)]
+#[graphql(name = "PageInfoGQL")]
 pub struct PageInfoGQL {
     /// The total number of pages
     total: u64,
@@ -527,13 +529,14 @@ impl PageInfoGQL {
 
 impl Default for PageInfoGQL {
     fn default() -> Self {
-        PageInfoGQL::empty(20)
+        PageInfoGQL::empty(DEFAULT_PER_PAGE)
     }
 }
 
 /// Global sort order for the list
 #[derive(Enum, Debug, Default, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
 #[enum_name(rename_all = "kebab-case")]
+#[graphql(name = "SortOrderGQL")]
 pub enum SortOrderGQL {
     /// Sort by ID (Ascending)
     #[default]
@@ -555,49 +558,29 @@ pub enum SortOrderGQL {
 }
 
 impl SortOrderGQL {
-    /// Convert into a mongodb sort document
-    pub fn into_sort_doc(
-        self,
-        title: impl Into<Option<String>>,
-    ) -> showtimes_db::mongodb::bson::Document {
-        let title: Option<String> = title.into();
-        match (self, title) {
-            (SortOrderGQL::IdAsc, _) => {
-                doc! { "id": 1 }
-            }
-            (SortOrderGQL::IdDesc, _) => {
-                doc! { "id": -1 }
-            }
-            (SortOrderGQL::NameAsc, Some(title)) => {
-                let mut data = showtimes_db::mongodb::bson::Document::new();
-                data.insert(title, 1);
-                data
-            }
-            (SortOrderGQL::NameDesc, Some(title)) => {
-                let mut data = showtimes_db::mongodb::bson::Document::new();
-                data.insert(title, -1);
-                data
-            }
-            (SortOrderGQL::NameAsc, None) => {
-                // Fallback to ID
-                doc! { "id": 1 }
-            }
-            (SortOrderGQL::NameDesc, None) => {
-                // Fallback to ID
-                doc! { "id": -1 }
-            }
-            (SortOrderGQL::CreatedAtAsc, _) => {
-                doc! { "created": 1 }
-            }
-            (SortOrderGQL::CreatedAtDesc, _) => {
-                doc! { "created": -1 }
-            }
-            (SortOrderGQL::UpdatedAtAsc, _) => {
-                doc! { "updated": 1 }
-            }
-            (SortOrderGQL::UpdatedAtDesc, _) => {
-                doc! { "updated": -1 }
-            }
+    /// Turn the arguments of a paginated query into a database page.
+    ///
+    /// This asks for one more entry than requested, to know if there is a next page.
+    pub fn into_page(self, cursor: Option<UlidGQL>, per_page: Option<u32>) -> Page {
+        let (sort, descending) = match self {
+            SortOrderGQL::IdAsc => (SortBy::Id, false),
+            SortOrderGQL::IdDesc => (SortBy::Id, true),
+            SortOrderGQL::NameAsc => (SortBy::Name, false),
+            SortOrderGQL::NameDesc => (SortBy::Name, true),
+            SortOrderGQL::CreatedAtAsc => (SortBy::Created, false),
+            SortOrderGQL::CreatedAtDesc => (SortBy::Created, true),
+            SortOrderGQL::UpdatedAtAsc => (SortBy::Updated, false),
+            SortOrderGQL::UpdatedAtDesc => (SortBy::Updated, true),
+        };
+        let per_page = per_page
+            .filter(|p| (2..=100).contains(p))
+            .unwrap_or(DEFAULT_PER_PAGE);
+
+        Page {
+            sort,
+            descending,
+            cursor: cursor.map(|id| *id),
+            limit: Some(per_page + 1),
         }
     }
 }
@@ -633,6 +616,7 @@ impl OkResponse {
 /// The default roles for each project kind
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord)]
 #[graphql(
+    name = "ProjectKindGQL",
     remote = "showtimes_db::m::ProjectKind",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -653,7 +637,7 @@ pub enum ProjectKindGQL {
 #[derive(
     Enum, Default, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, showtimes_derive::EnumName,
 )]
-#[graphql(remote = "showtimes_db::m::UserKind")]
+#[graphql(name = "UserKindGQL", remote = "showtimes_db::m::UserKind")]
 pub enum UserKindGQL {
     /// A normal user
     #[default]
@@ -664,75 +648,16 @@ pub enum UserKindGQL {
     Owner,
 }
 
-/// An orchestrator (or "on behalf-of") request information.
-pub enum Orchestrator {
-    /// A standalone request, means it's done by the current user
-    Standalone,
-    /// A request on behalf of a user via ID
-    UserId(showtimes_shared::ulid::Ulid),
-    /// A request on behalf of a user via Discord ID
-    UserDiscord(String),
+/// An integration to search for
+#[derive(async_graphql::InputObject)]
+#[graphql(name = "IntegrationFilterGQL")]
+pub struct IntegrationFilterGQL {
+    /// The ID of the integration, like the ID of a Discord server
+    pub id: String,
+    /// The type of the integration
+    pub kind: IntegrationTypeGQL,
 }
 
-impl Orchestrator {
-    /// Parse a `X-Orchestrator` header or standard string into an `Orchestrator`.
-    /// By default, this will return [`Orchestrator::Standalone`].
-    ///
-    /// There will be no error if the header is missing or fails to parse.
-    ///
-    /// Sample header format:
-    /// - `ID XXXXXXXXX` (with `XXXXXXXXX` being a ULID)
-    /// - `Discord 123456789` (with `123456789` being a Discord ID)
-    pub fn from_header<T: AsRef<str>>(header: Option<T>) -> Orchestrator {
-        match header {
-            Some(header) => {
-                let header = header.as_ref();
-                if header.starts_with("ID ") {
-                    // Split ID <XXXXXXXXXXXX>, the parse as ULID
-                    match header.get(3..) {
-                        Some(id) => match showtimes_shared::ulid::Ulid::from_string(id) {
-                            Ok(id) => Orchestrator::UserId(id),
-                            Err(_) => Orchestrator::Standalone,
-                        },
-                        None => Orchestrator::Standalone,
-                    }
-                } else if header.starts_with("Discord ") {
-                    match header.get(7..) {
-                        Some(id) => Orchestrator::UserDiscord(id.to_string()),
-                        None => Orchestrator::Standalone,
-                    }
-                } else {
-                    Orchestrator::Standalone
-                }
-            }
-            None => Orchestrator::Standalone,
-        }
-    }
-
-    /// Request orchestrator information as a [`showtimes_db::m::User`].
-    ///
-    /// - If this is a [`Orchestrator::Standalone`], this will return `None`.
-    /// - Otherwise, when the user is missing, this will return a stubbed user.
-    pub async fn to_user(
-        &self,
-        ctx: &async_graphql::Context<'_>,
-    ) -> async_graphql::Result<Option<showtimes_db::m::User>> {
-        let loader = ctx.data_unchecked::<DataLoader<UserDataLoader>>();
-
-        match self {
-            Orchestrator::Standalone => Ok(None),
-            Orchestrator::UserId(id) => {
-                let user = loader.load_one(*id).await?;
-                Ok(Some(user.unwrap_or_else(|| {
-                    showtimes_db::m::User::stub_with_id(*id)
-                })))
-            }
-            Orchestrator::UserDiscord(id) => {
-                let user = loader.load_one(DiscordIdLoad(id.clone())).await?;
-                Ok(Some(user.unwrap_or_else(|| {
-                    showtimes_db::m::User::stub_with_discord_id(id)
-                })))
-            }
-        }
-    }
-}
+/// The address that a request comes from, to limit attempts
+#[derive(Debug, Clone)]
+pub struct ClientIp(pub String);

@@ -1,36 +1,26 @@
 #![warn(missing_docs, clippy::empty_docs, rustdoc::broken_intra_doc_links)]
 #![doc = include_str!("../README.md")]
 
-use std::sync::LazyLock;
-#[allow(clippy::disallowed_types)]
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 use jiff::ToSpan;
-use jwt_lc_rs::errors::ValidationError;
-use jwt_lc_rs::validator::Validator;
 use serde::{Deserialize, Serialize};
 
+pub mod mail;
 pub mod manager;
 pub mod oauth2;
+pub mod passkey;
+pub mod password;
 pub mod signer;
 
+/// Re-export of the algorithms a [`signer::Signer`] can use
+pub use jsonwebtoken::Algorithm;
 /// Re-export the error type from the jsonwebtoken crate
-pub use jwt_lc_rs::errors::Error as SessionError;
-/// Re-export the error type from the jsonwebtoken crate
-pub use jwt_lc_rs::errors::ValidationError as SessionValidationError;
+pub use jsonwebtoken::errors::{Error as SessionError, ErrorKind as SessionErrorKind};
 
-/// The global type for [`jwt_lc_rs::Signer`] with [`Arc`]
-pub type SharedSigner = Arc<jwt_lc_rs::Signer>;
+/// The global type for [`signer::Signer`] with [`Arc`]
+pub type SharedSigner = Arc<signer::Signer>;
 
-// The issuer of the token, we use a LazyLock to ensure it's only created once
-#[allow(clippy::disallowed_types)]
-static VALID_API_AUDIENCES: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    #[allow(clippy::disallowed_types)]
-    let mut set = HashSet::new();
-    set.insert(ShowtimesAudience::APIKey.to_string());
-    set.insert(ShowtimesAudience::MasterKey.to_string());
-    set
-});
 const REFRESH_AUDIENCE: &str = "refresh-session";
 const ISSUER: &str = "naoTimes/showtimes-rs";
 
@@ -47,6 +37,8 @@ pub enum ShowtimesAudience {
     MasterKey,
     /// Token is for state jacking protection of Discord OAuth2
     DiscordAuth,
+    /// Same, but to connect Discord to the user in the metadata
+    DiscordConnect,
 }
 
 impl std::fmt::Display for ShowtimesAudience {
@@ -54,6 +46,7 @@ impl std::fmt::Display for ShowtimesAudience {
         match self {
             ShowtimesAudience::User => write!(f, "user"),
             ShowtimesAudience::DiscordAuth => write!(f, "discord-auth"),
+            ShowtimesAudience::DiscordConnect => write!(f, "discord-connect"),
             ShowtimesAudience::APIKey => write!(f, "api-key"),
             ShowtimesAudience::MasterKey => write!(f, "master-key"),
         }
@@ -127,7 +120,7 @@ impl ShowtimesUserClaims {
         }
     }
 
-    fn new_state(redirect_url: impl Into<String>) -> Self {
+    fn new_state(aud: ShowtimesAudience, metadata: String) -> Self {
         let iat = jiff::Timestamp::now();
         // Discord OAuth2 request last 5 minutes
         let exp = iat
@@ -138,8 +131,8 @@ impl ShowtimesUserClaims {
             exp: exp.as_second(),
             iat,
             iss: ISSUER.to_string(),
-            aud: ShowtimesAudience::DiscordAuth,
-            metadata: redirect_url.into(),
+            aud,
+            metadata,
         }
     }
 
@@ -174,7 +167,7 @@ impl ShowtimesRefreshClaims {
         let iat = jiff::Timestamp::now();
         // Refresh claims last for 90 days
         let exp = iat
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .saturating_add(90.days())
             .timestamp();
 
@@ -264,49 +257,41 @@ impl ShowtimesRefreshSession {
 pub fn create_session(
     user_id: showtimes_shared::ulid::Ulid,
     expires_in: i64,
-    secret: &jwt_lc_rs::Signer,
+    secret: &signer::Signer,
 ) -> Result<(ShowtimesUserSession, String), SessionError> {
     let user = ShowtimesUserClaims::new(user_id, expires_in);
 
-    let token = jwt_lc_rs::encode(&user, secret)?;
+    let token = secret.encode(&user)?;
 
     let session = ShowtimesUserSession::new(&token, user);
     let refresh_claims = ShowtimesRefreshClaims::new(user_id);
 
-    let refresh_token = jwt_lc_rs::encode(&refresh_claims, secret)?;
+    let refresh_token = secret.encode(&refresh_claims)?;
 
     Ok((session, refresh_token))
-}
-
-/// Create a new API key session for the given API key and expiration time.
-pub fn create_api_key_session(
-    api_key: impl Into<String>,
-    audience: ShowtimesAudience,
-    secret: &jwt_lc_rs::Signer,
-) -> Result<String, SessionError> {
-    let audiences = VALID_API_AUDIENCES.clone();
-    match audience {
-        ShowtimesAudience::APIKey | ShowtimesAudience::MasterKey => {}
-        _ => {
-            return Err(SessionError::from(ValidationError::InvalidAudience(
-                audiences,
-            )));
-        }
-    }
-
-    let user = ShowtimesUserClaims::new_api(api_key.into(), audience);
-
-    jwt_lc_rs::encode(&user, secret)
 }
 
 /// Create a new Discord session state for the given redirect URL and secret.
 pub fn create_discord_session_state(
     redirect_url: impl Into<String>,
-    secret: &jwt_lc_rs::Signer,
+    secret: &signer::Signer,
 ) -> Result<String, SessionError> {
-    let user = ShowtimesUserClaims::new_state(redirect_url);
+    let user = ShowtimesUserClaims::new_state(ShowtimesAudience::DiscordAuth, redirect_url.into());
 
-    jwt_lc_rs::encode(&user, secret)
+    secret.encode(&user)
+}
+
+/// Create a state to connect Discord to this user.
+///
+/// It is only for this user, so nobody can connect their Discord to the account of someone else.
+pub fn create_discord_connect_state(
+    user_id: showtimes_shared::ulid::Ulid,
+    secret: &signer::Signer,
+) -> Result<String, SessionError> {
+    let user =
+        ShowtimesUserClaims::new_state(ShowtimesAudience::DiscordConnect, user_id.to_string());
+
+    secret.encode(&user)
 }
 
 /// Verify an active JWT session token.
@@ -315,80 +300,52 @@ pub fn create_discord_session_state(
 /// Otherwise, return an error
 pub fn verify_session(
     token: &str,
-    secret: &jwt_lc_rs::Signer,
+    secret: &signer::Signer,
     expect_audience: ShowtimesAudience,
 ) -> Result<ShowtimesUserClaims, SessionError> {
-    let validators: Vec<Box<dyn jwt_lc_rs::validator::Validation>> = vec![
-        Box::new(jwt_lc_rs::validator::AudienceValidator::new(&[
-            expect_audience,
-        ])),
-        Box::new(jwt_lc_rs::validator::IssuerValidator::new(&[ISSUER])),
-        Box::new(jwt_lc_rs::validator::ExpiryValidator::new(2u64 * 60)), // 2 min grace
-    ];
-
-    jwt_lc_rs::decode(token, secret, &Validator::new(validators)).map(|data| data.into_claims())
+    // 2 minutes grace
+    secret.decode(token, ISSUER, &expect_audience.to_string(), 2 * 60)
 }
 
 /// Refresh a JWT session token.
 pub fn refresh_session(
     token: &str,
-    secret: &jwt_lc_rs::Signer,
+    secret: &signer::Signer,
     expires_in: i64,
 ) -> Result<ShowtimesUserSession, SessionError> {
-    let validators: Vec<Box<dyn jwt_lc_rs::validator::Validation>> = vec![
-        Box::new(jwt_lc_rs::validator::AudienceValidator::new(&[
-            REFRESH_AUDIENCE,
-        ])),
-        Box::new(jwt_lc_rs::validator::IssuerValidator::new(&[ISSUER])),
-        Box::new(jwt_lc_rs::validator::ExpiryValidator::new(30u64)), // 30s grace
-    ];
-
-    match jwt_lc_rs::decode::<ShowtimesRefreshClaims>(token, secret, &Validator::new(validators)) {
-        Ok(data) => {
-            let (session, _) = create_session(data.get_claims().get_user(), expires_in, secret)?;
-            Ok(session)
-        }
-        Err(e) => Err(e),
-    }
+    let claims = verify_refresh_session(token, secret)?;
+    create_session(claims.get_user(), expires_in, secret).map(|(session, _)| session)
 }
 
 /// Verify a Refresh JWT session token.
 pub(crate) fn verify_refresh_session(
     token: &str,
-    secret: &jwt_lc_rs::Signer,
+    secret: &signer::Signer,
 ) -> Result<ShowtimesRefreshClaims, SessionError> {
-    let validators: Vec<Box<dyn jwt_lc_rs::validator::Validation>> = vec![
-        Box::new(jwt_lc_rs::validator::AudienceValidator::new(&[
-            REFRESH_AUDIENCE,
-        ])),
-        Box::new(jwt_lc_rs::validator::IssuerValidator::new(&[ISSUER])),
-        Box::new(jwt_lc_rs::validator::ExpiryValidator::new(30u64)), // 30s grace
-    ];
-
-    jwt_lc_rs::decode(token, secret, &Validator::new(validators)).map(|data| data.into_claims())
+    // 30 seconds grace
+    secret.decode(token, ISSUER, REFRESH_AUDIENCE, 30)
 }
 
 #[cfg(test)]
 mod tests {
-    use jwt_lc_rs::HmacAlgorithm;
+    use std::sync::LazyLock;
+
     use showtimes_shared::ulid_serializer;
 
     use super::*;
 
     const REDIRECT_URL: &str = "/oauth2/test/discord";
-    static SECRET_INFO: LazyLock<jwt_lc_rs::Signer> = LazyLock::new(|| {
-        jwt_lc_rs::Signer::Hmac(HmacAlgorithm::new(
-            jwt_lc_rs::SHALevel::SHA512,
-            "super-duper-secret-for-testing",
-        ))
+    static SECRET_INFO: LazyLock<signer::Signer> = LazyLock::new(|| {
+        signer::Signer::from_secret(Algorithm::HS512, b"super-duper-secret-for-testing").unwrap()
     });
 
     #[test]
     fn test_valid_session() {
         let user_id = ulid_serializer::default();
-        let (_, token) = create_session(user_id, 3600, &SECRET_INFO).unwrap();
+        let (session, _) = create_session(user_id, 3600, &SECRET_INFO).unwrap();
 
-        let claims = verify_session(&token, &SECRET_INFO, ShowtimesAudience::User).unwrap();
+        let claims =
+            verify_session(session.get_token(), &SECRET_INFO, ShowtimesAudience::User).unwrap();
 
         assert_eq!(claims.get_metadata(), &user_id.to_string());
         assert_eq!(claims.get_issuer(), ISSUER);
@@ -398,21 +355,18 @@ mod tests {
     #[test]
     fn test_valid_session_with_invalid_aud() {
         let user_id = ulid_serializer::default();
-        let (_, token) = create_session(user_id, 3600, &SECRET_INFO).unwrap();
+        let (session, _) = create_session(user_id, 3600, &SECRET_INFO).unwrap();
 
-        let result = verify_session(&token, &SECRET_INFO, ShowtimesAudience::DiscordAuth);
+        let result = verify_session(
+            session.get_token(),
+            &SECRET_INFO,
+            ShowtimesAudience::DiscordAuth,
+        );
 
-        match result {
-            Err(e) => match e {
-                SessionError::ValidationError(ValidationError::InvalidAudience(_)) => {
-                    // Expected
-                }
-                _ => {
-                    panic!("Expected an error of InvalidAudience, got {e:?}");
-                }
-            },
-            Ok(r) => panic!("Expected an error of InvalidAudience, got {r:?}"),
-        }
+        assert_eq!(
+            result.unwrap_err().kind(),
+            &SessionErrorKind::InvalidAudience
+        );
     }
 
     #[test]
@@ -432,17 +386,10 @@ mod tests {
 
         let result = verify_session(&token, &SECRET_INFO, ShowtimesAudience::User);
 
-        match result {
-            Err(e) => match e {
-                SessionError::ValidationError(ValidationError::InvalidAudience(_)) => {
-                    // Expected
-                }
-                _ => {
-                    panic!("Expected an error of InvalidAudience, got {e:?}");
-                }
-            },
-            Ok(r) => panic!("Expected an error of InvalidAudience, got {r:?}"),
-        }
+        assert_eq!(
+            result.unwrap_err().kind(),
+            &SessionErrorKind::InvalidAudience
+        );
     }
 
     #[test]
@@ -450,8 +397,13 @@ mod tests {
         let user_id = ulid_serializer::default();
         let (_, token) = create_session(user_id, 3600, &SECRET_INFO).unwrap();
 
-        let header = jwt_lc_rs::decode_header(&token).unwrap();
+        let header = jsonwebtoken::decode_header(&token).unwrap();
 
-        assert_eq!(header.alg, jwt_lc_rs::Algorithm::HS512);
+        assert_eq!(header.alg, Algorithm::HS512);
+    }
+
+    #[test]
+    fn test_crypto_is_fips() {
+        aws_lc_rs::try_fips_mode().expect("aws-lc-rs is not using the FIPS module");
     }
 }

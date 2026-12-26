@@ -1,10 +1,29 @@
-use async_graphql::{CustomValidator, Enum, InputObject};
+use std::sync::Arc;
+
+use async_graphql::{CustomValidator, Enum, InputObject, Upload, dataloader::DataLoader};
+use showtimes_db::{
+    DatabaseShared,
+    m::{
+        ImageMetadata, IntegrationId, Server, ServerCollaborationSync,
+        ServerCollaborationSyncTarget, User, UserKind, UserPrivilege,
+    },
+    sqlx::{Postgres, Transaction},
+};
 use showtimes_derive::EnumName;
-use showtimes_gql_common::{GQLErrorExt, IntegrationTypeGQL, errors::GQLError};
+use showtimes_events::{
+    Events,
+    m::{CollabDeletedEvent, EventKind},
+};
+use showtimes_fs::{FsFileKind, FsPool};
+use showtimes_gql_common::{
+    DbErrorExt, GQLErrorCode, IntegrationTypeGQL, data_loader::ServerDataLoader, errors::GQLError,
+    image::read_upload_data,
+};
+use showtimes_shared::ulid::Ulid;
 
 /// The list of possible integrations actions.
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, EnumName)]
-#[graphql(rename_items = "SCREAMING_SNAKE_CASE")]
+#[graphql(name = "IntegrationActionGQL", rename_items = "SCREAMING_SNAKE_CASE")]
 pub enum IntegrationActionGQL {
     /// Add
     Add,
@@ -21,6 +40,7 @@ pub enum IntegrationActionGQL {
 /// - When removing and no ID is found, it will be ignored
 /// - When adding, if the ID is found, it will be ignored
 #[derive(InputObject, Clone)]
+#[graphql(name = "IntegrationInputGQL")]
 pub struct IntegrationInputGQL {
     /// The integration ID or name
     pub(crate) id: String,
@@ -49,21 +69,6 @@ impl IntegrationInputGQL {
             )
         } else {
             Ok(())
-        }
-    }
-
-    pub(crate) fn dump_query(
-        &self,
-        f_mut: &mut async_graphql::indexmap::IndexMap<async_graphql::Name, async_graphql::Value>,
-    ) {
-        f_mut.insert(async_graphql::Name::new("id"), self.id.clone().into());
-        f_mut.insert(async_graphql::Name::new("kind"), self.kind.to_name().into());
-        f_mut.insert(
-            async_graphql::Name::new("action"),
-            self.action.to_name().into(),
-        );
-        if let Some(original_id) = &self.original_id {
-            f_mut.insert(async_graphql::Name::new("originalId"), original_id.into());
         }
     }
 }
@@ -255,56 +260,214 @@ impl CustomValidator<Option<Vec<String>>> for NonEmptyValidator {
     }
 }
 
-pub(crate) async fn execute_search_events(
-    task_search: tokio::task::JoinHandle<Result<(), showtimes_search::MeiliError>>,
-    task_events: tokio::task::JoinHandle<Result<(), showtimes_events::ClickHouseError>>,
-) -> async_graphql::Result<()> {
-    tracing::debug!("Waiting for tasks to finish...");
-    let (r_search, r_events) = tokio::try_join!(task_search, task_events).extend_error(
-        showtimes_gql_common::GQLErrorCode::TaskSchedulerError,
-        |f_ctx| {
-            f_ctx.set("initial", true);
-        },
-    )?;
-    match (r_search, r_events) {
-        (Ok(_), Ok(_)) => Ok(()),
-        (Err(e1), Err(e2)) => {
-            tracing::debug!("Search task failed: {}", e1);
-            tracing::debug!("Events task failed: {}", e2);
-            // Combine
-            GQLError::new(
-                format!("Search task failed: {e1}\nEvents task failed: {e2}"),
-                showtimes_gql_common::GQLErrorCode::TaskSchedulerError,
-            )
-            .extend(|e| {
-                e.set("search", true);
-                e.set("events", true);
-            })
-            .into()
+/// Only links for a browser, an empty one is for removing it
+pub(crate) struct ValidateLink;
+
+impl CustomValidator<String> for ValidateLink {
+    fn check(&self, value: &String) -> Result<(), async_graphql::InputValueError<String>> {
+        let value = value.trim();
+        let is_link = url::Url::parse(value)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.as_str().len() <= 512);
+        if value.is_empty() || is_link {
+            return Ok(());
         }
-        (Err(e), _) => {
-            tracing::debug!("Search task failed: {}", e);
-            GQLError::new(
-                e.to_string(),
-                showtimes_gql_common::GQLErrorCode::TaskSchedulerError,
-            )
-            .extend(|e| {
-                e.set("search", true);
-                e.set("events", false);
-            })
-            .into()
+        Err(async_graphql::InputValueError::custom(
+            "Must be a http or https link, at most 512 characters",
+        ))
+    }
+}
+
+/// Start the transaction of a change
+pub(crate) async fn begin(
+    ctx: &async_graphql::Context<'_>,
+) -> async_graphql::Result<Transaction<'static, Postgres>> {
+    ctx.data_unchecked::<DatabaseShared>()
+        .begin()
+        .await
+        .db_error(GQLErrorCode::InternalServerError)
+}
+
+/// Start collecting the events of a change made by this user
+pub(crate) fn events_by(user: &User) -> Events {
+    Events::new((user.kind != UserKind::Owner).then(|| user.id.to_string()))
+}
+
+/// Get a server, but only if the user has at least this privilege on it
+pub(crate) async fn server_with_privilege(
+    ctx: &async_graphql::Context<'_>,
+    user: &User,
+    id: Ulid,
+    minimum: UserPrivilege,
+) -> async_graphql::Result<Server> {
+    let loader = ctx.data_unchecked::<DataLoader<ServerDataLoader>>();
+    let server = loader.load_one(id).await?.ok_or_else(|| {
+        GQLError::new("Server not found", GQLErrorCode::ServerNotFound)
+            .extend(|e| e.set("id", id.to_string()))
+    })?;
+
+    // Admins and the Owner may manage every server
+    let current = server.owners.iter().find(|o| o.id == user.id);
+    if user.kind != UserKind::User || current.is_some_and(|o| o.privilege >= minimum) {
+        return Ok(server);
+    }
+
+    GQLError::new(
+        "User does not have permission to do this on the server",
+        GQLErrorCode::UserInsufficientPrivilege,
+    )
+    .extend(|e| {
+        e.set("id", id.to_string());
+        e.set("required", minimum.to_string());
+        e.set("is_in_server", current.is_some());
+        if let Some(current) = current {
+            e.set("current", current.privilege.to_string());
         }
-        (_, Err(e)) => {
-            tracing::debug!("Events task failed: {}", e);
-            GQLError::new(
-                e.to_string(),
-                showtimes_gql_common::GQLErrorCode::TaskSchedulerError,
+    })
+    .into()
+}
+
+/// Apply changes to a list of integrations, returns if there is any difference
+pub(crate) fn update_integrations(
+    user: &User,
+    integrations: &mut Vec<IntegrationId>,
+    changes: &[IntegrationInputGQL],
+) -> async_graphql::Result<bool> {
+    let mut any_changes = false;
+
+    for change in changes {
+        let integration = IntegrationId::from(change);
+        // The bot can change everything on FansubDB, so nobody may choose what it changes for them
+        if integration.kind().is_fansubdb()
+            && change.action != IntegrationActionGQL::Remove
+            && user.kind == UserKind::User
+        {
+            return GQLError::new(
+                "Only the bot can link to FansubDB",
+                GQLErrorCode::UserInsufficientPrivilege,
             )
             .extend(|e| {
-                e.set("search", false);
-                e.set("events", true);
+                e.set("id", integration.id());
+                e.set("kind", change.kind);
             })
-            .into()
+            .into();
+        }
+
+        match change.action {
+            IntegrationActionGQL::Add => {
+                if !integrations.contains(&integration) {
+                    integrations.push(integration);
+                    any_changes = true;
+                }
+            }
+            IntegrationActionGQL::Update => {
+                let original = change.original_id.as_deref();
+                let current = integrations
+                    .iter_mut()
+                    .find(|i| Some(i.id()) == original)
+                    .ok_or_else(|| {
+                        GQLError::new("Integration not found", GQLErrorCode::IntegrationNotFound)
+                            .extend(|e| e.set("id", original.unwrap_or_default()))
+                    })?;
+                *current = integration;
+                any_changes = true;
+            }
+            IntegrationActionGQL::Remove => {
+                let count = integrations.len();
+                integrations.retain(|i| *i != integration);
+                any_changes |= integrations.len() != count;
+            }
+        }
+    }
+
+    Ok(any_changes)
+}
+
+/// Check an uploaded image, then store it.
+///
+/// Returns where it is stored and the content.
+pub(crate) async fn store_image(
+    ctx: &async_graphql::Context<'_>,
+    upload: Upload,
+    id: Ulid,
+    name: &str,
+    parent: Option<Ulid>,
+) -> async_graphql::Result<(ImageMetadata, Vec<u8>)> {
+    let read_error = |err: std::io::Error| {
+        GQLError::new(
+            format!("Failed to read image upload: {err}"),
+            GQLErrorCode::IOError,
+        )
+        .extend(|e| e.set("id", id.to_string()))
+    };
+
+    let file = tokio::fs::File::from_std(upload.value(ctx).map_err(read_error)?.content);
+    let (format, content) = read_upload_data(file).await.map_err(read_error)?;
+
+    let image = store_image_content(
+        ctx,
+        content.clone(),
+        id,
+        name,
+        format.as_extension(),
+        parent,
+    )
+    .await?;
+    Ok((image, content))
+}
+
+/// Store an image that is known to be valid
+pub(crate) async fn store_image_content(
+    ctx: &async_graphql::Context<'_>,
+    content: Vec<u8>,
+    id: Ulid,
+    name: &str,
+    extension: &str,
+    parent: Option<Ulid>,
+) -> async_graphql::Result<ImageMetadata> {
+    // Browsers and Discord keep an image for days, so a new one needs another address.
+    // shortcut: the old one stays until its server is deleted, clean them up if they need too much space
+    let version = showtimes_shared::ulid_serializer::default();
+    let filename = format!("{name}-{version}.{extension}");
+    let parent = parent.map(|p| p.to_string());
+
+    ctx.data_unchecked::<Arc<FsPool>>()
+        .file_stream_upload(
+            id,
+            &filename,
+            std::io::Cursor::new(content),
+            parent.as_deref(),
+            Some(FsFileKind::Images),
+        )
+        .await
+        .map_err(|err| {
+            tracing::error!("Failed to store image {filename} of {id}: {err}");
+            GQLError::new("Failed to store the image", GQLErrorCode::ImageUploadError)
+                .extend(|e| e.set("id", id.to_string()))
+        })?;
+
+    Ok(ImageMetadata::new(
+        FsFileKind::Images.to_name(),
+        id,
+        &filename,
+        extension,
+        parent,
+    ))
+}
+
+/// Add the events of projects that leave their collaboration, `is_leaving` tells which ones do
+pub(crate) fn push_collab_left(
+    events: &mut Events,
+    syncs: &[ServerCollaborationSync],
+    is_leaving: impl Fn(&ServerCollaborationSyncTarget) -> bool,
+) {
+    for sync in syncs {
+        let (leaving, staying): (Vec<_>, Vec<_>) =
+            sync.projects.iter().partition(|p| is_leaving(p));
+        for project in leaving {
+            events.push(
+                EventKind::CollaborationDeleted,
+                CollabDeletedEvent::new(sync.id, project, staying.len() < 2),
+            );
         }
     }
 }

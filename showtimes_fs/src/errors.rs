@@ -10,6 +10,8 @@ pub enum FsErrorSource {
     Local,
     /// An S3-compatible error.
     S3,
+    /// The path of a file is not allowed.
+    Path,
 }
 
 impl std::fmt::Display for FsErrorSource {
@@ -17,6 +19,7 @@ impl std::fmt::Display for FsErrorSource {
         match self {
             FsErrorSource::Local => write!(f, "Local"),
             FsErrorSource::S3 => write!(f, "S3"),
+            FsErrorSource::Path => write!(f, "Path"),
         }
     }
 }
@@ -26,6 +29,7 @@ impl std::fmt::Debug for FsErrorSource {
         match self {
             FsErrorSource::Local => write!(f, "FsErrorSource::Local"),
             FsErrorSource::S3 => write!(f, "FsErrorSource::S3"),
+            FsErrorSource::Path => write!(f, "FsErrorSource::Path"),
         }
     }
 }
@@ -72,12 +76,6 @@ impl FsErrorExt for std::io::Error {
 }
 
 impl FsErrorExt for reqwest::Error {
-    fn to_fserror(self, source: FsErrorSource) -> FsError {
-        FsError::new(self.to_string(), source)
-    }
-}
-
-impl FsErrorExt for quick_xml::DeError {
     fn to_fserror(self, source: FsErrorSource) -> FsError {
         FsError::new(self.to_string(), source)
     }

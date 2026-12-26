@@ -45,11 +45,8 @@ impl ImageMetadata {
     /// Create a URL or path to the image
     pub fn as_url(&self) -> String {
         match &self.parent {
-            Some(parent) => format!(
-                "/{}/{}/{}/{}",
-                &self.kind, parent, &self.key, &self.filename
-            ),
-            None => format!("/{}/{}/{}", &self.kind, &self.key, &self.filename),
+            Some(parent) => format!("/{}/{}/{}/{}", self.kind, parent, self.key, self.filename),
+            None => format!("/{}/{}/{}", self.kind, self.key, self.filename),
         }
     }
 }
@@ -134,6 +131,16 @@ impl IntegrationType {
                 | IntegrationType::DiscordUser
                 | IntegrationType::DiscordChannel
                 | IntegrationType::DiscordGuild
+        )
+    }
+
+    /// Check if the integration type is related to FansubDB
+    pub fn is_fansubdb(&self) -> bool {
+        matches!(
+            self,
+            IntegrationType::FansubDB
+                | IntegrationType::FansubDBProject
+                | IntegrationType::FansubDBShows
         )
     }
 

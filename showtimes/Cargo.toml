@@ -11,25 +11,22 @@ description = "The Showtimes API backend for naoTimes. A full-featured group man
 
 [dependencies]
 # Essentials
-anyhow.workspace = true
+color-eyre.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-urlencoding.workspace = true
+jiff.workspace = true
 uuid.workspace = true
-ahash.workspace = true
+aws-lc-rs.workspace = true
 
 # Async/Tokio
 tokio.workspace = true
-tokio-cron-scheduler.workspace = true
 futures-util.workspace = true
+tokio-util.workspace = true
 
 # Web server
 axum.workspace = true
-axum-extra.workspace = true
 async-graphql-axum.workspace = true
 tower-http.workspace = true
-tower-service.workspace = true
-tower-layer.workspace = true
 reqwest.workspace = true
 
 # Database
@@ -51,5 +48,8 @@ showtimes-gql-mutations = { path = "../showtimes_gql/mutations" }
 showtimes-gql-subscriptions = { path = "../showtimes_gql/subscriptions" }
 showtimes-metadata = { path = "../showtimes_metadata" }
 showtimes-rss = { path = "../showtimes_rss" }
-showtimes-search = { path = "../showtimes_search" }
 showtimes-session = { path = "../showtimes_session" }
+
+[dev-dependencies]
+sqlx.workspace = true
+toml.workspace = true

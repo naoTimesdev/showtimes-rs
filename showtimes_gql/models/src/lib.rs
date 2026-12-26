@@ -3,6 +3,7 @@
 
 pub mod collaborations;
 pub mod common;
+pub mod news;
 pub mod projects;
 pub mod rss;
 pub mod search;

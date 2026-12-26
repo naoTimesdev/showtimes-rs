@@ -7,6 +7,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 const BASE_URL: &str = "https://discord.com/api/v10";
+/// What we ask for. After adding one here, everyone is asked to connect Discord again.
+const SCOPES: &str = "identify email guilds guilds.members.read";
+
+/// If a user allowed everything that we ask for now
+pub fn has_every_scope(granted: &[String]) -> bool {
+    SCOPES
+        .split(' ')
+        .all(|scope| granted.iter().any(|granted| granted == scope))
+}
 
 /// The Discord token received when exchanging code
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,11 +80,37 @@ pub struct DiscordPartialGuild {
     pub features: Vec<String>,
 }
 
+/// A text channel of a guild
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscordChannel {
+    /// The ID of the channel
+    pub id: String,
+    /// The name, without the `#`
+    pub name: String,
+    /// The category that it is in
+    pub category: Option<String>,
+}
+
+/// Someone in a guild
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscordMember {
+    /// The ID of the user
+    pub id: String,
+    /// The name of the account
+    pub username: String,
+    /// What they are called in the guild, if it is something else
+    pub nickname: Option<String>,
+    /// The avatar of the user
+    pub avatar: Option<String>,
+}
+
 /// The main Discord client for OAuth2 purpose
 #[derive(Clone)]
 pub struct DiscordClient {
     client_id: String,
     client_secret: String,
+    bot_token: Option<String>,
+    base_url: String,
     client: Arc<reqwest::Client>,
 }
 
@@ -114,7 +149,6 @@ impl DiscordClient {
                 env!("CARGO_PKG_VERSION")
             ))
             .http2_adaptive_window(true)
-            .use_rustls_tls()
             .build()
             .expect("Failed to build reqwest client for Discord OAuth2");
 
@@ -122,7 +156,36 @@ impl DiscordClient {
             client: Arc::new(client),
             client_id: client_id.into(),
             client_secret: client_secret.into(),
+            bot_token: None,
+            base_url: BASE_URL.to_string(),
         }
+    }
+
+    /// The bot can see and do more in a guild than a user can through us
+    pub fn with_bot_token(mut self, token: Option<String>) -> Self {
+        self.bot_token = token.filter(|token| !token.is_empty());
+        self
+    }
+
+    /// Use another server instead of Discord, for tests
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// The page of Discord where a user allows us to know who they are
+    pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> String {
+        let query = [
+            ("client_id", self.client_id.as_str()),
+            ("redirect_uri", redirect_uri),
+            ("response_type", "code"),
+            ("scope", SCOPES),
+            ("state", state),
+            ("prompt", "consent"),
+        ];
+        reqwest::Url::parse_with_params("https://discord.com/oauth2/authorize", query)
+            .expect("the address is valid")
+            .into()
     }
 
     /// Exchange code received from callback with proper OAuth2 token
@@ -133,7 +196,7 @@ impl DiscordClient {
     ) -> Result<DiscordToken, DiscordClientError> {
         let res = self
             .client
-            .post(format!("{BASE_URL}/oauth2/token"))
+            .post(format!("{}/oauth2/token", self.base_url))
             .header("Content-Type", "application/x-www-form-urlencoded")
             .form(&[
                 ("client_id", &self.client_id),
@@ -148,12 +211,7 @@ impl DiscordClient {
 
         let raw_resp = res.text().await.map_err(DiscordClientError::Reqwest)?;
 
-        serde_json::from_str::<DiscordToken>(&raw_resp).map_err(|e| {
-            println!("Error: {e:?}");
-            println!("Body: {raw_resp:?}");
-
-            DiscordClientError::Serde(e)
-        })
+        serde_json::from_str(&raw_resp).map_err(DiscordClientError::Serde)
     }
 
     /// Refresh the access token with a new one via refresh token grant type
@@ -163,7 +221,7 @@ impl DiscordClient {
     ) -> Result<DiscordToken, reqwest::Error> {
         let res = self
             .client
-            .post(format!("{BASE_URL}/oauth2/token"))
+            .post(format!("{}/oauth2/token", self.base_url))
             .header("Content-Type", "application/x-www-form-urlencoded")
             .form(&[
                 ("client_id", &self.client_id),
@@ -181,7 +239,7 @@ impl DiscordClient {
     pub async fn get_user(&self, token: impl Into<String>) -> Result<DiscordUser, reqwest::Error> {
         let res = self
             .client
-            .get(format!("{BASE_URL}/users/@me"))
+            .get(format!("{}/users/@me", self.base_url))
             .header("Authorization", format!("Bearer {}", token.into()))
             .send()
             .await?;
@@ -196,11 +254,141 @@ impl DiscordClient {
     ) -> Result<Vec<DiscordPartialGuild>, reqwest::Error> {
         let res = self
             .client
-            .get(format!("{BASE_URL}/users/@me/guilds"))
+            .get(format!("{}/users/@me/guilds", self.base_url))
             .header("Authorization", format!("Bearer {}", token.into()))
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
 
         res.json().await
+    }
+
+    /// Ask something about a guild as the bot, `None` without a bot token
+    fn as_bot(
+        &self,
+        method: reqwest::Method,
+        guild: &str,
+        what: &str,
+    ) -> Option<reqwest::RequestBuilder> {
+        let token = self.bot_token.as_ref()?;
+        // It becomes a part of the address
+        let guild: u64 = guild.parse().ok()?;
+        let url = format!("{}/guilds/{guild}/{what}", self.base_url);
+        let request = self.client.request(method, url);
+        Some(
+            request
+                .header("Authorization", format!("Bot {token}"))
+                .timeout(std::time::Duration::from_secs(10)),
+        )
+    }
+
+    /// The channels that the bot can write in, in the order of Discord. `None` without a bot token.
+    pub async fn get_text_channels(
+        &self,
+        guild: &str,
+    ) -> Result<Option<Vec<DiscordChannel>>, reqwest::Error> {
+        #[derive(Deserialize)]
+        struct Channel {
+            id: String,
+            #[serde(rename = "type")]
+            kind: u8,
+            name: String,
+            #[serde(default)]
+            position: i64,
+            parent_id: Option<String>,
+        }
+
+        let Some(request) = self.as_bot(reqwest::Method::GET, guild, "channels") else {
+            return Ok(None);
+        };
+        let channels: Vec<Channel> = request.send().await?.error_for_status()?.json().await?;
+        let mut found: Vec<_> = channels
+            .iter()
+            // Text and announcements
+            .filter(|channel| matches!(channel.kind, 0 | 5))
+            .map(|channel| {
+                let parent = channel.parent_id.as_ref();
+                let category = parent.and_then(|id| channels.iter().find(|c| c.id == *id));
+                (category, channel)
+            })
+            .collect();
+        // Those without a category come first
+        found.sort_by_key(|(category, channel)| (category.map(|c| c.position), channel.position));
+
+        let found = found.into_iter().map(|(category, channel)| DiscordChannel {
+            id: channel.id.clone(),
+            name: channel.name.clone(),
+            category: category.map(|category| category.name.clone()),
+        });
+        Ok(Some(found.collect()))
+    }
+
+    /// People whose username or nickname starts with this, without bots. `None` without a bot token.
+    ///
+    /// Unlike listing all of them, Discord allows this without the members intent.
+    pub async fn search_members(
+        &self,
+        guild: &str,
+        name: &str,
+    ) -> Result<Option<Vec<DiscordMember>>, reqwest::Error> {
+        #[derive(Deserialize)]
+        struct User {
+            id: String,
+            username: String,
+            global_name: Option<String>,
+            avatar: Option<String>,
+            #[serde(default)]
+            bot: bool,
+        }
+        #[derive(Deserialize)]
+        struct Member {
+            user: User,
+            nick: Option<String>,
+        }
+
+        let Some(request) = self.as_bot(reqwest::Method::GET, guild, "members/search") else {
+            return Ok(None);
+        };
+        let request = request.query(&[("query", name), ("limit", "20")]);
+        let members: Vec<Member> = request.send().await?.error_for_status()?.json().await?;
+        let found =
+            members
+                .into_iter()
+                .filter(|member| !member.user.bot)
+                .map(|Member { user, nick }| DiscordMember {
+                    nickname: nick
+                        .or(user.global_name)
+                        .filter(|name| *name != user.username),
+                    id: user.id,
+                    username: user.username,
+                    avatar: user.avatar,
+                });
+        Ok(Some(found.collect()))
+    }
+
+    /// Create a role that everyone can mention and get its ID. `None` without a bot token.
+    pub async fn create_role(
+        &self,
+        guild: &str,
+        name: &str,
+        color: u32,
+    ) -> Result<Option<String>, reqwest::Error> {
+        #[derive(Deserialize)]
+        struct Role {
+            id: String,
+        }
+
+        let Some(request) = self.as_bot(reqwest::Method::POST, guild, "roles") else {
+            return Ok(None);
+        };
+        // Without `permissions` it would get those that everyone has
+        let role = serde_json::json!({
+            "name": name.chars().take(100).collect::<String>(),
+            "color": color,
+            "mentionable": true,
+            "permissions": "0",
+        });
+        let response = request.json(&role).send().await?.error_for_status()?;
+        Ok(Some(response.json::<Role>().await?.id))
     }
 }

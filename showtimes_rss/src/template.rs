@@ -8,7 +8,8 @@ use nom::{
     IResult, Parser,
     branch::alt,
     bytes::complete::tag,
-    character::complete::{alphanumeric1, digit1},
+    bytes::complete::{take, take_while1},
+    character::complete::digit1,
     combinator::{map, map_res, value},
     multi::many0,
     sequence::delimited,
@@ -36,14 +37,13 @@ fn throw_nom_error(error: nom::Err<nom::error::Error<&str>>) -> TemplateError {
     // clone the error to avoid lifetime issues
     match &error {
         nom::Err::Error(e) | nom::Err::Failure(e) => {
-            // get like 64 bytes of data to show in the error message
+            // get like 64 characters of data to show in the error message
             let str_data = if let nom::Err::Error(_) = &error {
                 "Error"
             } else {
                 "Failure"
             };
-            let data = e.input;
-            let data = if data.len() > 64 { &data[..64] } else { data };
+            let data: String = e.input.chars().take(64).collect();
 
             TemplateError::NomError(format!("{}: {:?}, data: {:?}", str_data, e.code, data))
         }
@@ -127,17 +127,22 @@ fn take_until0_multiple<'a>(
 ///
 /// To escape use `{{` and `}}`
 pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, TemplateError> {
-    fn parse_template_token_other(input: &str) -> IResult<&str, Template> {
+    /// The names of the fields, some of them have an underscore
+    fn field_name(input: &str) -> IResult<&str, &str> {
+        take_while1(|c: char| c.is_ascii_alphanumeric() || c == '_').parse(input)
+    }
+
+    fn parse_template_token_other(input: &str) -> IResult<&str, Template<'_>> {
         alt((
             map_res(digit1, |s: &str| s.parse().map(Template::Indexed)),
-            map(alphanumeric1, Template::Named),
+            map(field_name, Template::Named),
         ))
         .parse(input)
     }
 
-    fn parse_template_token(input: &str) -> IResult<&str, Template> {
+    fn parse_template_token(input: &str) -> IResult<&str, Template<'_>> {
         let (rest, token) =
-            alt((tag("{}"), delimited(tag("{"), alphanumeric1, tag("}")))).parse(input)?;
+            alt((tag("{}"), delimited(tag("{"), field_name, tag("}")))).parse(input)?;
 
         if token == "{}" {
             Ok((rest, Template::Empty))
@@ -148,19 +153,24 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
         }
     }
 
-    fn map_template(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_template(input: &str) -> IResult<&str, TemplateToken<'_>> {
         map(parse_template_token, TemplateToken::Template).parse(input)
     }
 
-    fn map_escaped_open(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_escaped_open(input: &str) -> IResult<&str, TemplateToken<'_>> {
         value(TemplateToken::Escaped('{'), tag("{{")).parse(input)
     }
 
-    fn map_escaped_close(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_escaped_close(input: &str) -> IResult<&str, TemplateToken<'_>> {
         value(TemplateToken::Escaped('}'), tag("}}")).parse(input)
     }
 
-    fn map_standard(input: &str) -> IResult<&str, TemplateToken> {
+    /// A `{` or `}` that is not part of a template is just text
+    fn map_lonely(input: &str) -> IResult<&str, TemplateToken<'_>> {
+        map(take(1usize), TemplateToken::Standard).parse(input)
+    }
+
+    fn map_standard(input: &str) -> IResult<&str, TemplateToken<'_>> {
         map(
             take_until0_multiple(&["{", "}", "{{", "}}"]),
             TemplateToken::Standard,
@@ -168,7 +178,7 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
         .parse(input)
     }
 
-    fn map_template_token(input: &str) -> IResult<&str, TemplateToken> {
+    fn map_template_token(input: &str) -> IResult<&str, TemplateToken<'_>> {
         if input.is_empty() {
             // Do this so many0 will stop
             return Err(nom::Err::Error(nom::error::Error::new(
@@ -177,18 +187,22 @@ pub fn parse_template(text_template: &str) -> Result<Vec<TemplateToken<'_>>, Tem
             )));
         }
 
-        let (rest, token) = alt((
-            map_escaped_open,
-            map_escaped_close,
-            map_template,
-            map_standard,
-        ))
-        .parse(input)?;
+        let (rest, token) = if input.starts_with(['{', '}']) {
+            alt((
+                map_escaped_open,
+                map_escaped_close,
+                map_template,
+                map_lonely,
+            ))
+            .parse(input)?
+        } else {
+            map_standard(input)?
+        };
 
         Ok((rest, token))
     }
 
-    fn internal_parser(input: &str) -> IResult<&str, Vec<TemplateToken>> {
+    fn internal_parser(input: &str) -> IResult<&str, Vec<TemplateToken<'_>>> {
         many0(map_template_token).parse(input)
     }
 
@@ -360,6 +374,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn errors_do_not_cut_characters() {
+        // The 64th byte is in the middle of a character
+        let input = format!("{{{}", "あ".repeat(40));
+        let error = nom::error::Error::new(input.as_str(), nom::error::ErrorKind::Char);
+        let error = throw_nom_error(nom::Err::Error(error));
+        assert!(error.to_string().contains("ああ"));
+    }
+
+    #[test]
     fn test_parse_template() {
         let parsed = parse_template(
             "This is a nice and {{escaped}} other {} empty then {0} indexed {syntax} final key",
@@ -382,6 +405,15 @@ mod tests {
                 TemplateToken::Standard(" final key"),
             ]
         );
+    }
+
+    #[test]
+    fn names_with_underscores_and_lonely_brackets() {
+        let kwargs = BTreeMap::from([("media_thumbnail".to_string(), "a.png")]);
+        let format = |text| format_text(text, &[], &kwargs).unwrap();
+        assert_eq!(format("{media_thumbnail}"), "a.png");
+        assert_eq!(format("{no_field} :{ } {a b}"), "{no_field} :{ } {a b}");
+        assert_eq!(format("}{media_thumbnail}{"), "}a.png{");
     }
 
     #[test]

@@ -1,0 +1,132 @@
+# 03 - Changes
+
+What changed, was replaced or was removed. Newest phase last.
+
+## Phase 0
+
+- Added `AGENTS.md` (loaded by Claude Code through `CLAUDE.md`) and this `docs/` folder.
+
+## Phase 1
+
+### Dependencies
+
+| Before | Now | Why |
+|---|---|---|
+| Own `async-graphql` fork | Upstream `async-graphql` 8.0.0-rc.5, pinned to a commit | The fork only changed the hash map returned by data loaders. Types need a written out `name`: this version turns `UserGQL` into `UserGql` |
+| `jwt-lc-rs` | `jsonwebtoken` 12 with `aws-lc-rs` in FIPS mode | Maintained upstream, and it compiles with current toolchains |
+| `ahash` | The standard `HashMap` | Only needed because of the fork |
+| `image` | `gambaran`, with only AVIF, GIF, JPEG, JPEG XL, PNG and WebP | Our own decoder. Images can be AVIF and JPEG XL now |
+| `anyhow` | `color-eyre` | Better error reports |
+| `reqwest` 0.12, `redis` 0.32, `rusty-s3` 0.7, `feed-rs` 2, `htmd` 0.2, `ulid` 1, `toml` 0.8 | Their latest versions | `ring` and the second TLS stack are gone |
+| `axum-extra`, `tower-layer`, `tower-service`, `urlencoding`, `serde_repr`, `quick-xml`, `tokio-cron-scheduler` | A few lines, or crates that were already there | Fewer crates |
+
+- The poster color comes from a copy of at most 256x256 pixels, instead of from every pixel.
+- `showtimes_fansubdb`, `showtimes_i18n` and `showtimes_webhooks` are not built: nothing uses them. Their files are kept.
+- The connection to Valkey is restored by itself. Restarting Valkey used to break logins until the server restarted.
+- Every GraphQL request is limited in size, not only uploads that announce their size.
+- Signing with `ES256K` (`mode = "es256k1"`) is gone: `jsonwebtoken` does not support it.
+- Development builds no longer use LTO, and skip debug info for dependencies. They are much faster to build.
+- The minimum Rust version is now 1.95, and building on x86-64 needs `nasm`.
+
+### Storage
+
+| Before | Now |
+|---|---|
+| MongoDB, one handler struct for each collection | PostgreSQL, plain query functions. See [02](02-database.md) |
+| ClickHouse event log, written after the change | `events` and `rss_entries`, written in the same transaction |
+| Meilisearch mirror (`showtimes_search`, `SearchModel` derive) | Removed. Search uses a trigram index on titles and aliases |
+| `showtimes_gql/paginator` | Removed. Paging is part of `showtimes_db` |
+| Sessions and RSS behind a global lock | A shared connection without a lock |
+| `tokio-cron-scheduler` | A timer for each of the two RSS jobs. At most 16 feeds are fetched at once |
+
+- Statistics are counted by the database.
+- The mutations went from about 7,450 to 4,320 lines, mostly search mirroring and repeated permission checks.
+- `[database] mongodb` is now `postgres`. The `[search]` and `[events]` sections of `config.toml` are gone.
+- `compose.yaml` starts PostgreSQL, Valkey and the server, and keeps their data in a local folder. The port, the login
+  of the database and the folder are set in `.env`, see `.env.example`.
+- `SHOWTIMES_HOST`, `SHOWTIMES_PORT`, `SHOWTIMES_POSTGRES` and `SHOWTIMES_REDIS` replace what `config.toml` says.
+- CI in `.github/workflows/ci.yml` checks the formatting, clippy and all tests. Once they pass, and a container with the
+  image starts, it publishes `ghcr.io/naotimesdev/showtimes-rs`. See [05](05-staging-and-cutover.md#images).
+- The old `showtimes_migrate` is gone, the import of phase 3 replaces it.
+- `showtimes_gql/mutations/tests/api.rs` tests permissions, collaborations and deletes through the API.
+
+## Phase 2: accounts and API additions
+
+- Accounts with an email and password, and connecting, merging and disconnecting Discord. See
+  [09](09-accounts-and-login.md).
+- Logging in with Discord fills in a missing email.
+- Passkeys, as another way to log in.
+- Discord tokens are encrypted in PostgreSQL, and Valkey only has hashes of session tokens. See
+  [02](02-database.md#secrets).
+- New settings: `encryption_key` for that, `ui_url` for logins, passkeys and the links in emails, and the optional
+  `trusted_proxy` and `[email]`.
+- Two new crates: `argon2` for passwords and `lettre` for emails. Passkeys are checked in
+  `showtimes_session/src/passkey.rs` with AWS-LC, which is there already: `webauthn-rs` brings 93 crates, mostly a second
+  crypto stack to check the brand of a device.
+- Staff can mark their own role as done, and the QC can release, like the bot allows today.
+- Members of a server can be managed, and the bot can find servers and people by their Discord ID.
+
+## Phase 3: importer
+
+- `showtimes import-legacy` and `showtimes import-rss` bring the old data over. How to use them is in
+  [05](05-staging-and-cutover.md), the code is in `showtimes/src/import`.
+- They are part of the server binary, so they use its `config.toml` and add no crates. The files of `mongodump` are read
+  directly, folders and archives, so nothing here can connect to MongoDB.
+- The images for servers and projects without their own are stored when the server starts, and served at `/invalids`.
+- A post counts as sent when its ID or its link is known. The old bot only remembered links.
+- `tools/backup_fsrss.py` of the bot also saves the links of posts that were sent already.
+
+## Finer project events
+
+- One event for each thing that changes in a project, instead of one with everything before and after. They are found in
+  one place, `ProjectChange::find_all`, by comparing the project before and after a mutation. So a mutation cannot
+  forget one, and saving something that is the same already makes none.
+- What it looks like in the API is in [06](06-api-changes.md).
+
+## Phase 4: bot port
+
+What the server got for it, the bot has its own docs:
+
+- Only the owner of a Discord server can link it to Showtimes, and only the bot can link to FansubDB.
+- The feeds and the open collaboration invites of a server can be listed.
+- A preview of a feed works before there is a new post, and shows what templates can use.
+- The QC can explain a delay, and staff can make silent changes, like the bot allows today.
+
+## Phase 5: UI
+
+In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](07-ui-backlog.md).
+
+| Before | Now |
+|---|---|
+| Nuxt 3, Tailwind 3, `radix-vue` | Nuxt 4 with its `app/` folder, Tailwind 4, `reka-ui` |
+| Apollo and types written by hand | One small request function, with types and checks from `schema.graphql` (`gql.tada`) |
+| Meilisearch for the embed | The API, asked by the server of the UI |
+| ESLint and Prettier | oxlint and oxfmt |
+| Bun and Yarn | pnpm, and Node to run it |
+
+- It has a look of its own: sections in panels, the pink of the logo for the main button, the current page and progress,
+  and the poster behind the title of a project. The embed looks the same as before.
+- The dashboard opens on the projects, with the roles of the current episode and the release right there. A release can be
+  undone from the notice that follows.
+- Many episodes, or all positions of a project with one entry, can be changed at once: progress, releases and delays,
+  finished and unfinished together. It is saved with one request, and the bot sends one message for it.
+- Managers have a page with every collaboration of their server, and the invites that wait for an answer.
+- The newest entry of a feed is shown before the feed is added, and the embed next to its code.
+- The front page starts with the numbers of the projects. The newest news are above it until they are read, and
+  all of them have a page.
+- A game, visual novel, film, OVA or book with only one entry has a page without episodes: one list of what is to do
+  and who does it. With a second entry it becomes a list like the others.
+- An episode can have a title, which is shown instead of its number.
+- A release can have a link, which is in its announcement and on the page of the project.
+- The login is in cookies that no script can read, and the server renews it. A login of Discord only counts in the
+  browser that started it.
+- The server has the error codes `1027` and `1028` for linking a Discord server. The `reason` that was meant for this never
+  arrived, because the name of the code replaced it.
+- The database has what each user allowed at Discord (`users.discord_scopes`). When we ask for more later, they are told
+  to connect it again.
+- With the token of the bot in the config, channels are chosen by name instead of typing an ID, and a new project can get
+  its own Discord role. The legacy UI asked the bot for this.
+- API keys have a name and a date, and can be deleted without knowing the key.
+- News for the dashboard are in the database (`news`) and written by admins. In the legacy UI they were a part of its
+  code.
+- People are found by their name on Discord when they are added, with the token of the bot.

@@ -1,13 +1,35 @@
-//! A collection of event executor functions for querying events from ClickHouse
+//! A collection of event executor functions for querying saved events
 
 use async_graphql::OutputType;
-use serde::{Serialize, de::DeserializeOwned};
-use showtimes_gql_common::{GQLErrorCode, UlidGQL, errors::GQLError, queries::ServerQueryUser};
+use serde::de::DeserializeOwned;
+use showtimes_db::DatabaseShared;
+use showtimes_gql_common::{DbErrorExt, GQLErrorCode, UlidGQL, queries::ServerQueryUser};
 
 use showtimes_gql_events_models::{
     prelude::{EventGQL, QueryNew},
     rss::RSSEventGQL,
 };
+
+async fn query<O, T>(
+    ctx: &async_graphql::Context<'_>,
+    id: UlidGQL,
+    kind: showtimes_events::m::EventKind,
+    convert: impl Fn(&O) -> T,
+) -> async_graphql::Result<Vec<EventGQL<T>>>
+where
+    O: DeserializeOwned,
+    T: OutputType,
+{
+    let db = ctx.data_unchecked::<DatabaseShared>();
+    let events = showtimes_events::find_after::<O>(db, kind, *id, None)
+        .await
+        .db_error(GQLErrorCode::EventAdvanceFailure)?;
+
+    Ok(events
+        .iter()
+        .map(|event| EventGQL::from_event(event, convert(event.data())))
+        .collect())
+}
 
 pub(crate) async fn query_events<O, T>(
     ctx: &async_graphql::Context<'_>,
@@ -15,40 +37,10 @@ pub(crate) async fn query_events<O, T>(
     kind: showtimes_events::m::EventKind,
 ) -> async_graphql::Result<Vec<EventGQL<T>>>
 where
-    O: Serialize + DeserializeOwned + Send + Sync + Clone + Unpin + std::fmt::Debug + 'static,
-    T: for<'target> From<&'target O> + OutputType + 'static,
+    O: DeserializeOwned,
+    T: for<'target> From<&'target O> + OutputType,
 {
-    let query_stream = ctx.data_unchecked::<showtimes_events::SharedSHClickHouse>();
-
-    let mut stream = query_stream.query::<O>(kind).start_after(*id);
-    let mut results: Vec<EventGQL<T>> = Vec::new();
-
-    while !stream.is_exhausted() {
-        let event_batch = stream.advance().await.map_err(|err| {
-            GQLError::new(
-                format!("Failed querying data from query stream: {}", kind.to_name(),),
-                GQLErrorCode::EventAdvanceFailure,
-            )
-            .extend(|e| {
-                e.set("id", id.to_string());
-                e.set("kind", kind.to_name());
-                e.set("original", format!("{err}"));
-            })
-        })?;
-
-        results.extend(event_batch.into_iter().map(|event| {
-            let inner = T::from(event.data());
-            EventGQL::new(
-                event.id(),
-                inner,
-                event.kind().into(),
-                event.actor().map(|a| a.to_string()),
-                event.timestamp(),
-            )
-        }));
-    }
-
-    Ok(results)
+    query(ctx, id, kind, |data: &O| T::from(data)).await
 }
 
 pub(crate) async fn query_events_with_user<O, T>(
@@ -57,45 +49,11 @@ pub(crate) async fn query_events_with_user<O, T>(
     kind: showtimes_events::m::EventKind,
 ) -> async_graphql::Result<Vec<EventGQL<T>>>
 where
-    O: Serialize + DeserializeOwned + Send + Sync + Clone + Unpin + std::fmt::Debug + 'static,
-    T: QueryNew<O> + OutputType + 'static,
+    O: DeserializeOwned,
+    T: QueryNew<O> + OutputType,
 {
-    let user = ctx.data_unchecked::<showtimes_db::m::User>();
-    let query_stream = ctx.data_unchecked::<showtimes_events::SharedSHClickHouse>();
-
-    let mut stream = query_stream.query::<O>(kind).start_after(*id);
-    let mut results: Vec<EventGQL<T>> = Vec::new();
-
-    let user_query: ServerQueryUser = user.into();
-
-    while !stream.is_exhausted() {
-        let event_batch = stream.advance().await.map_err(|err| {
-            GQLError::new(
-                format!("Failed querying data from query stream: {}", kind.to_name(),),
-                GQLErrorCode::EventAdvanceFailure,
-            )
-            .extend(|e| {
-                e.set("id", id.to_string());
-                e.set("kind", kind.to_name());
-                e.set("original", format!("{err}"));
-                e.set("user", user_query.id().to_string());
-                e.set("user_kind", user_query.kind().to_name());
-            })
-        })?;
-
-        results.extend(event_batch.into_iter().map(|event| {
-            let inner = T::new(event.data(), user_query);
-            EventGQL::new(
-                event.id(),
-                inner,
-                event.kind().into(),
-                event.actor().map(|a| a.to_string()),
-                event.timestamp(),
-            )
-        }));
-    }
-
-    Ok(results)
+    let user = ServerQueryUser::from(ctx.data_unchecked::<showtimes_db::m::User>());
+    query(ctx, id, kind, |data: &O| T::new(data, user)).await
 }
 
 pub(crate) async fn query_rss_events(
@@ -103,29 +61,10 @@ pub(crate) async fn query_rss_events(
     feed_id: UlidGQL,
     id: UlidGQL,
 ) -> async_graphql::Result<Vec<RSSEventGQL>> {
-    let query_stream = ctx.data_unchecked::<showtimes_events::SharedSHClickHouse>();
+    let db = ctx.data_unchecked::<DatabaseShared>();
+    let events = showtimes_events::find_rss_after(db, Some(*feed_id), *id, None)
+        .await
+        .db_error(GQLErrorCode::EventRSSAdvanceFailure)?;
 
-    let mut stream = query_stream.query_rss(*feed_id).start_after(*id);
-    let mut results: Vec<RSSEventGQL> = Vec::new();
-
-    while !stream.is_exhausted() {
-        let event_batch = stream.advance().await.map_err(|err| {
-            GQLError::new(
-                format!(
-                    "Failed querying data from RSS query stream: {}",
-                    feed_id.to_string()
-                ),
-                GQLErrorCode::EventRSSAdvanceFailure,
-            )
-            .extend(|e| {
-                e.set("id", id.to_string());
-                e.set("feed_id", feed_id.to_string());
-                e.set("original", format!("{err}"));
-            })
-        })?;
-
-        results.extend(event_batch.into_iter().map(RSSEventGQL::from));
-    }
-
-    Ok(results)
+    Ok(events.into_iter().map(RSSEventGQL::from).collect())
 }

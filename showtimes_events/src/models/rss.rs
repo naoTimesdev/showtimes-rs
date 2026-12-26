@@ -2,42 +2,25 @@
 //!
 //! This is custom made and not related to the other events model.
 
-use super::{deserialize_ulid, serialize_ulid};
-use clickhouse::Row;
-use serde::{Deserialize, Serialize};
 use showtimes_rss::{FeedEntry, FeedEntryCloned, FeedValue, transform_to_cloned_feed};
-use std::fmt::Debug;
 
 /// The event structure that is broadcasted and stored
-#[derive(Clone, Debug, Row, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct RSSEvent {
     /// The ID of the event, this is randomly generated
-    #[serde(
-        deserialize_with = "deserialize_ulid",
-        serialize_with = "serialize_ulid"
-    )]
-    id: showtimes_shared::ulid::Ulid,
+    pub(crate) id: showtimes_shared::ulid::Ulid,
     /// The Feed ID associated with this event
-    #[serde(
-        deserialize_with = "deserialize_ulid",
-        serialize_with = "serialize_ulid"
-    )]
-    feed_id: showtimes_shared::ulid::Ulid,
+    pub(crate) feed_id: showtimes_shared::ulid::Ulid,
     /// The Server ID associated with this event
-    #[serde(
-        deserialize_with = "deserialize_ulid",
-        serialize_with = "serialize_ulid"
-    )]
-    server_id: showtimes_shared::ulid::Ulid,
+    pub(crate) server_id: showtimes_shared::ulid::Ulid,
     /// The hash ID of the entry
     ///
     /// This is not the actual hash, but rather the ID or URL of the entry.
-    hash: String,
-    /// The event data itself, on Clickhouse this will be stored as a string
-    entries: FeedEntryCloned,
+    pub(crate) hash: String,
+    /// The event data itself
+    pub(crate) entries: FeedEntryCloned,
     /// The timestamp of the event
-    #[serde(with = "super::timestamp")]
-    timestamp: jiff::Timestamp,
+    pub(crate) timestamp: jiff::Timestamp,
 }
 
 impl RSSEvent {

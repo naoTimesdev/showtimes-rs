@@ -4,7 +4,7 @@
 
 use std::sync::LazyLock;
 
-use htmd::HtmlToMarkdown;
+use htmd::{Element, HtmlToMarkdown, element_handler::Handlers};
 use pulldown_cmark::Options;
 
 /// The following markdown options are enabled based on what Discord supports.
@@ -24,6 +24,7 @@ pub(crate) fn expand_url(url: &str, base_url: &url::Url) -> Result<String, url::
 /// Convert HTML to markdown
 pub fn html_to_markdown(html: &str, base_url: &url::Url) -> Result<String, std::io::Error> {
     let base_url = base_url.clone();
+    let link_base = base_url.clone();
     let converter = HtmlToMarkdown::builder()
         .options(htmd::options::Options {
             hr_style: htmd::options::HrStyle::Dashes,
@@ -32,66 +33,33 @@ pub fn html_to_markdown(html: &str, base_url: &url::Url) -> Result<String, std::
             ..Default::default()
         })
         .skip_tags(vec!["script", "style"])
-        .add_handler(vec!["a", "img"], move |el: htmd::Element| {
-            let mut attrs = el.attrs.iter();
-            let src = attrs.find(|&attr| format!("{:?}", attr.name.expanded()) == "src");
-            let alt = attrs.find(|&attr| format!("{:?}", attr.name.expanded()) == "alt");
-            let href = attrs.find(|&attr| format!("{:?}", attr.name.expanded()) == "href");
-            let title = attrs.find(|&attr| format!("{:?}", attr.name.expanded()) == "title");
-
-            match el.tag {
-                "img" => match (src, alt) {
-                    (Some(src), Some(alt)) => {
-                        let src = src.value.to_string();
-                        let alt = alt.value.to_string();
-
-                        let expand_src = expand_url(&src, &base_url).unwrap_or(src);
-
-                        if let Some(title) = title {
-                            let title = title.value.to_string();
-                            Some(format!("![{alt}]({expand_src} \"{title}\")"))
-                        } else {
-                            Some(format!("![{alt}]({expand_src})"))
-                        }
-                    }
-                    (Some(src), None) => {
-                        let src = src.value.to_string();
-
-                        let expand_src = expand_url(&src, &base_url).unwrap_or(src);
-
-                        if let Some(title) = title {
-                            let title = title.value.to_string();
-                            Some(format!("![]({expand_src} \"{title}\")"))
-                        } else {
-                            Some(format!("![]({expand_src})"))
-                        }
-                    }
-                    _ => None,
-                },
-                "a" => match (href, title) {
-                    (Some(href), Some(title)) => {
-                        let href = href.value.to_string();
-                        let title = title.value.to_string();
-
-                        let expand_href = expand_url(&href, &base_url).unwrap_or(href);
-
-                        Some(format!("[{title}]({expand_href})"))
-                    }
-                    (Some(href), None) => {
-                        let href = href.value.to_string();
-                        let content = el.content;
-
-                        let expand_href = expand_url(&href, &base_url).unwrap_or(href);
-
-                        Some(format!("[{content}]({expand_href})"))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            }
+        .add_handler(vec!["a"], move |handlers: &dyn Handlers, el: &Element| {
+            let Some(href) = el.node.attr("href") else {
+                return handlers.fallback(el);
+            };
+            let href = expand_url(&href, &link_base).unwrap_or_else(|_| href.to_string());
+            let content = handlers.walk_children_content(el.node, el.context);
+            Some(format!("[{}]({href})", content.trim()).into())
         })
-        .add_handler(vec!["svg"], |_: htmd::Element| {
-            Some("[SVG Image]".to_string())
+        .add_handler(vec!["img"], move |_: &dyn Handlers, el: &Element| {
+            let src = el.node.attr("src")?;
+            let src = expand_url(&src, &base_url).unwrap_or_else(|_| src.to_string());
+            let alt = el.node.attr("alt").map(|alt| alt.to_string());
+            let title = el
+                .node
+                .attr("title")
+                .map(|title| format!(" \"{}\"", &*title));
+            Some(
+                format!(
+                    "![{}]({src}{})",
+                    alt.unwrap_or_default(),
+                    title.unwrap_or_default()
+                )
+                .into(),
+            )
+        })
+        .add_handler(vec!["svg"], |_: &dyn Handlers, _: &Element| {
+            Some("[SVG Image]".into())
         })
         .build();
 
@@ -213,5 +181,24 @@ mod tests {
 
         let text = markdown_to_text(markdown);
         assert_eq!(text, "Hello world!");
+    }
+
+    #[test]
+    fn test_html_links_and_images() {
+        let base = url::Url::parse("https://example.com/feed/").unwrap();
+        let convert = |html: &str| html_to_markdown(html, &base).unwrap();
+
+        assert_eq!(
+            convert(r#"<p>See <a title="T" href="/post"><b>this</b></a></p>"#),
+            "See [**this**](https://example.com/post)"
+        );
+        assert_eq!(
+            convert(r#"<img title="T" alt="A" src="a.png">"#),
+            r#"![A](https://example.com/feed/a.png "T")"#
+        );
+        assert_eq!(
+            convert("<a>no link</a> <svg><path/></svg>"),
+            "no link [SVG Image]"
+        );
     }
 }

@@ -1,6 +1,6 @@
-use ahash::{HashMap, HashMapExt};
 use convert_case::Casing;
 use proc_macro::TokenStream;
+use std::collections::HashMap;
 use syn::{Attribute, Expr, Lit, LitStr, Meta, Token, punctuated::Punctuated, spanned::Spanned};
 
 #[derive(Debug, Clone)]
@@ -43,7 +43,7 @@ fn map_convert_case<'a>(case: &str, expr: &LitStr) -> Result<convert_case::Case<
     }
 }
 
-fn get_enumname_attr(attrs: &[Attribute]) -> Result<EnumNameAttr, syn::Error> {
+fn get_enumname_attr(attrs: &[Attribute]) -> Result<EnumNameAttr<'_>, syn::Error> {
     let mut rename = None;
     let mut rename_all = convert_case::Case::Pascal;
     let mut strict = true;
@@ -170,7 +170,7 @@ pub(crate) fn expand_enumname(input: &syn::DeriveInput) -> TokenStream {
                 vardent,
                 format!(
                     "Duplicate name value: `{}`, conflict with `{}`",
-                    &arm_str, &dupe_name
+                    arm_str, dupe_name
                 ),
             )
             .to_compile_error()
@@ -240,7 +240,7 @@ fn split_lit_str(lit: &LitStr) -> Vec<String> {
         .collect()
 }
 
-fn get_serde_automata_attr(attrs: &[Attribute]) -> Result<SerdeAutomataAttr, syn::Error> {
+fn get_serde_automata_attr(attrs: &[Attribute]) -> Result<SerdeAutomataAttr<'_>, syn::Error> {
     let mut rename = vec![];
     let mut ser_rename = vec![];
     let mut deser_rename = vec![];
@@ -427,10 +427,10 @@ fn get_serde_automata_attr(attrs: &[Attribute]) -> Result<SerdeAutomataAttr, syn
                         }
                     }
                     _ => {
-                        if let Meta::Path(pathval) = meta {
-                            if pathval.is_ident("skip") {
-                                skip = true;
-                            }
+                        if let Meta::Path(pathval) = meta
+                            && pathval.is_ident("skip")
+                        {
+                            skip = true;
                         }
                     }
                 }
@@ -506,7 +506,7 @@ pub(crate) fn serde_automata_expand(input: &syn::DeriveInput) -> TokenStream {
                     vardent,
                     format!(
                         "Duplicate name value for serialization: `{}`, conflict with `{}`",
-                        &ser_arm, &dupe_name
+                        ser_arm, dupe_name
                     ),
                 )
                 .to_compile_error()
@@ -524,7 +524,7 @@ pub(crate) fn serde_automata_expand(input: &syn::DeriveInput) -> TokenStream {
         } else {
             return syn::Error::new_spanned(
                 vardent,
-                format!("Unknown variant for serialization: `{}`", &vardent),
+                format!("Unknown variant for serialization: `{}`", vardent),
             )
             .to_compile_error()
             .into();
@@ -557,7 +557,7 @@ pub(crate) fn serde_automata_expand(input: &syn::DeriveInput) -> TokenStream {
                     vardent,
                     format!(
                         "Duplicate name value for deserialization: `{}`, conflict with `{}`",
-                        &deser_arm, &dupe_name
+                        deser_arm, dupe_name
                     ),
                 )
                 .to_compile_error()

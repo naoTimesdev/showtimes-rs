@@ -12,7 +12,7 @@ use crate::servers::ServerGQL;
 /// The RSS feed object
 pub struct RSSFeedGQL(showtimes_db::m::RSSFeed);
 
-#[Object]
+#[Object(name = "RssfeedGQL")]
 impl RSSFeedGQL {
     /// The RSS feed ID
     async fn id(&self) -> UlidGQL {

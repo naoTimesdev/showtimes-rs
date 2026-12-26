@@ -81,11 +81,10 @@ impl Guard for AuthAPIKeyMinimumGuard {
 
                 // load as API key
                 let api_key = session.get_claims().get_metadata();
-                let parse_api = showtimes_shared::APIKey::try_from(api_key).extend_error(
+                let parse_api = showtimes_shared::APIKey::from_string(api_key).extend_error(
                     GQLErrorCode::ParseAPIKeyError,
                     |e| {
                         e.set("user", user.id.to_string());
-                        e.set("value", api_key);
                         e.set(
                             "audience",
                             showtimes_session::ShowtimesAudience::APIKey.to_string(),
@@ -105,7 +104,6 @@ impl Guard for AuthAPIKeyMinimumGuard {
                         )
                         .extend(|e| {
                             e.set("user", user.id.to_string());
-                            e.set("key", parse_api.to_string());
                         })
                     })?;
 
@@ -120,7 +118,6 @@ impl Guard for AuthAPIKeyMinimumGuard {
                             )
                             .extend(|e| {
                                 e.set("user", user.id.to_string());
-                                e.set("key", parse_api.to_string());
                                 e.set(
                                     "required",
                                     capabilities.iter().map(|c| c.to_name()).collect::<Vec<_>>(),
@@ -148,7 +145,6 @@ impl Guard for AuthAPIKeyMinimumGuard {
                             )
                             .extend(|e| {
                                 e.set("user", user.id.to_string());
-                                e.set("key", parse_api.to_string());
                                 e.set(
                                     "required",
                                     capabilities.iter().map(|c| c.to_name()).collect::<Vec<_>>(),
@@ -176,7 +172,6 @@ impl Guard for AuthAPIKeyMinimumGuard {
                             )
                             .extend(|e| {
                                 e.set("user", user.id.to_string());
-                                e.set("key", parse_api.to_string());
                                 e.set("capability", capability.to_name());
                                 e.set(
                                     "current",
@@ -198,7 +193,6 @@ impl Guard for AuthAPIKeyMinimumGuard {
                     )
                     .extend(|e| {
                         e.set("user", user.id.to_string());
-                        e.set("key", parse_api.to_string());
                     })
                     .build()),
                 }

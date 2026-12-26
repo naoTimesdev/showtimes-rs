@@ -1,7 +1,6 @@
 //! A collection of prelude/common types and traits
 
 use async_graphql::{Enum, OutputType, SimpleObject};
-use serde::{Serialize, de::DeserializeOwned};
 use showtimes_gql_common::{DateTimeGQL, UlidGQL, queries::ServerQueryUser};
 
 use super::{
@@ -10,18 +9,20 @@ use super::{
         CollabRejectedEventDataGQL, CollabRetractedEventDataGQL,
     },
     projects::{
-        ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL, ProjectEpisodeUpdatedEventDataGQL,
-        ProjectUpdatedEventDataGQL,
+        ProjectChangedEventDataGQL, ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL,
     },
-    servers::{ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerUpdatedEventDataGQL},
-    users::{UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserUpdatedEventDataGQL},
+    servers::{
+        ServerCreatedEventDataGQL, ServerDeletedEventDataGQL, ServerPremiumChangedEventDataGQL,
+        ServerUpdatedEventDataGQL,
+    },
+    users::{
+        UserCreatedEventDataGQL, UserDeletedEventDataGQL, UserMergedEventDataGQL,
+        UserUpdatedEventDataGQL,
+    },
 };
 
 /// Implement the [`QueryNew`] trait for a type
-pub trait QueryNew<
-    O: Serialize + DeserializeOwned + Send + Sync + Clone + Unpin + std::fmt::Debug + 'static,
->
-{
+pub trait QueryNew<O> {
     /// Create a new event data with specific user request.
     fn new(data: &O, user: ServerQueryUser) -> Self;
 }
@@ -29,6 +30,7 @@ pub trait QueryNew<
 /// Represents the kind of event that can be published
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord)]
 #[graphql(
+    name = "EventKindGQL",
     remote = "showtimes_events::m::EventKind",
     rename_items = "SCREAMING_SNAKE_CASE"
 )]
@@ -39,21 +41,22 @@ pub enum EventKindGQL {
     UserUpdated = 2,
     /// User deleted event
     UserDeleted = 3,
+    /// Two accounts of the same person became one
+    UserMerged = 4,
     /// Server created event
     ServerCreated = 10,
     /// Server updated event
     ServerUpdated = 11,
     /// Server deleted event
     ServerDeleted = 12,
+    /// Server got premium time, or lost it
+    ServerPremiumChanged = 13,
     /// Project created event
     ProjectCreated = 20,
-    /// Project updated event
-    ProjectUpdated = 21,
+    /// One thing changed in a project
+    ProjectChanged = 21,
     /// Project deleted event
     ProjectDeleted = 22,
-    /// Project episodes event, this is used to publish information
-    /// changes for a single episode of a project.
-    ProjectEpisodes = 30,
     /// Collaboration created event
     CollaborationCreated = 40,
     /// Collaboration accepted event
@@ -71,15 +74,16 @@ pub enum EventKindGQL {
 #[graphql(concrete(name = "UserCreatedEventGQL", params(UserCreatedEventDataGQL)))]
 #[graphql(concrete(name = "UserUpdatedEventGQL", params(UserUpdatedEventDataGQL)))]
 #[graphql(concrete(name = "UserDeletedEventGQL", params(UserDeletedEventDataGQL)))]
+#[graphql(concrete(name = "UserMergedEventGQL", params(UserMergedEventDataGQL)))]
 #[graphql(concrete(name = "ServerCreatedEventGQL", params(ServerCreatedEventDataGQL)))]
 #[graphql(concrete(name = "ServerUpdatedEventGQL", params(ServerUpdatedEventDataGQL)))]
 #[graphql(concrete(name = "ServerDeletedEventGQL", params(ServerDeletedEventDataGQL)))]
-#[graphql(concrete(name = "ProjectCreatedEventGQL", params(ProjectCreatedEventDataGQL)))]
-#[graphql(concrete(name = "ProjectUpdatedEventGQL", params(ProjectUpdatedEventDataGQL)))]
 #[graphql(concrete(
-    name = "ProjectEpisodeUpdatedEventGQL",
-    params(ProjectEpisodeUpdatedEventDataGQL)
+    name = "ServerPremiumChangedEventGQL",
+    params(ServerPremiumChangedEventDataGQL)
 ))]
+#[graphql(concrete(name = "ProjectCreatedEventGQL", params(ProjectCreatedEventDataGQL)))]
+#[graphql(concrete(name = "ProjectChangedEventGQL", params(ProjectChangedEventDataGQL)))]
 #[graphql(concrete(name = "ProjectDeletedEventGQL", params(ProjectDeletedEventDataGQL)))]
 #[graphql(concrete(name = "CollabCreatedEventGQL", params(CollabCreatedEventDataGQL)))]
 #[graphql(concrete(name = "CollabAcceptedEventGQL", params(CollabAcceptedEventDataGQL)))]
@@ -107,26 +111,14 @@ impl<T> EventGQL<T>
 where
     T: OutputType,
 {
-    /// Creates a new event with the given data and metadata
-    ///
-    /// * `id`: The ULID of the event
-    /// * `data`: The actual event data that will be broadcasted
-    /// * `kind`: The kind of event that is being published
-    /// * `actor`: The user that initiated this event, or `None` if it is a system/owner initiated event
-    /// * `timestamp`: The timestamp of the event, it is assumed to be in the UTC timezone
-    pub fn new(
-        id: showtimes_shared::ulid::Ulid,
-        data: T,
-        kind: EventKindGQL,
-        actor: Option<String>,
-        timestamp: jiff::Timestamp,
-    ) -> Self {
+    /// Wrap the converted data of a saved or published event
+    pub fn from_event<O>(event: &showtimes_events::m::SHEvent<O>, data: T) -> Self {
         Self {
-            id: UlidGQL::from(id),
+            id: event.id().into(),
             data,
-            kind,
-            actor,
-            timestamp: DateTimeGQL::from(timestamp),
+            kind: event.kind().into(),
+            actor: event.actor().map(|a| a.to_string()),
+            timestamp: event.timestamp().into(),
         }
     }
 }

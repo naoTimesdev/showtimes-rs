@@ -1,29 +1,16 @@
 #![warn(missing_docs, clippy::empty_docs, rustdoc::broken_intra_doc_links)]
 #![doc = include_str!("../README.md")]
 
+mod client;
 pub mod manager;
 pub mod markdown;
 pub mod template;
 
-use ahash::{HashMap, HashMapExt};
-use feed_rs::model::{MediaContent, MediaThumbnail};
 use jiff::{Timestamp, fmt::rfc2822, tz::TimeZone};
 use markdown::expand_url;
 use serde::{Deserialize, Serialize};
+use std::{cmp::Reverse, collections::HashMap};
 pub use template::{VecString, format_text};
-
-fn create_client() -> Result<reqwest::Client, reqwest::Error> {
-    let ua = format!(
-        "showtimes-rss-rs/{} (+https://github.com/naoTimesdev/showtimes-rs)",
-        env!("CARGO_PKG_VERSION")
-    );
-
-    reqwest::ClientBuilder::new()
-        .user_agent(ua)
-        .http2_adaptive_window(true)
-        .use_rustls_tls()
-        .build()
-}
 
 fn create_parser(url: &str) -> feed_rs::parser::Parser {
     feed_rs::parser::Builder::new()
@@ -36,9 +23,8 @@ fn create_parser(url: &str) -> feed_rs::parser::Parser {
 pub async fn test_feed_validity(feed_url: impl AsRef<str>) -> Result<bool, RSSError> {
     let url = feed_url.as_ref();
     let parsed_url = reqwest::Url::parse(url)?;
-    let client = create_client()?;
 
-    let data = client.get(parsed_url.clone()).send().await?;
+    let data = client::get(parsed_url.clone())?.send().await?;
 
     if data.status().is_success() {
         let text = data.text().await?;
@@ -88,8 +74,8 @@ impl From<Timestamp> for FeedValue {
     }
 }
 
-impl From<jiff::Zoned> for FeedValue {
-    fn from(value: jiff::Zoned) -> Self {
+impl From<jiff::ZonedDateTime> for FeedValue {
+    fn from(value: jiff::ZonedDateTime) -> Self {
         Self::Timestamp(value.timestamp())
     }
 }
@@ -160,7 +146,7 @@ impl std::fmt::Display for FeedValue {
             FeedValue::Collection(s) => write!(f, "{s}"),
             FeedValue::Timestamp(s) => {
                 // Use similar format to RFC3339
-                let zone = s.to_zoned(TimeZone::UTC);
+                let zone = s.to_zoned_datetime(TimeZone::UTC);
                 let rfc_data = rfc2822::to_string(&zone);
                 write!(
                     f,
@@ -204,17 +190,18 @@ pub struct FeedParsed<'a> {
 pub async fn parse_feed<'a>(
     feed_url: impl AsRef<str>,
     headers: Option<reqwest::header::HeaderMap>,
-) -> Result<FeedParsed<'a>, RSSError> {
+) -> Result<Option<FeedParsed<'a>>, RSSError> {
     let url = feed_url.as_ref();
     let parsed_url = reqwest::Url::parse(url)?;
-    let client = create_client()?;
 
-    let data = client
-        .get(parsed_url.clone())
+    let data = client::get(parsed_url.clone())?
         .headers(headers.unwrap_or_default())
         .send()
         .await?
         .error_for_status()?;
+    if data.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(None);
+    }
 
     let etags = data
         .headers()
@@ -259,15 +246,12 @@ pub async fn parse_feed<'a>(
                 hash_entries.insert("title", title.content.clone().into());
             }
 
-            if let Some(updated) = entry.updated {
-                let coerced = Timestamp::from_second(updated.timestamp()).unwrap_or(Timestamp::MAX);
-                hash_entries.insert("updated", coerced.into());
+            if let Some(updated) = &entry.updated {
+                hash_entries.insert("updated", updated.timestamp().into());
             }
 
-            if let Some(published) = entry.published {
-                let coerced =
-                    Timestamp::from_second(published.timestamp()).unwrap_or(Timestamp::MAX);
-                hash_entries.insert("published", coerced.into());
+            if let Some(published) = &entry.published {
+                hash_entries.insert("published", published.timestamp().into());
             }
 
             let parsed_links: Vec<String> = entry
@@ -318,13 +302,8 @@ pub async fn parse_feed<'a>(
             let authors: Vec<String> = entry
                 .authors
                 .iter()
-                .filter_map(|author| {
-                    if !author.name.is_empty() {
-                        Some(author.name.to_string())
-                    } else {
-                        None
-                    }
-                })
+                .filter_map(|author| author.name.clone())
+                .filter(|name| !name.is_empty())
                 .collect();
 
             if !authors.is_empty() {
@@ -351,13 +330,8 @@ pub async fn parse_feed<'a>(
             let contributors: Vec<String> = entry
                 .contributors
                 .iter()
-                .filter_map(|author| {
-                    if !author.name.is_empty() {
-                        Some(author.name.to_string())
-                    } else {
-                        None
-                    }
-                })
+                .filter_map(|author| author.name.clone())
+                .filter(|name| !name.is_empty())
                 .collect();
 
             if !contributors.is_empty() {
@@ -370,65 +344,28 @@ pub async fn parse_feed<'a>(
                 hash_entries.insert("rights", rights.content.clone().into());
             }
 
-            let mut media_content = entry
+            // The biggest one, or the first when they do not have a size
+            let mut media_content: Vec<_> = entry
                 .media
                 .iter()
-                .filter_map(|media| {
-                    let contents = media
-                        .content
-                        .iter()
-                        .filter_map(|content| {
-                            if content.url.is_some() {
-                                Some(content.clone())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect::<Vec<MediaContent>>();
-
-                    if contents.is_empty() {
-                        None
-                    } else {
-                        Some(contents)
-                    }
-                })
-                .flatten()
-                .collect::<Vec<MediaContent>>();
-
-            media_content.sort_by(|a, b| b.height.unwrap_or(0).cmp(&a.height.unwrap_or(0)));
-
-            if !media_content.is_empty() {
-                let first_url = media_content[0].url.clone().map(|a| a.to_string()).unwrap();
-
-                let expanded = expand_url(&first_url, &base_url).unwrap_or(first_url);
+                .flat_map(|media| &media.content)
+                .filter_map(|content| Some((content.height, content.url.as_ref()?.to_string())))
+                .collect();
+            media_content.sort_by_key(|(height, _)| Reverse(height.unwrap_or(0)));
+            if let Some((_, url)) = media_content.into_iter().next() {
+                let expanded = expand_url(&url, &base_url).unwrap_or(url);
                 hash_entries.insert("media_content", expanded.into());
             }
 
-            let mut media_thumbnails = entry
+            let mut media_thumbnails: Vec<_> = entry
                 .media
                 .iter()
-                .filter_map(|media| {
-                    let thumbs = media.thumbnails.clone();
-
-                    if thumbs.is_empty() {
-                        None
-                    } else {
-                        Some(thumbs)
-                    }
-                })
-                .flatten()
-                .collect::<Vec<MediaThumbnail>>();
-
-            media_thumbnails.sort_by(|a, b| {
-                b.image
-                    .height
-                    .unwrap_or(0)
-                    .cmp(&a.image.height.unwrap_or(0))
-            });
-
-            if !media_thumbnails.is_empty() {
-                let first_url = media_thumbnails[0].image.uri.to_string();
-                let expanded = expand_url(&first_url, &base_url).unwrap_or(first_url);
+                .flat_map(|media| &media.thumbnails)
+                .collect();
+            media_thumbnails.sort_by_key(|thumb| Reverse(thumb.image.height.unwrap_or(0)));
+            if let Some(thumb) = media_thumbnails.first() {
+                let url = thumb.image.uri.to_string();
+                let expanded = expand_url(&url, &base_url).unwrap_or(url);
                 hash_entries.insert("media_thumbnail", expanded.into());
             }
 
@@ -440,13 +377,13 @@ pub async fn parse_feed<'a>(
         })
         .collect();
 
-    Ok(FeedParsed {
+    Ok(Some(FeedParsed {
         title: parsed.title.map(|a| a.content),
         entries: reparsed_values,
         url: parsed_url,
         etag: etags,
         last_modified,
-    })
+    }))
 }
 
 /// An error occurred when requesting
@@ -457,6 +394,8 @@ pub enum RSSError {
     Feed(feed_rs::parser::ParseFeedError),
     /// Failed to parse URL
     InvalidUrl(url::ParseError),
+    /// The feed is inside the network of the server
+    PrivateAddress,
 }
 
 impl From<reqwest::Error> for RSSError {
@@ -483,6 +422,7 @@ impl std::fmt::Display for RSSError {
             RSSError::Reqwest(e) => e.fmt(f),
             RSSError::Feed(e) => e.fmt(f),
             RSSError::InvalidUrl(e) => e.fmt(f),
+            RSSError::PrivateAddress => f.write_str("the address is not public"),
         }
     }
 }
@@ -493,6 +433,7 @@ impl std::fmt::Debug for RSSError {
             RSSError::Reqwest(e) => e.fmt(f),
             RSSError::Feed(e) => e.fmt(f),
             RSSError::InvalidUrl(e) => e.fmt(f),
+            RSSError::PrivateAddress => f.write_str("the address is not public"),
         }
     }
 }
