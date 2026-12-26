@@ -85,6 +85,41 @@ docker compose stop showtimes
 docker compose run --rm -v ./_dumps:/showtimes/_dumps:ro showtimes showtimes import-legacy _dumps/mongo/naotimesdb_dev
 ```
 
+### Caddy and Cloudflare
+
+The UI and the API can share one address, then there is only one name and one certificate. `ui_url`, `DOMAIN_URL` and
+`API_URL` are all that address, and `API_PRIVATE_URL` is `http://127.0.0.1:5560`. Set `trusted_proxy = true`, and
+`PORT=127.0.0.1:5560` so nobody gets around Caddy.
+
+```caddy
+{
+	servers {
+		# All of https://www.cloudflare.com/ips/, this is for every site of this Caddy
+		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+panel.example.com {
+	# Needs the module github.com/caddy-dns/cloudflare, and a token with Zone.Zone:Read and Zone.DNS:Edit
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+
+	@api path /graphql /graphql/* /_/* /images/* /invalids/* /oauth2/*
+	reverse_proxy @api 127.0.0.1:5560 {
+		header_up X-Forwarded-For {client_ip}
+	}
+	reverse_proxy 127.0.0.1:5561
+}
+```
+
+- Keep the `header_up` line. Without it the API sees the address of Cloudflare, so everyone shares one login limit and
+  a few wrong passwords of others can lock people out.
+- An address in a private network, like Tailscale, has to be "DNS only" in Cloudflare. The certificate still works,
+  because it is proven through DNS. Discord cannot load posters from there.
+
 ### Go/no-go
 
 - [ ] Source and imported counts match, and everything that is listed as left out is fine
