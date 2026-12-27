@@ -4,8 +4,8 @@ version = "0.1.0"
 description = "Fast, Rust-portable release-time and per-role duration predictor for showtimes-rs"
 requires-python = ">=3.11"
 dependencies = [
-    "numpy>=1.26",
-    "pandas>=2.2",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
 ]
 
 [project.optional-dependencies]

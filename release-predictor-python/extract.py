@@ -175,7 +175,7 @@ def _snapshot_features(
             if not hist.empty:
                 latest_by_role = hist.drop_duplicates(subset=["role"], keep="last")
                 done_rows = latest_by_role[latest_by_role["finished"]]
-                roles_done = int(len(done_rows))
+                roles_done = len(done_rows)
                 if not done_rows.empty:
                     last_role_at = pd.Timestamp(done_rows["event_at"].max())
 
@@ -237,6 +237,7 @@ def _snapshot_features(
 def extract_from_postgres(database_url: str, snapshot_mode: str = "before_release") -> tuple[pd.DataFrame, pd.DataFrame]:
     """Connect read-only to PostgreSQL and return `(releases_df, roles_df)`."""
     try:
+        # pyrefly: ignore[missing-import]
         import psycopg
     except ImportError as exc:
         raise SystemExit("Install DB dependencies with: uv run --extra db ...") from exc

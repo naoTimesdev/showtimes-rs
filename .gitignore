@@ -27,6 +27,13 @@ config.toml.production
 # macOS
 .DS_Store
 
+# Python
+__pycache__
+.ruff*
+.pytest*
+*.pyc
+*.pyd
+
 # Others
 _dumps/
 _tests/
