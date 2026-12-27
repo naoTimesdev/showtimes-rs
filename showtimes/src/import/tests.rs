@@ -119,7 +119,7 @@ async fn legacy_data(db: DatabaseShared) {
         panic!("There should be 2 episodes")
     };
     assert!(first.finished && first.statuses.iter().all(|status| status.finished()));
-    assert_eq!(second.aired.unwrap().as_second(), 1_696_602_600);
+    assert_eq!(second.scheduled_at.unwrap().as_second(), 1_696_602_600);
     assert_eq!(second.delay_reason.as_deref(), Some("Sick"));
     let done = second.statuses.iter().filter(|status| status.finished());
     let mut done: Vec<_> = done.map(|status| status.key()).collect();
@@ -138,7 +138,7 @@ async fn legacy_data(db: DatabaseShared) {
 
     let movie = &all[1];
     assert!(matches!(movie.kind, ProjectType::Movies));
-    assert_eq!(movie.progress[0].aired, None);
+    assert_eq!(movie.progress[0].scheduled_at, None);
     let anilist = IntegrationId::new("21519", IntegrationType::ProviderAnilist);
     assert_eq!(movie.integrations, [anilist]);
 

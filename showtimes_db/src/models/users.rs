@@ -9,6 +9,8 @@ use crate::encryption::Encrypted;
 #[derive(
     Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, PartialOrd, Eq, Ord, EnumName,
 )]
+#[serde(rename_all = "snake_case")]
+#[enum_name(rename_all = "snake_case")]
 pub enum UserKind {
     /// A normal user
     #[default]
@@ -31,7 +33,7 @@ pub enum UserKind {
 #[derive(
     Debug, Clone, Copy, Serialize, Deserialize, PartialEq, PartialOrd, Eq, Ord, Hash, EnumName,
 )]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "snake_case")]
 #[enum_name(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum APIKeyCapability {
     /// A combination of create and update for servers
@@ -39,7 +41,7 @@ pub enum APIKeyCapability {
     /// A combination of create and update for projects
     ManageProjects,
     /// A combination of create, update, and delete for RSS feeds
-    #[serde(rename = "MANAGE_RSS")]
+    #[serde(rename = "manage_rss")]
     #[enum_name(rename = "MANAGE_RSS")]
     ManageRSS,
     /// A combination of update for users

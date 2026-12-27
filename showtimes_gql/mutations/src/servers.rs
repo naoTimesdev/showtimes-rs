@@ -532,7 +532,7 @@ pub async fn mutate_servers_premium_delete(
         feeds.sort_by_key(|feed| feed.created);
         for feed in feeds.iter_mut().filter(|f| f.enabled).skip(limit) {
             feed.enabled = false;
-            rss::save(&mut *tx, feed)
+            rss::save(&mut tx, feed)
                 .await
                 .db_error(GQLErrorCode::RSSFeedUpdateError)?;
         }

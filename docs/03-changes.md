@@ -130,3 +130,23 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
 - News for the dashboard are in the database (`news`) and written by admins. In the legacy UI they were a part of its
   code.
 - People are found by their name on Discord when they are added, with the token of the bot.
+
+## Schema rework (pre-deploy squash)
+
+- Squashed migrations `0001`–`0007` into a single clean `0001_init.sql` with `encrypted_text` validated from the start.
+- Normalized JSONB metadata out of hot tables:
+  - `users.avatar`, `servers.avatar`, and `projects.poster` flattened into typed columns (`poster_color` is 24-bit RGB
+    `integer`).
+  - `servers.integrations`, `projects.integrations`, and `rss_feeds.integrations` moved into a shared `integrations` table
+    (`metadata jsonb` for future shared entity metadata) plus `server_integrations`, `project_integrations`, and
+    `rss_feed_integrations` junction tables with `ON DELETE CASCADE`.
+  - `project_episodes` renamed to `project_progress` (`aired` → `scheduled_at`), and `statuses jsonb` normalized into
+    `project_progress_statuses` with FKs to `project_progress` and `project_roles`.
+  - Kept `rss_feeds.display`, `rss_entries.entries`, and `events.data` as `jsonb`. Added indexed `change_type`,
+    `project_id`, `server_id`, and `batch_id` columns on `events`.
+- All enum values stored in PostgreSQL (and serialized by serde) are now `snake_case`, while Rust enum variants stay
+  `PascalCase`.
+- Replaced `episode`-specific naming across the schema, Rust models, events, and GraphQL API with media-neutral terms
+  (`progress`, `item`/`number`, `scheduled_at`/`scheduledAt`, `releasedItems`, `waitingItems`, `totalCount`).
+- Added built-in `unaccent` (via `immutable_unaccent`) and `pg_trgm` `word_similarity` (`<%`) matching/ranking to
+  search (keeping wildcard queries literal and cursor pagination consistent).

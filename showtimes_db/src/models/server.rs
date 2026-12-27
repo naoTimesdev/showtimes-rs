@@ -8,6 +8,7 @@ use super::{ImageMetadata, IntegrationId};
 ///
 /// There is no "normal" user, as all users are considered normal.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, EnumName)]
+#[serde(rename_all = "snake_case")]
 #[enum_name(rename_all = "kebab-case")]
 pub enum UserPrivilege {
     /// A project manager on a server

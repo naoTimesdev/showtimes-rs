@@ -54,10 +54,11 @@ pub struct ProjectCreateMetadataInputGQL {
     id: String,
     /// The kind of the external metadata source
     kind: ExternalSearchSource,
-    /// Override "episode" count
+    /// Override total item count (episodes, chapters, volumes, etc.)
     ///
     /// The data will be extrapolated automatically
-    episode: Option<i32>,
+    #[graphql(name = "totalCount")]
+    total_count: Option<i32>,
     /// Override start date of the series or project
     #[graphql(name = "startDate")]
     start_date: Option<DateTimeGQL>,
@@ -174,17 +175,18 @@ pub struct ProjectProgressStatusUpdateInputGQL {
 /// All fields optional except `number`, provide if you
 /// want to update it.
 ///
-/// This is only used in `projectUpdate` mutation, if you want to
-/// remove or add episode manually use `projectProgressUpdate` mutation
+/// This is only used in `projectUpdate` mutation; to add or remove items manually,
+/// use `updateProjectProgressAdd` / `updateProjectProgressRemove`.
 #[derive(InputObject)]
 #[graphql(name = "ProjectProgressUpdateInputGQL")]
 pub struct ProjectProgressUpdateInputGQL {
-    /// The episode number
+    /// The progress item number
     number: u64,
-    /// Is episode finished or not
+    /// Is the item finished or not
     finished: Option<bool>,
-    /// The airing/release date of the episode/chapter.
-    aired: Option<DateTimeGQL>,
+    /// The scheduled release/airing date of the item.
+    #[graphql(name = "scheduledAt")]
+    scheduled_at: Option<DateTimeGQL>,
     /// Delay reason, set `unsetDelay` to `true` to remove
     #[graphql(name = "delayReason", validator(min_length = 1))]
     delay_reason: Option<String>,
@@ -192,15 +194,15 @@ pub struct ProjectProgressUpdateInputGQL {
     /// precedence over `delayReason`
     #[graphql(name = "unsetDelay")]
     unset_delay: Option<bool>,
-    /// Another name for the episode/chapter, an empty one goes back to only the number
+    /// Another name for the item, an empty one goes back to only the number
     #[graphql(validator(chars_max_length = 128))]
     title: Option<String>,
     /// Where the release can be found, an empty one removes it
     ///
-    /// Only released episodes have one: it is ignored for others, and undoing a release removes it
+    /// Only released items have one: it is ignored for others, and undoing a release removes it
     #[graphql(name = "releaseUrl", validator(custom = "ValidateLink"))]
     release_url: Option<String>,
-    /// The status of each role in the episode
+    /// The status of each role in the item
     ///
     /// This will only update the status for the role that is provided
     /// in the list, to not update the status, just do not include the list
@@ -287,16 +289,16 @@ pub struct ProjectUpdateInputGQL {
     /// This will update the progress count.
     ///
     /// The behaviour are like this:
-    /// - When a new episode is found, it will be added to the end of the list
-    /// - When an episode is removed, if no progress (or released), it will be removed
-    /// - All episode will have their aired date updated
+    /// - When a new item is found, it will be added to the end of the list
+    /// - When an item is removed, if no progress (or released), it will be removed
+    /// - All items will have their scheduled date updated
     ///
     /// Default to `false`
     #[graphql(default = false, name = "syncMetadata")]
     sync_metadata: bool,
     /// The progress update for the project
     ///
-    /// This will only update the progress, to add or remove episode/chapter, use `projectProgressUpdate` mutation
+    /// This will only update the progress, to add or remove items use `updateProjectProgressAdd` / `updateProjectProgressRemove`.
     progress: Option<Vec<ProjectProgressUpdateInputGQL>>,
 }
 
@@ -316,19 +318,19 @@ impl ProjectUpdateInputGQL {
     }
 }
 
-/// The input object for update a project progress count manually.
+/// The input object for adding a project progress item manually.
 ///
-/// When a pre-existing episode is updated, the system will update the episode
-/// instead of adding a new one.
+/// When a pre-existing item is updated, the system will update it instead of adding a new one.
 ///
 /// Note: This can make the system out of sync with the external metadata.
 #[derive(InputObject)]
 #[graphql(name = "ProgressCreateInputGQL")]
 pub struct ProgressCreateInputGQL {
-    /// The episode title
+    /// The item number
     number: u64,
-    /// Airing date of the progress
-    aired: Option<DateTimeGQL>,
+    /// Scheduled release/airing date of the item
+    #[graphql(name = "scheduledAt")]
+    scheduled_at: Option<DateTimeGQL>,
 }
 
 #[derive(Clone, Debug)]
@@ -455,7 +457,7 @@ async fn fetch_metadata_via_anilist(
         showtimes_metadata::m::AnilistMediaType::Anime => {
             let episode_count = anilist_info
                 .episodes
-                .unwrap_or_else(|| input.episode.unwrap_or(0));
+                .unwrap_or_else(|| input.total_count.unwrap_or(0));
             if episode_count < 1 {
                 return GQLError::new(
                     "No episodes found from metadata".to_string(),
@@ -472,7 +474,7 @@ async fn fetch_metadata_via_anilist(
         }
         showtimes_metadata::m::AnilistMediaType::Manga => anilist_info
             .chapters
-            .unwrap_or_else(|| input.episode.unwrap_or(0)),
+            .unwrap_or_else(|| input.total_count.unwrap_or(0)),
     };
 
     let start_time = match (anilist_info.start_date, input.start_date) {
@@ -813,7 +815,7 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
         let ProjectProgressUpdateInputGQL {
             number: _,
             finished,
-            aired: None,
+            scheduled_at: None,
             title: None,
             delay_reason,
             unset_delay,
@@ -937,8 +939,8 @@ async fn save_changes(
         .db_error(GQLErrorCode::ProjectUpdateError)
 }
 
-/// Make the same change to the episodes of a project and the ones it is kept in sync with
-async fn change_episodes(
+/// Make the same change to the progress items of a project and the ones it is kept in sync with
+async fn change_progress(
     ctx: &async_graphql::Context<'_>,
     user: &User,
     id: Ulid,
@@ -1035,14 +1037,11 @@ pub async fn mutate_projects_create(
         .collect::<Result<Vec<_>, _>>()?;
 
     // Create the progress
-    let mut all_progress: Vec<showtimes_db::m::EpisodeProgress> = vec![];
-    for episode in metadata.progress {
-        let mut progress = showtimes_db::m::EpisodeProgress::new_with_roles(
-            episode.number as u64,
-            false,
-            &all_roles,
-        );
-        progress.set_aired(episode.aired_at);
+    let mut all_progress: Vec<showtimes_db::m::ProjectProgress> = vec![];
+    for item in metadata.progress {
+        let mut progress =
+            showtimes_db::m::ProjectProgress::new_with_roles(item.number as u64, false, &all_roles);
+        progress.set_scheduled_at(item.aired_at);
         all_progress.push(progress);
     }
 
@@ -1400,64 +1399,64 @@ fn update_single_project(
 
     if let Some(metadata_res) = metadata {
         // Update the metadata
-        for episode in &metadata_res.progress {
-            let number = episode.number as u64;
-            match (project.find_episode_mut(number), episode.aired_at) {
-                (Some(db_ep), aired_at) => db_ep.set_aired(aired_at),
-                (None, Some(aired_at)) => {
-                    project.add_episode_with_number_and_airing(number, aired_at)
+        for item in &metadata_res.progress {
+            let number = item.number as u64;
+            match (project.find_progress_mut(number), item.aired_at) {
+                (Some(db_item), scheduled_at) => db_item.set_scheduled_at(scheduled_at),
+                (None, Some(scheduled_at)) => {
+                    project.add_progress_with_number_and_date(number, scheduled_at)
                 }
-                (None, None) => project.add_episode_with_number(number),
+                (None, None) => project.add_progress_with_number(number),
             }
         }
 
-        // Reverse side, check if we need to remove episodes
+        // Reverse side, check if we need to remove items
         let mut to_be_removed: Vec<u64> = vec![];
-        for episode in &project.progress {
-            if episode.is_progressing() || episode.is_finished() {
+        for item in &project.progress {
+            if item.is_progressing() || item.is_finished() {
                 continue;
             }
-            let find_episode = metadata_res
+            let find_item = metadata_res
                 .progress
                 .iter()
-                .find(|e| (e.number as u64) == episode.number);
-            if find_episode.is_none() {
-                to_be_removed.push(episode.number);
+                .find(|e| (e.number as u64) == item.number);
+            if find_item.is_none() {
+                to_be_removed.push(item.number);
             }
         }
 
-        for remove_ep in to_be_removed {
-            project.remove_episode(remove_ep);
+        for remove_num in to_be_removed {
+            project.remove_progress(remove_num);
         }
     }
 
     // Update progress
-    for episode in input.progress.iter().flatten() {
-        let Some(db_ep) = project.find_episode_mut(episode.number) else {
+    for item in input.progress.iter().flatten() {
+        let Some(db_item) = project.find_progress_mut(item.number) else {
             continue;
         };
-        if let Some(aired) = &episode.aired {
-            db_ep.set_aired(Some(**aired));
+        if let Some(scheduled_at) = &item.scheduled_at {
+            db_item.set_scheduled_at(Some(**scheduled_at));
         }
-        if let Some(true) = episode.unset_delay {
-            db_ep.clear_delay_reason();
-        } else if let Some(delay) = &episode.delay_reason {
-            db_ep.set_delay_reason(delay);
+        if let Some(true) = item.unset_delay {
+            db_item.clear_delay_reason();
+        } else if let Some(delay) = &item.delay_reason {
+            db_item.set_delay_reason(delay);
         }
-        if let Some(title) = &episode.title {
+        if let Some(title) = &item.title {
             let title = title.trim();
-            db_ep.title = (!title.is_empty()).then(|| title.to_string());
+            db_item.title = (!title.is_empty()).then(|| title.to_string());
         }
-        if let Some(finished) = episode.finished {
-            db_ep.set_finished(finished);
+        if let Some(finished) = item.finished {
+            db_item.set_finished(finished);
         }
-        if let Some(url) = &episode.release_url
-            && db_ep.is_finished()
+        if let Some(url) = &item.release_url
+            && db_item.is_finished()
         {
-            db_ep.release_url = url::Url::parse(url.trim()).ok().map(String::from);
+            db_item.release_url = url::Url::parse(url.trim()).ok().map(String::from);
         }
-        for status in episode.statuses.iter().flatten() {
-            let mut statuses = db_ep.statuses.iter_mut();
+        for status in item.statuses.iter().flatten() {
+            let mut statuses = db_item.statuses.iter_mut();
             if let Some(status_info) = statuses.find(|s| s.key() == status.role) {
                 status_info.set_finished(status.finished);
             }
@@ -1549,7 +1548,7 @@ pub async fn mutate_projects_update(
         let first_date = prj_info
             .progress
             .first()
-            .and_then(|p| p.aired)
+            .and_then(|p| p.scheduled_at)
             .map(DateTimeGQL::from);
 
         if let Some(provider) = find_providers {
@@ -1557,7 +1556,7 @@ pub async fn mutate_projects_update(
                 showtimes_db::m::IntegrationType::ProviderAnilist => {
                     let in_metadata = ProjectCreateMetadataInputGQL {
                         id: provider.id().to_string(),
-                        episode: Some(prj_info.progress.len() as i32),
+                        total_count: Some(prj_info.progress.len() as i32),
                         start_date: first_date,
                         kind: ExternalSearchSource::Anilist,
                     };
@@ -1567,7 +1566,7 @@ pub async fn mutate_projects_update(
                 showtimes_db::m::IntegrationType::ProviderVndb => {
                     let in_metadata = ProjectCreateMetadataInputGQL {
                         id: provider.id().to_string(),
-                        episode: Some(prj_info.progress.len() as i32),
+                        total_count: Some(prj_info.progress.len() as i32),
                         start_date: first_date,
                         kind: ExternalSearchSource::Vndb,
                     };
@@ -1577,7 +1576,7 @@ pub async fn mutate_projects_update(
                 showtimes_db::m::IntegrationType::ProviderTmdb => {
                     let in_metadata = ProjectCreateMetadataInputGQL {
                         id: provider.id().to_string(),
-                        episode: Some(prj_info.progress.len() as i32),
+                        total_count: Some(prj_info.progress.len() as i32),
                         start_date: first_date,
                         kind: ExternalSearchSource::TMDb,
                     };
@@ -1646,8 +1645,8 @@ pub async fn mutate_projects_update(
 
         let silent = !is_main && project.status == ProjectStatus::Archived;
         save_changes(&mut tx, &mut events, batch, &old, project, |change| {
-            let episode = change.episode();
-            silent || episode.is_some_and(|episode| silent_episodes.contains(&episode))
+            let number = change.number();
+            silent || number.is_some_and(|number| silent_episodes.contains(&number))
         })
         .await?;
         if is_main && (poster.is_some() || old.poster.color != project.poster.color) {
@@ -1668,89 +1667,92 @@ pub async fn mutate_projects_update(
     Ok(ProjectGQL::from(&locked[0]))
 }
 
-fn add_next_episodes(
+fn add_next_progress(
     project: &mut showtimes_db::m::Project,
     count: u64,
 ) -> async_graphql::Result<()> {
-    // Add episodes from the last episode
-    let mut sorted_episodes = project.progress.clone();
-    sorted_episodes.sort();
-    let last_episode = sorted_episodes.last().ok_or_else(|| {
+    // Add items from the last progress item
+    let mut sorted_items = project.progress.clone();
+    sorted_items.sort();
+    let last_item = sorted_items.last().ok_or_else(|| {
         GQLError::new(
-            "Project has no episodes",
-            GQLErrorCode::ProjectEmptyEpisodes,
+            "Project has no progress items",
+            GQLErrorCode::ProjectEmptyProgress,
         )
         .extend(|e| e.set("id", project.id.to_string()))
     })?;
-    let last_air_date = last_episode.aired;
-    let new_episodes = ((last_episode.number + 1)..=(last_episode.number + count))
+    let last_date = last_item.scheduled_at;
+    let new_items = ((last_item.number + 1)..=(last_item.number + count))
         .enumerate()
         .map(|(idx, n)| {
-            let next_air_date = last_air_date
+            let next_date = last_date
                 .map(|d| d.to_zoned_datetime(JST_TZ.clone()))
                 .map(|d| {
                     let week = (idx as i64) + 1;
                     d.saturating_add(week.weeks()).timestamp()
                 });
 
-            let mut ep = showtimes_db::m::EpisodeProgress::new_with_roles(n, false, &project.roles);
-            ep.set_aired(next_air_date);
-            ep
+            let mut item =
+                showtimes_db::m::ProjectProgress::new_with_roles(n, false, &project.roles);
+            item.set_scheduled_at(next_date);
+            item
         })
-        .collect::<Vec<showtimes_db::m::EpisodeProgress>>();
+        .collect::<Vec<showtimes_db::m::ProjectProgress>>();
 
     // Extend, sort, then replace
-    sorted_episodes.extend(new_episodes);
-    sorted_episodes.sort();
-    project.progress = sorted_episodes;
+    sorted_items.extend(new_items);
+    sorted_items.sort();
+    project.progress = sorted_items;
 
     Ok(())
 }
 
-pub async fn mutate_projects_episode_add_auto(
+pub async fn mutate_projects_progress_add_auto(
     ctx: &async_graphql::Context<'_>,
     user: &User,
     id: UlidGQL,
     count: u64,
 ) -> async_graphql::Result<ProjectGQL> {
-    change_episodes(ctx, user, *id, |project| add_next_episodes(project, count)).await
+    change_progress(ctx, user, *id, |project| add_next_progress(project, count)).await
 }
 
-fn add_episodes(project: &mut showtimes_db::m::Project, episodes: &[ProgressCreateInputGQL]) {
-    for episode in episodes {
-        match (project.find_episode_mut(episode.number), &episode.aired) {
-            (Some(existing), Some(aired)) => existing.set_aired(Some(**aired)),
+fn add_progress(project: &mut showtimes_db::m::Project, items: &[ProgressCreateInputGQL]) {
+    for item in items {
+        match (project.find_progress_mut(item.number), &item.scheduled_at) {
+            (Some(existing), Some(scheduled_at)) => existing.set_scheduled_at(Some(**scheduled_at)),
             (Some(_), None) => {}
-            (None, Some(aired)) => {
-                project.add_episode_with_number_and_airing(episode.number, **aired)
+            (None, Some(scheduled_at)) => {
+                project.add_progress_with_number_and_date(item.number, **scheduled_at)
             }
-            (None, None) => project.add_episode_with_number(episode.number),
+            (None, None) => project.add_progress_with_number(item.number),
         }
     }
     project.sort_progress();
 }
 
-pub async fn mutate_projects_episode_add_manual(
+pub async fn mutate_projects_progress_add_manual(
     ctx: &async_graphql::Context<'_>,
     user: &User,
     id: UlidGQL,
-    episodes: &[ProgressCreateInputGQL],
+    items: &[ProgressCreateInputGQL],
 ) -> async_graphql::Result<ProjectGQL> {
-    change_episodes(ctx, user, *id, |project| {
-        add_episodes(project, episodes);
+    change_progress(ctx, user, *id, |project| {
+        add_progress(project, items);
         Ok(())
     })
     .await
 }
 
-pub async fn mutate_projects_episode_remove(
+pub async fn mutate_projects_progress_remove(
     ctx: &async_graphql::Context<'_>,
     user: &User,
     id: UlidGQL,
-    episodes: &[u64],
+    numbers: &[u64],
 ) -> async_graphql::Result<ProjectGQL> {
-    change_episodes(ctx, user, *id, |project| {
-        project.progress.retain(|ep| !episodes.contains(&ep.number));
+    change_progress(ctx, user, *id, |project| {
+        project
+            .progress
+            .retain(|item| !numbers.contains(&item.number));
         Ok(())
     })
     .await

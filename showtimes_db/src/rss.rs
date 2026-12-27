@@ -1,10 +1,11 @@
 //! Queries for RSS feeds
 
 use showtimes_shared::{ulid::Ulid, ulid_to_uuid};
-use sqlx::{FromRow, PgExecutor, Row, postgres::PgRow, types::Json};
+use sqlx::{FromRow, PgConnection, PgExecutor, Row, postgres::PgRow, types::Json};
 
 use crate::{
     convert::{RowExt, to_uuids},
+    integrations::{IntegrationOwner, replace_for_owner},
     m::RSSFeed,
 };
 
@@ -31,20 +32,30 @@ impl FromRow<'_, PgRow> for RSSFeed {
 }
 
 pub async fn find_by_ids(db: impl PgExecutor<'_>, ids: &[Ulid]) -> sqlx::Result<Vec<RSSFeed>> {
-    sqlx::query_as("SELECT * FROM rss_feeds WHERE id = ANY($1)")
-        .bind(to_uuids(ids))
-        .fetch_all(db)
-        .await
+    sqlx::query_as(
+        "SELECT f.*, coalesce((
+            SELECT jsonb_agg(jsonb_build_object('id', i.external_id, 'kind', i.kind) ORDER BY i.kind, i.external_id)
+            FROM rss_feed_integrations fi JOIN integrations i ON i.id = fi.integration_id WHERE fi.feed_id = f.id
+        ), '[]') AS integrations FROM rss_feeds f WHERE f.id = ANY($1)",
+    )
+    .bind(to_uuids(ids))
+    .fetch_all(db)
+    .await
 }
 
 pub async fn find_by_servers(
     db: impl PgExecutor<'_>,
     servers: &[Ulid],
 ) -> sqlx::Result<Vec<RSSFeed>> {
-    sqlx::query_as("SELECT * FROM rss_feeds WHERE server_id = ANY($1) ORDER BY id")
-        .bind(to_uuids(servers))
-        .fetch_all(db)
-        .await
+    sqlx::query_as(
+        "SELECT f.*, coalesce((
+            SELECT jsonb_agg(jsonb_build_object('id', i.external_id, 'kind', i.kind) ORDER BY i.kind, i.external_id)
+            FROM rss_feed_integrations fi JOIN integrations i ON i.id = fi.integration_id WHERE fi.feed_id = f.id
+        ), '[]') AS integrations FROM rss_feeds f WHERE f.server_id = ANY($1) ORDER BY f.id",
+    )
+    .bind(to_uuids(servers))
+    .fetch_all(db)
+    .await
 }
 
 /// The feeds to fetch: the oldest enabled ones of each server, up to `limit` per server.
@@ -56,13 +67,17 @@ pub async fn find_active(
     limit: u32,
 ) -> sqlx::Result<Vec<RSSFeed>> {
     sqlx::query_as(
-        "SELECT * FROM (
+        "SELECT f.*, coalesce((
+            SELECT jsonb_agg(jsonb_build_object('id', i.external_id, 'kind', i.kind) ORDER BY i.kind, i.external_id)
+            FROM rss_feed_integrations fi JOIN integrations i ON i.id = fi.integration_id WHERE fi.feed_id = f.id
+        ), '[]') AS integrations
+        FROM (
             SELECT f.*, row_number() OVER (PARTITION BY f.server_id ORDER BY f.created, f.id) AS rank
             FROM rss_feeds f WHERE f.enabled AND $1 = EXISTS (
                 SELECT 1 FROM server_premiums p
                 WHERE p.server_id = f.server_id AND p.ends_at >= now()
             )
-        ) feeds WHERE rank <= $2",
+        ) f WHERE f.rank <= $2",
     )
     .bind(premium)
     .bind(i64::from(limit))
@@ -70,33 +85,33 @@ pub async fn find_active(
     .await
 }
 
-pub async fn save(db: impl PgExecutor<'_>, feed: &mut RSSFeed) -> sqlx::Result<()> {
+pub async fn save(db: &mut PgConnection, feed: &mut RSSFeed) -> sqlx::Result<()> {
     feed.updated = jiff::Timestamp::now();
+    let id = ulid_to_uuid(feed.id);
     sqlx::query(
         "INSERT INTO rss_feeds (
-            id, server_id, url, enabled, integrations, display, last_mod, etag, created, updated
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            id, server_id, url, enabled, display, last_mod, etag, created, updated
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         ON CONFLICT (id) DO UPDATE SET
             url = excluded.url,
             enabled = excluded.enabled,
-            integrations = excluded.integrations,
             display = excluded.display,
             last_mod = excluded.last_mod,
             etag = excluded.etag,
             updated = excluded.updated",
     )
-    .bind(ulid_to_uuid(feed.id))
+    .bind(id)
     .bind(ulid_to_uuid(feed.creator))
     .bind(feed.url.as_str())
     .bind(feed.enabled)
-    .bind(Json(&feed.integrations))
     .bind(Json(&feed.display))
     .bind(&feed.last_mod)
     .bind(&feed.etag)
     .bind(jiff_sqlx::Timestamp::from(feed.created))
     .bind(jiff_sqlx::Timestamp::from(feed.updated))
-    .execute(db)
+    .execute(&mut *db)
     .await?;
+    replace_for_owner(db, IntegrationOwner::RssFeed, id, &feed.integrations).await?;
     Ok(())
 }
 

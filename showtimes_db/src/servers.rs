@@ -2,13 +2,12 @@
 
 use serde::Deserialize;
 use showtimes_shared::{ulid::Ulid, ulid_to_uuid, uuid_to_ulid};
-use sqlx::{
-    FromRow, PgConnection, PgExecutor, Postgres, QueryBuilder, Row, postgres::PgRow, types::Json,
-};
+use sqlx::{FromRow, PgConnection, PgExecutor, Postgres, QueryBuilder, Row, postgres::PgRow};
 use uuid::Uuid;
 
 use crate::{
-    convert::{RowExt, enum_text, to_ulids, to_uuids},
+    convert::{RowExt, enum_text, optional_image, to_ulids, to_uuids},
+    integrations::{IntegrationOwner, replace_for_owner},
     m::{IntegrationId, IntegrationType, Server, ServerUser, UserPrivilege},
     page::Page,
 };
@@ -16,7 +15,10 @@ use crate::{
 const SELECT: &str = "SELECT t.*, coalesce((
     SELECT jsonb_agg(jsonb_build_object('id', s.user_id, 'privilege', s.privilege, 'extras', to_jsonb(s.extras)) ORDER BY s.position)
     FROM server_members s WHERE s.server_id = t.id
-), '[]') AS members FROM servers t WHERE ";
+), '[]') AS members, coalesce((
+    SELECT jsonb_agg(jsonb_build_object('id', i.external_id, 'kind', i.kind) ORDER BY i.kind, i.external_id)
+    FROM server_integrations si JOIN integrations i ON i.id = si.integration_id WHERE si.server_id = t.id
+), '[]') AS integrations FROM servers t WHERE ";
 
 #[derive(Deserialize)]
 struct MemberRow {
@@ -41,9 +43,7 @@ impl FromRow<'_, PgRow> for Server {
                     extras: to_ulids(member.extras),
                 })
                 .collect(),
-            avatar: row
-                .try_get::<Option<Json<_>>, _>("avatar")?
-                .map(|Json(avatar)| avatar),
+            avatar: optional_image(row, "avatar")?,
             created: row.timestamp("created")?,
             updated: row.timestamp("updated")?,
         })
@@ -78,21 +78,26 @@ impl ServerFilter {
                 .push(")");
         }
         if let Some(integration) = &self.integration {
+            let kind = enum_text(integration.kind()).unwrap_or_default();
             query
-                .push(" AND t.integrations @> ")
-                .push_bind(Json([integration.clone()]));
+                .push(" AND EXISTS (SELECT 1 FROM server_integrations si JOIN integrations i ON i.id = si.integration_id WHERE si.server_id = t.id AND i.kind = ")
+                .push_bind(kind)
+                .push(" AND i.external_id = ")
+                .push_bind(integration.id().to_string())
+                .push(")");
         }
         if let Some(search) = &self.search {
-            let guild = IntegrationId::new(search.clone(), IntegrationType::DiscordGuild);
             query
                 // It escapes wildcards, and there is nothing in it that is only for projects
-                .push(" AND (t.name ILIKE project_search_pattern(")
+                .push(" AND (project_search_normalize(t.name) ILIKE project_search_pattern(")
                 .push_bind(search.clone())
                 .push(") OR t.id = ")
                 .push_bind(Ulid::from_string(search).ok().map(ulid_to_uuid))
-                .push(" OR t.integrations @> ")
-                .push_bind(Json([guild]))
-                .push(")");
+                .push(" OR EXISTS (SELECT 1 FROM server_integrations si JOIN integrations i ON i.id = si.integration_id WHERE si.server_id = t.id AND i.kind = ")
+                .push_bind(enum_text(&IntegrationType::DiscordGuild).unwrap_or_default())
+                .push(" AND i.external_id = ")
+                .push_bind(search.clone())
+                .push("))");
         }
     }
 }
@@ -140,12 +145,12 @@ pub async fn find_by_members(db: impl PgExecutor<'_>, users: &[Ulid]) -> sqlx::R
 
 /// Which of these Discord servers have a server here
 pub async fn known_guilds(db: impl PgExecutor<'_>, guilds: &[String]) -> sqlx::Result<Vec<String>> {
-    // The same form as in `ServerFilter`, so that it uses the index
     sqlx::query_scalar(
-        "SELECT g.id FROM unnest($1::text[]) AS g (id) WHERE EXISTS (
-            SELECT 1 FROM servers t WHERE t.integrations
-                @> jsonb_build_array(jsonb_build_object('id', g.id, 'kind', 'DISCORD_GUILD'))
-        )",
+        "SELECT i.external_id
+        FROM integrations i
+        WHERE i.kind = 'discord_guild'
+          AND i.external_id = ANY($1)
+          AND EXISTS (SELECT 1 FROM server_integrations si WHERE si.integration_id = i.id)",
     )
     .bind(guilds)
     .fetch_all(db)
@@ -167,22 +172,33 @@ pub async fn save(db: &mut PgConnection, server: &mut Server) -> sqlx::Result<()
     let id = ulid_to_uuid(server.id);
 
     sqlx::query(
-        "INSERT INTO servers (id, name, avatar, integrations, created, updated)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        "INSERT INTO servers (
+            id, name,
+            avatar_kind, avatar_key, avatar_filename, avatar_format, avatar_parent,
+            created, updated
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         ON CONFLICT (id) DO UPDATE SET
             name = excluded.name,
-            avatar = excluded.avatar,
-            integrations = excluded.integrations,
+            avatar_kind = excluded.avatar_kind,
+            avatar_key = excluded.avatar_key,
+            avatar_filename = excluded.avatar_filename,
+            avatar_format = excluded.avatar_format,
+            avatar_parent = excluded.avatar_parent,
             updated = excluded.updated",
     )
     .bind(id)
     .bind(&server.name)
-    .bind(server.avatar.as_ref().map(Json))
-    .bind(Json(&server.integrations))
+    .bind(server.avatar.as_ref().map(|a| a.kind.as_str()))
+    .bind(server.avatar.as_ref().map(|a| a.key.as_str()))
+    .bind(server.avatar.as_ref().map(|a| a.filename.as_str()))
+    .bind(server.avatar.as_ref().map(|a| a.format.as_str()))
+    .bind(server.avatar.as_ref().and_then(|a| a.parent.as_deref()))
     .bind(jiff_sqlx::Timestamp::from(server.created))
     .bind(jiff_sqlx::Timestamp::from(server.updated))
     .execute(&mut *db)
     .await?;
+
+    replace_for_owner(db, IntegrationOwner::Server, id, &server.integrations).await?;
 
     sqlx::query("DELETE FROM server_members WHERE server_id = $1")
         .bind(id)
@@ -211,6 +227,7 @@ pub async fn delete(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Result<u64> {
         .bind(to_uuids(ids))
         .execute(&mut *db)
         .await?;
-    crate::collabs::delete_lonely_syncs(db).await?;
+    crate::collabs::delete_lonely_syncs(&mut *db).await?;
+    crate::integrations::delete_lonely(db).await?;
     Ok(result.rows_affected())
 }

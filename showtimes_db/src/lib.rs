@@ -4,6 +4,7 @@ pub mod collabs;
 mod convert;
 pub mod encryption;
 pub mod errors;
+pub mod integrations;
 pub mod models;
 pub mod news;
 pub mod page;

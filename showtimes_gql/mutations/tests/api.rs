@@ -98,8 +98,8 @@ impl Api {
         let poster = Poster::default();
         let mut project =
             Project::new_with_poster_roles("A project", kind, server.id, poster, roles).unwrap();
-        project.add_episode_with_number_and_airing(1, jiff::Timestamp::from_second(1000).unwrap());
-        project.add_episode_with_number(2);
+        project.add_progress_with_number_and_date(1, jiff::Timestamp::from_second(1000).unwrap());
+        project.add_progress_with_number(2);
         let mut conn = self.db.acquire().await.unwrap();
         projects::save(&mut conn, &mut project).await.unwrap();
         project
@@ -123,10 +123,10 @@ impl Api {
     /// What changed in this project, oldest first
     async fn changes(&self, project: &Project) -> Vec<Value> {
         sqlx::query_scalar(
-            "SELECT data FROM events WHERE kind = 'project_changed' AND data->>'project' = $1
+            "SELECT data FROM events WHERE kind = 'project_changed' AND project_id = $1
             ORDER BY id",
         )
-        .bind(project.id.to_string())
+        .bind(showtimes_shared::ulid_to_uuid(project.id))
         .fetch_all(&self.db)
         .await
         .unwrap()
@@ -195,7 +195,10 @@ async fn progress_only_changes_what_was_asked(db: DatabaseShared) {
         .map(|s| s.key())
         .collect();
     assert_eq!(done, ["TL"]);
-    assert_eq!(saved.progress[0].aired, project.progress[0].aired);
+    assert_eq!(
+        saved.progress[0].scheduled_at,
+        project.progress[0].scheduled_at
+    );
     assert!(!saved.progress[1].statuses.iter().any(|s| s.finished()));
     assert_eq!(api.events().await, ["project_changed"]);
 }
@@ -471,7 +474,7 @@ async fn each_change_is_its_own_event(db: DatabaseShared) {
     let episode = set_progress(
         &project,
         r#"number: 1, silent: true, finished: true, delayReason: "Busy",
-        aired: "1970-01-02T00:00:00Z",
+        scheduledAt: "1970-01-02T00:00:00Z",
         statuses: [{ role: "TL", finished: true }, { role: "NEW", finished: true }]"#,
     );
     api.run(&owner, &episode).await.unwrap();
@@ -480,7 +483,7 @@ async fn each_change_is_its_own_event(db: DatabaseShared) {
     for query in [
         set_progress(&project, "number: 1, unsetDelay: true"),
         format!(
-            r#"mutation {{ updateProjectProgressRemove(id: "{}", episodes: [2, 9]) {{ id }} }}"#,
+            r#"mutation {{ updateProjectProgressRemove(id: "{}", numbers: [2, 9]) {{ id }} }}"#,
             project.id
         ),
         format!(
@@ -513,26 +516,26 @@ async fn each_change_is_its_own_event(db: DatabaseShared) {
         { "type": "staff_changed", "role": "TL", "old_user": null, "new_user": owner.id.to_string() },
         { "type": "poster_changed", "poster": serde_json::to_value(&project.poster).unwrap() },
         {
-            "type": "episode_rescheduled", "episode": 1,
-            "old_aired": "1970-01-01T00:16:40Z", "new_aired": "1970-01-02T00:00:00Z"
+            "type": "progress_rescheduled", "number": 1,
+            "old_scheduled_at": "1970-01-01T00:16:40Z", "new_scheduled_at": "1970-01-02T00:00:00Z"
         },
-        { "type": "episode_delay_changed", "episode": 1, "old_reason": null, "new_reason": "Busy" },
+        { "type": "progress_delay_changed", "number": 1, "old_reason": null, "new_reason": "Busy" },
         {
-            "type": "episode_role_changed", "episode": 1, "role": "TL", "finished": true,
+            "type": "progress_role_changed", "number": 1, "role": "TL", "finished": true,
             "user": owner.id.to_string()
         },
         {
-            "type": "episode_role_changed", "episode": 1, "role": "NEW", "finished": true,
+            "type": "progress_role_changed", "number": 1, "role": "NEW", "finished": true,
             "user": null
         },
         {
-            "type": "episode_release_changed", "episode": 1, "released": true,
-            "aired": "1970-01-02T00:00:00Z", "url": null
+            "type": "progress_release_changed", "number": 1, "released": true,
+            "scheduled_at": "1970-01-02T00:00:00Z", "url": null
         },
-        { "type": "episode_delay_changed", "episode": 1, "old_reason": "Busy", "new_reason": null },
-        { "type": "episode_removed", "episode": 2 },
-        { "type": "episode_added", "episode": 2, "aired": "1970-01-09T00:00:00Z" },
-        { "type": "status_changed", "old_status": "ACTIVE", "new_status": "PAUSED" },
+        { "type": "progress_delay_changed", "number": 1, "old_reason": "Busy", "new_reason": null },
+        { "type": "progress_removed", "number": 2 },
+        { "type": "progress_added", "number": 2, "scheduled_at": "1970-01-09T00:00:00Z" },
+        { "type": "status_changed", "old_status": "active", "new_status": "paused" },
     ]);
     expected[6]["poster"]["color"] = json!(1);
     assert_eq!(json!(only_changes(&events)), expected);
@@ -549,7 +552,7 @@ async fn each_change_is_its_own_event(db: DatabaseShared) {
         data { id serverId server { name } project { title } change {
             __typename
             ... on ProjectStaffChangedGQL { role oldUser { id } newUser { id } }
-            ... on EpisodeReleaseChangedGQL { episode released aired }
+            ... on ProgressReleaseChangedGQL { number released scheduledAt }
         } }
     } } }"#;
     assert_eq!(api.run(&owner, query).await, Err(1005));
@@ -767,7 +770,8 @@ async fn premium_decides_how_many_feeds_are_enabled(db: DatabaseShared) {
         let url = format!("https://example.com/{number}").parse().unwrap();
         let mut feed = RSSFeed::new(url, server.id);
         feed.enabled = number < 2;
-        rss::save(&api.db, &mut feed).await.unwrap();
+        let mut conn = api.db.acquire().await.unwrap();
+        rss::save(&mut conn, &mut feed).await.unwrap();
         feeds.push(feed);
     }
     let enable = format!(
@@ -881,8 +885,11 @@ async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
             &translator,
             r#"number: 1, releaseUrl: "https://example.com""#,
         ),
-        // Nothing else of the episode
-        (&checker, r#"number: 1, aired: "2026-01-01T00:00:00Z""#),
+        // Nothing else of the item
+        (
+            &checker,
+            r#"number: 1, scheduledAt: "2026-01-01T00:00:00Z""#,
+        ),
         (&checker, r#"number: 1, title: "Mine""#),
     ] {
         let query = set_progress(&project, episode);
@@ -1114,7 +1121,8 @@ async fn feeds_and_invites_are_only_for_who_manages_them(db: DatabaseShared) {
     let project = api.project(&server).await;
     let target = api.server(&other).await;
     let mut feed = RSSFeed::new("https://example.com/rss".parse().unwrap(), server.id);
-    rss::save(&api.db, &mut feed).await.unwrap();
+    let mut conn = api.db.acquire().await.unwrap();
+    rss::save(&mut conn, &mut feed).await.unwrap();
     let invite = format!(
         r#"mutation {{ collaborateProjects(input: {{ project: "{}", targetServer: "{}" }}) {{
             id
@@ -1193,7 +1201,7 @@ async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
     let saved = api.reload(&project).await;
     assert!(saved.progress[0].statuses.iter().any(|s| s.finished()));
     let actor: Option<String> =
-        sqlx::query_scalar("SELECT actor FROM events WHERE data->>'type' = 'episode_role_changed'")
+        sqlx::query_scalar("SELECT actor FROM events WHERE change_type = 'progress_role_changed'")
             .fetch_one(&api.db)
             .await
             .unwrap();
@@ -1236,8 +1244,8 @@ async fn an_episode_can_have_a_title(db: DatabaseShared) {
     assert_eq!(
         changes,
         [
-            json!({ "type": "episode_renamed", "episode": 1, "old_title": null, "new_title": "Prologue" }),
-            json!({ "type": "episode_renamed", "episode": 1, "old_title": "Prologue", "new_title": null }),
+            json!({ "type": "progress_renamed", "number": 1, "old_title": null, "new_title": "Prologue" }),
+            json!({ "type": "progress_renamed", "number": 1, "old_title": "Prologue", "new_title": null }),
         ]
     );
 }
@@ -1430,8 +1438,8 @@ async fn stats_count_what_the_user_can_see(db: DatabaseShared) {
     let mut admin = api.user("admin").await;
     admin.kind = UserKind::Admin;
 
-    let all = "{ projectStats { total ongoing waitingEpisodes } }";
-    let one = json!({ "projectStats": { "total": 1, "ongoing": 1, "waitingEpisodes": 1 } });
+    let all = "{ projectStats { total ongoing waitingItems } }";
+    let one = json!({ "projectStats": { "total": 1, "ongoing": 1, "waitingItems": 1 } });
     assert_eq!(api.run(&owner, all).await, Ok(one));
     let of = format!(
         r#"{{ projectStats(serverIds: ["{}"]) {{ total }} }}"#,

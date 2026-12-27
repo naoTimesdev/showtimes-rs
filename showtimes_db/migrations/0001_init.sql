@@ -2,12 +2,28 @@
 -- Enumerations are text, using the same names as the serde representation of the Rust enums.
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS unaccent;
+
+-- Immutable wrapper so `unaccent` can be used in generated columns and indexes.
+CREATE FUNCTION immutable_unaccent(input text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN public.unaccent('public.unaccent'::regdictionary, input);
+
+-- Text that only the server can read: `enc:v1:` and then the base64 of the nonce, the encrypted text and the tag.
+-- The key is `encryption_key` in the config of the server, PostgreSQL never sees it. Use this type for every secret that
+-- has to be read again. Secrets that are only compared are stored as a hash instead.
+CREATE DOMAIN encrypted_text AS text
+    CONSTRAINT encrypted_text_check CHECK (VALUE ~ '^enc:v1:[A-Za-z0-9+/]+={0,2}$');
 
 CREATE TABLE users (
     id                    uuid PRIMARY KEY,
     username              text NOT NULL,
-    avatar                jsonb,
-    kind                  text NOT NULL DEFAULT 'User' CHECK (kind IN ('User', 'Admin', 'Owner')),
+    avatar_kind           text,
+    avatar_key            text,
+    avatar_filename       text,
+    avatar_format         text,
+    avatar_parent         text,
+    kind                  text NOT NULL DEFAULT 'user' CHECK (kind IN ('user', 'admin', 'owner')),
     -- False for placeholders: people known from an import or from the bot who never logged in
     registered            boolean NOT NULL DEFAULT true,
     email                 text,
@@ -16,20 +32,33 @@ CREATE TABLE users (
     discord_id            text UNIQUE,
     discord_username      text,
     discord_avatar        text,
-    discord_access_token  text,
-    discord_refresh_token text,
+    discord_access_token  encrypted_text,
+    discord_refresh_token encrypted_text,
     discord_expires_at    bigint,
+    -- What the user allowed at the last login with Discord
+    discord_scopes        text[] NOT NULL DEFAULT '{}',
     created               timestamptz NOT NULL,
     updated               timestamptz NOT NULL,
     CHECK (password_hash IS NULL OR email IS NOT NULL),
-    CHECK (discord_id IS NULL OR discord_username IS NOT NULL)
+    CHECK (discord_id IS NULL OR discord_username IS NOT NULL),
+    CHECK (
+        (avatar_kind IS NULL AND avatar_key IS NULL AND avatar_filename IS NULL
+            AND avatar_format IS NULL AND avatar_parent IS NULL)
+        OR
+        (avatar_kind IS NOT NULL AND avatar_key IS NOT NULL AND avatar_filename IS NOT NULL
+            AND avatar_format IS NOT NULL)
+    )
 );
 CREATE UNIQUE INDEX users_email_key ON users (lower(email));
 
 CREATE TABLE user_api_keys (
     key_hash     text PRIMARY KEY,
+    -- To tell keys apart: the key itself is only shown once
+    id           uuid NOT NULL UNIQUE,
     user_id      uuid NOT NULL REFERENCES users ON DELETE CASCADE,
-    capabilities text[] NOT NULL
+    name         text NOT NULL,
+    capabilities text[] NOT NULL,
+    created      timestamptz NOT NULL
 );
 CREATE INDEX user_api_keys_user_id_idx ON user_api_keys (user_id);
 
@@ -48,20 +77,48 @@ CREATE TABLE user_passkeys (
 );
 CREATE INDEX user_passkeys_user_id_idx ON user_passkeys (user_id);
 
-CREATE TABLE servers (
-    id           uuid PRIMARY KEY,
-    name         text NOT NULL,
-    avatar       jsonb,
-    integrations jsonb NOT NULL DEFAULT '[]',
-    created      timestamptz NOT NULL,
-    updated      timestamptz NOT NULL
+-- Shared external integration records (Discord, FansubDB, metadata providers).
+-- `metadata` holds shared non-secret info about the external entity; never store secrets here.
+CREATE TABLE integrations (
+    id          uuid PRIMARY KEY,
+    kind        text NOT NULL,
+    external_id text NOT NULL,
+    metadata    jsonb NOT NULL DEFAULT '{}',
+    created     timestamptz NOT NULL,
+    updated     timestamptz NOT NULL,
+    UNIQUE (kind, external_id)
 );
-CREATE INDEX servers_integrations_idx ON servers USING gin (integrations jsonb_path_ops);
+
+CREATE TABLE servers (
+    id              uuid PRIMARY KEY,
+    name            text NOT NULL,
+    avatar_kind     text,
+    avatar_key      text,
+    avatar_filename text,
+    avatar_format   text,
+    avatar_parent   text,
+    created         timestamptz NOT NULL,
+    updated         timestamptz NOT NULL,
+    CHECK (
+        (avatar_kind IS NULL AND avatar_key IS NULL AND avatar_filename IS NULL
+            AND avatar_format IS NULL AND avatar_parent IS NULL)
+        OR
+        (avatar_kind IS NOT NULL AND avatar_key IS NOT NULL AND avatar_filename IS NOT NULL
+            AND avatar_format IS NOT NULL)
+    )
+);
+
+CREATE TABLE server_integrations (
+    server_id      uuid NOT NULL REFERENCES servers ON DELETE CASCADE,
+    integration_id uuid NOT NULL REFERENCES integrations ON DELETE CASCADE,
+    PRIMARY KEY (server_id, integration_id)
+);
+CREATE INDEX server_integrations_integration_id_idx ON server_integrations (integration_id);
 
 CREATE TABLE server_members (
     server_id uuid NOT NULL REFERENCES servers ON DELETE CASCADE,
     user_id   uuid NOT NULL REFERENCES users ON DELETE CASCADE,
-    privilege text NOT NULL CHECK (privilege IN ('ProjectManager', 'Manager', 'Admin', 'Owner')),
+    privilege text NOT NULL CHECK (privilege IN ('project_manager', 'manager', 'admin', 'owner')),
     -- The projects a ProjectManager may manage
     extras    uuid[] NOT NULL DEFAULT '{}',
     -- Position in the list, so members keep the order they were added in
@@ -74,29 +131,44 @@ CREATE INDEX server_members_user_id_idx ON server_members (user_id);
 -- text depends on settings. Text does not, so this can be indexed.
 CREATE FUNCTION project_search_text(title text, aliases text[]) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN normalize(title || E'\n' || array_to_string(aliases, E'\n'), NFKC);
+    RETURN immutable_unaccent(normalize(title || E'\n' || array_to_string(aliases, E'\n'), NFKC));
+-- Normalized search text without wildcards, used for accent-insensitive matching and similarity search.
+CREATE FUNCTION project_search_normalize(search text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN immutable_unaccent(normalize(search, NFKC));
 -- The ILIKE pattern for it. NFKC makes full-width and half-width text the same. It can turn text
 -- into wildcards (a full-width percent sign), so those are escaped after it.
 CREATE FUNCTION project_search_pattern(search text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN '%' || regexp_replace(normalize(search, NFKC), '([\\%_])', '\\\1', 'g') || '%';
+    RETURN '%' || regexp_replace(project_search_normalize(search), '([\\%_])', '\\\1', 'g') || '%';
 
 CREATE TABLE projects (
-    id           uuid PRIMARY KEY,
-    server_id    uuid NOT NULL REFERENCES servers ON DELETE CASCADE,
-    title        text NOT NULL,
-    kind         text NOT NULL,
-    status       text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'PAUSED', 'ARCHIVED')),
-    poster       jsonb NOT NULL,
-    aliases      text[] NOT NULL DEFAULT '{}',
-    search_text  text NOT NULL GENERATED ALWAYS AS (project_search_text(title, aliases)) STORED,
-    integrations jsonb NOT NULL DEFAULT '[]',
-    created      timestamptz NOT NULL,
-    updated      timestamptz NOT NULL
+    id              uuid PRIMARY KEY,
+    server_id       uuid NOT NULL REFERENCES servers ON DELETE CASCADE,
+    title           text NOT NULL,
+    kind            text NOT NULL,
+    status          text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'archived')),
+    poster_kind     text NOT NULL,
+    poster_key      text NOT NULL,
+    poster_filename text NOT NULL,
+    poster_format   text NOT NULL,
+    poster_parent   text,
+    -- 24-bit RGB color
+    poster_color    integer CHECK (poster_color BETWEEN 0 AND 16777215),
+    aliases         text[] NOT NULL DEFAULT '{}',
+    search_text     text NOT NULL GENERATED ALWAYS AS (project_search_text(title, aliases)) STORED,
+    created         timestamptz NOT NULL,
+    updated         timestamptz NOT NULL
 );
 CREATE INDEX projects_search_idx ON projects USING gin (search_text gin_trgm_ops);
 CREATE INDEX projects_server_id_idx ON projects (server_id);
-CREATE INDEX projects_integrations_idx ON projects USING gin (integrations jsonb_path_ops);
+
+CREATE TABLE project_integrations (
+    project_id     uuid NOT NULL REFERENCES projects ON DELETE CASCADE,
+    integration_id uuid NOT NULL REFERENCES integrations ON DELETE CASCADE,
+    PRIMARY KEY (project_id, integration_id)
+);
+CREATE INDEX project_integrations_integration_id_idx ON project_integrations (integration_id);
 
 CREATE TABLE project_roles (
     project_id  uuid NOT NULL REFERENCES projects ON DELETE CASCADE,
@@ -108,16 +180,31 @@ CREATE TABLE project_roles (
 );
 CREATE INDEX project_roles_assignee_id_idx ON project_roles (assignee_id);
 
-CREATE TABLE project_episodes (
+-- Progress items of a project (episodes, chapters, volumes, movies, patches, routes, ...)
+CREATE TABLE project_progress (
     project_id   uuid NOT NULL REFERENCES projects ON DELETE CASCADE,
     number       bigint NOT NULL CHECK (number >= 0),
     finished     boolean NOT NULL DEFAULT false,
-    aired        timestamptz,
+    scheduled_at timestamptz,
     delay_reason text,
-    -- [{"key": "TL", "finished": false}, ...]
-    statuses     jsonb NOT NULL DEFAULT '[]',
+    -- Another name for a progress item. Without one it is shown by its number.
+    title        text CHECK (title <> ''),
+    -- Where a finished release can be found
+    release_url  text CHECK (release_url ~ '^https?://'),
     PRIMARY KEY (project_id, number)
 );
+
+CREATE TABLE project_progress_statuses (
+    project_id uuid NOT NULL,
+    number     bigint NOT NULL,
+    role_key   text NOT NULL,
+    finished   boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (project_id, number, role_key),
+    FOREIGN KEY (project_id, number) REFERENCES project_progress (project_id, number) ON DELETE CASCADE,
+    FOREIGN KEY (project_id, role_key) REFERENCES project_roles (project_id, key) ON DELETE CASCADE
+);
+CREATE INDEX project_progress_statuses_open_idx
+    ON project_progress_statuses (project_id, role_key) WHERE NOT finished;
 
 CREATE TABLE collab_syncs (
     id      uuid PRIMARY KEY,
@@ -154,28 +241,40 @@ CREATE TABLE server_premiums (
 CREATE INDEX server_premiums_server_id_idx ON server_premiums (server_id, ends_at);
 
 CREATE TABLE rss_feeds (
-    id           uuid PRIMARY KEY,
-    server_id    uuid NOT NULL REFERENCES servers ON DELETE CASCADE,
-    url          text NOT NULL,
-    enabled      boolean NOT NULL DEFAULT true,
-    integrations jsonb NOT NULL DEFAULT '[]',
-    display      jsonb NOT NULL,
-    last_mod     text,
-    etag         text,
-    created      timestamptz NOT NULL,
-    updated      timestamptz NOT NULL
+    id        uuid PRIMARY KEY,
+    server_id uuid NOT NULL REFERENCES servers ON DELETE CASCADE,
+    url       text NOT NULL,
+    enabled   boolean NOT NULL DEFAULT true,
+    display   jsonb NOT NULL,
+    last_mod  text,
+    etag      text,
+    created   timestamptz NOT NULL,
+    updated   timestamptz NOT NULL
 );
 CREATE INDEX rss_feeds_server_id_idx ON rss_feeds (server_id, enabled);
 
+CREATE TABLE rss_feed_integrations (
+    feed_id        uuid NOT NULL REFERENCES rss_feeds ON DELETE CASCADE,
+    integration_id uuid NOT NULL REFERENCES integrations ON DELETE CASCADE,
+    PRIMARY KEY (feed_id, integration_id)
+);
+CREATE INDEX rss_feed_integrations_integration_id_idx ON rss_feed_integrations (integration_id);
+
 -- Kept after the thing they describe is gone, so there are no foreign keys
 CREATE TABLE events (
-    id        uuid PRIMARY KEY,
-    kind      text NOT NULL,
-    data      jsonb NOT NULL,
-    actor     text,
-    timestamp timestamptz NOT NULL
+    id          uuid PRIMARY KEY,
+    kind        text NOT NULL,
+    change_type text,
+    project_id  uuid,
+    server_id   uuid,
+    batch_id    uuid,
+    data        jsonb NOT NULL,
+    actor       text,
+    timestamp   timestamptz NOT NULL
 );
 CREATE INDEX events_kind_id_idx ON events (kind, id);
+CREATE INDEX events_project_id_idx ON events (project_id, id) WHERE project_id IS NOT NULL;
+CREATE INDEX events_server_id_idx ON events (server_id, id) WHERE server_id IS NOT NULL;
 
 CREATE TABLE rss_entries (
     id        uuid PRIMARY KEY,
@@ -187,3 +286,14 @@ CREATE TABLE rss_entries (
 );
 CREATE INDEX rss_entries_feed_id_idx ON rss_entries (feed_id, id);
 CREATE INDEX rss_entries_server_id_idx ON rss_entries (server_id);
+
+-- Short news for everyone who uses the dashboard, written by admins. One in the future is not shown before that.
+CREATE TABLE news (
+    id           uuid PRIMARY KEY,
+    title        text NOT NULL,
+    body         text NOT NULL DEFAULT '',
+    link         text CHECK (link ~ '^https?://'),
+    published_at timestamptz NOT NULL,
+    created      timestamptz NOT NULL,
+    updated      timestamptz NOT NULL
+);

@@ -61,8 +61,10 @@ The rules are in [09](09-accounts-and-login.md).
 - `users(search:)` finds a part of the name, or a whole Discord ID. `users` is still only for admins.
 - `searchServers(query:)` gives the name and picture of up to 10 servers, by a part of the name, or a whole ID of the
   server or its Discord server.
-- `ProjectProgressGQL.title` is another name for an episode. Show the number when it is `null`.
-- `ProjectProgressGQL.releaseUrl` is where a released episode can be found, or `null`.
+- `ProjectProgressGQL.title` is another name for a progress item. Show the number when it is `null`.
+- `ProjectProgressGQL.releaseUrl` is where a released item can be found, or `null`.
+- `ProjectProgressGQL.scheduledAt` replaces `airDate`.
+- `ExternalSearch.totalCount` replaces `episodes`.
 - `servers(search:)` finds the same way, but only the servers that the user may see: their own, or all for admins.
 - `servers(integration: {id, kind})` finds the server that belongs to a Discord server.
 - `Server.rssFeeds` lists the feeds for admins of the server, `Server.collaborationInvites` the open invites from and to
@@ -76,8 +78,13 @@ The rules are in [09](09-accounts-and-login.md).
 - `updateProject` works for staff, but only for `progress`: everyone may change `statuses` of their own roles, and the QC
   may change `finished`, `releaseUrl`, `delayReason` and `unsetDelay`. Both can be `silent`. Anything else in the same
   request refuses all of it.
-- `releaseUrl` of an episode in `progress` is a http or https link of at most 512 characters, an empty one removes it. It
-  is ignored for an episode that is not released, and undoing a release removes it.
+- `ProjectProgressUpdateInputGQL.scheduledAt` and `ProgressCreateInputGQL.scheduledAt` replace `aired`.
+- `ProjectCreateMetadataInputGQL.totalCount` replaces `episode`.
+- `updateProjectProgressAdd(id, items)` replaces `episodes`, and `updateProjectProgressRemove(id, numbers)` replaces
+  `episodes`.
+- `GQLErrorCode::ProjectEmptyProgress` replaces `ProjectEmptyEpisodes` (still code `3006`).
+- `releaseUrl` of a progress item in `progress` is a http or https link of at most 512 characters, an empty one removes
+  it. It is ignored for an item that is not released, and undoing a release removes it.
 - `setServerMember` adds or changes a member, `removeServerMember` removes one. It needs an admin of the server, who can
   only change members below them. Everyone can leave. Making someone the owner turns the old owner into an admin.
 - `ensureDiscordUser` returns the user with this Discord ID, or creates one that waits for them to log in. It needs the
@@ -116,12 +123,12 @@ The rules are in [09](09-accounts-and-login.md).
 
   | Type | Fields |
   |---|---|
-  | `EpisodeRoleChangedGQL` | `episode`, `role`, `finished`, `user` who has the role |
-  | `EpisodeReleaseChangedGQL` | `episode`, `released`, `aired`, `url` of the release or `null` |
-  | `EpisodeDelayChangedGQL` | `episode`, `oldReason`, `newReason`: `null` without a delay |
-  | `EpisodeRenamedGQL` | `episode`, `oldTitle`, `newTitle`: `null` when it only has its number |
-  | `EpisodeRescheduledGQL` | `episode`, `oldAired`, `newAired` |
-  | `EpisodeAddedGQL`, `EpisodeRemovedGQL` | `episode`, and `aired` of a new one |
+  | `ProgressRoleChangedGQL` | `number`, `role`, `finished`, `user` who has the role |
+  | `ProgressReleaseChangedGQL` | `number`, `released`, `scheduledAt`, `url` of the release or `null` |
+  | `ProgressDelayChangedGQL` | `number`, `oldReason`, `newReason`: `null` without a delay |
+  | `ProgressRenamedGQL` | `number`, `oldTitle`, `newTitle`: `null` when it only has its number |
+  | `ProgressRescheduledGQL` | `number`, `oldScheduledAt`, `newScheduledAt` |
+  | `ProgressAddedGQL`, `ProgressRemovedGQL` | `number`, and `scheduledAt` of a new one |
   | `ProjectStaffChangedGQL` | `role`, `oldUser`, `newUser` |
   | `ProjectRoleAddedGQL`, `ProjectRoleRemovedGQL`, `ProjectRoleRenamedGQL` | `key`, and `name` or `oldName` and `newName` |
   | `ProjectRenamedGQL`, `ProjectAliasesChangedGQL`, `ProjectIntegrationsChangedGQL`, `ProjectStatusChangedGQL` | the old and new value |
@@ -176,7 +183,7 @@ These need `bot_token` under `[discord]` in the config, the same token as the bo
 ## Statistics
 
 - `projectStats(serverIds)` counts the projects that `projects` would find: `total`, `finished`, `ongoing`,
-  `releasedEpisodes`, and `waitingEpisodes` that aired but are not released.
+  `releasedItems`, and `waitingItems` whose scheduled date has passed but are not released.
 - `stats.projects` has the same numbers. `unfinished` is gone, `ongoing` leaves out paused and archived projects.
 
 ## News

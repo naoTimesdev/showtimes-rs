@@ -246,8 +246,8 @@ pub enum GQLErrorCode {
     ProjectArchived = 3004,
     /// Project role does not exist
     ProjectRoleNotFound = 3005,
-    /// Project episodes is empty
-    ProjectEmptyEpisodes = 3006,
+    /// Project progress is empty
+    ProjectEmptyProgress = 3006,
     /// Project has a role with this key already
     ProjectRoleExists = 3007,
     /// Failed to create project

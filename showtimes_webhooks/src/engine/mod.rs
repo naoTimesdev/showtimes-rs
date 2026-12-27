@@ -31,16 +31,16 @@ pub trait WebhookEnginePayload: WebhookEngine {
     fn project_progress(
         &self,
         project: &showtimes_db::m::Project,
-        before: &showtimes_db::m::EpisodeProgress,
-        after: &showtimes_db::m::EpisodeProgress,
+        before: &showtimes_db::m::ProjectProgress,
+        after: &showtimes_db::m::ProjectProgress,
     ) -> Result<reqwest::Body, WebhookEnginePayloadError>;
     /// The project progress payload
     fn project_progress_batch(
         &self,
         project: &showtimes_db::m::Project,
         pairs: &[(
-            showtimes_db::m::EpisodeProgress,
-            showtimes_db::m::EpisodeProgress,
+            showtimes_db::m::ProjectProgress,
+            showtimes_db::m::ProjectProgress,
         )],
     ) -> Result<reqwest::Body, WebhookEnginePayloadError>;
     /// The project release payload

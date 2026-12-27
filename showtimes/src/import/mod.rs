@@ -104,7 +104,7 @@ async fn import_legacy(
     let mut tx = db.begin().await?;
     if reset {
         // Everything else belongs to a user or a server
-        sqlx::query("TRUNCATE users, servers, collab_syncs, events CASCADE")
+        sqlx::query("TRUNCATE users, servers, integrations, collab_syncs, events CASCADE")
             .execute(&mut *tx)
             .await?;
     }

@@ -86,10 +86,11 @@ pub struct ExternalSearch {
     release_date: Option<ExternalSearchFuzzyDate>,
     /// The image URL of the media
     image: Option<String>,
-    /// The total "episodes" of the media
+    /// The total count of items (episodes, chapters, volumes, etc.) in the media
     ///
-    /// This is only used if `kind` has multiple episodes format.
-    episodes: Option<u32>,
+    /// This is only used if the media format has multiple items.
+    #[graphql(name = "totalCount")]
+    total_count: Option<u32>,
     /// The source of the media
     source: ExternalSearchSource,
     /// If the media is adult or NSFW
@@ -123,7 +124,7 @@ impl ExternalSearch {
             description: media.description.clone(),
             release_date: media.start_date.map(|d| d.into()),
             image: media.cover_image.get_image(),
-            episodes: media.episodes.map(|e| e as u32),
+            total_count: media.episodes.map(|e| e as u32),
             source: ExternalSearchSource::Anilist,
             nsfw: media.is_adult,
         }
@@ -157,7 +158,7 @@ impl ExternalSearch {
             description: media.overview.clone(),
             release_date,
             image: media.poster_url(),
-            episodes: None,
+            total_count: None,
             source: ExternalSearchSource::TMDb,
             nsfw: media.adult,
         }
@@ -194,7 +195,7 @@ impl ExternalSearch {
             description: media.description.clone(),
             release_date: rls_date,
             image: Some(media.image.url.clone()),
-            episodes: None,
+            total_count: None,
             source: ExternalSearchSource::Vndb,
             // Bad metrics but it kinda works I guess?
             nsfw: media.image.is_nsfw(),

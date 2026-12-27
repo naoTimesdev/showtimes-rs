@@ -67,7 +67,7 @@ impl Default for ImageMetadata {
 #[derive(
     Debug, Copy, Clone, PartialEq, Eq, showtimes_derive::SerdeAutomata, showtimes_derive::EnumName,
 )]
-#[serde_automata(serialize_rename_all = "SCREAMING_SNAKE_CASE", case_sensitive = false)]
+#[serde_automata(serialize_rename_all = "snake_case", case_sensitive = false)]
 pub enum IntegrationType {
     // Related to Discord
     /// A Discord Role ID
@@ -78,7 +78,7 @@ pub enum IntegrationType {
     DiscordUser,
     /// A Discord Text Channel ID
     #[serde_automata(
-        ser_rename = "DISCORD_TEXT_CHANNEL",
+        ser_rename = "discord_text_channel",
         deser_rename = "discordchannel, discord_channel, discord_text_channel"
     )]
     DiscordChannel,
@@ -87,38 +87,38 @@ pub enum IntegrationType {
     DiscordGuild,
     // Related to FansubDB
     /// Your group FansubDB ID
-    #[serde_automata(ser_rename = "FANSUBDB_ID", deser_rename = "fansubdb, fansubdb_id")]
+    #[serde_automata(ser_rename = "fansubdb_id", deser_rename = "fansubdb, fansubdb_id")]
     FansubDB,
     /// A FansubDB Project ID
     #[serde_automata(
-        ser_rename = "FANSUBDB_PROJECT_ID",
+        ser_rename = "fansubdb_project_id",
         deser_rename = "fansubdbproject, fansubdb_project, fansubdb_project_id"
     )]
     FansubDBProject,
     /// A FansubDB Shows ID
     #[serde_automata(
-        ser_rename = "FANSUBDB_SHOWS_ID",
+        ser_rename = "fansubdb_shows_id",
         deser_rename = "fansubdbshows, fansubdb_shows, fansubdb_shows_id"
     )]
     FansubDBShows,
     // Related to Providers
     /// Anilist ID
     #[serde_automata(
-        ser_rename = "PVD_ANILIST",
+        ser_rename = "pvd_anilist",
         deser_rename = "provideranilist, pvd_anilist, anilist"
     )]
     ProviderAnilist,
     /// Anilist MAL ID mapping
     #[serde_automata(
-        ser_rename = "PVD_ANILIST_MAL",
+        ser_rename = "pvd_anilist_mal",
         deser_rename = "provideranilistmal, pvd_anilistmal, pvd_anilist_mal, anilistmal, anilist_mal"
     )]
     ProviderAnilistMal,
     /// VNDB ID
-    #[serde_automata(ser_rename = "PVD_VNDB", deser_rename = "providervndb, pvd_vndb, vndb")]
+    #[serde_automata(ser_rename = "pvd_vndb", deser_rename = "providervndb, pvd_vndb, vndb")]
     ProviderVndb,
     /// TMDB ID
-    #[serde_automata(ser_rename = "PVD_TMDB", deser_rename = "providertmdb, pvd_tmdb, tmdb")]
+    #[serde_automata(ser_rename = "pvd_tmdb", deser_rename = "providertmdb, pvd_tmdb, tmdb")]
     ProviderTmdb,
 }
 

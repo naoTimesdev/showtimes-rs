@@ -112,7 +112,7 @@ impl WebhookEnginePayload for DiscordEngine {
     fn project_release(
         &self,
         project: &showtimes_db::m::Project,
-        episode: &showtimes_db::m::EpisodeProgress,
+        episode: &showtimes_db::m::ProjectProgress,
     ) -> Result<reqwest::Body, super::WebhookEnginePayloadError> {
         // TODO: Make adjustment
 
@@ -128,7 +128,7 @@ impl WebhookEnginePayload for DiscordEngine {
     fn project_release_multi(
         &self,
         project: &showtimes_db::m::Project,
-        episodes: &[showtimes_db::m::EpisodeProgress],
+        episodes: &[showtimes_db::m::ProjectProgress],
     ) -> Result<reqwest::Body, super::WebhookEnginePayloadError> {
         // TODO: Make adjustment
 
@@ -144,7 +144,7 @@ impl WebhookEnginePayload for DiscordEngine {
     fn project_unrelease(
         &self,
         project: &showtimes_db::m::Project,
-        episode: &showtimes_db::m::EpisodeProgress,
+        episode: &showtimes_db::m::ProjectProgress,
     ) -> Result<reqwest::Body, super::WebhookEnginePayloadError> {
         // TODO: Make adjustment
 
@@ -160,7 +160,7 @@ impl WebhookEnginePayload for DiscordEngine {
     fn project_unrelease_multi(
         &self,
         project: &showtimes_db::m::Project,
-        episodes: &[showtimes_db::m::EpisodeProgress],
+        episodes: &[showtimes_db::m::ProjectProgress],
     ) -> Result<reqwest::Body, super::WebhookEnginePayloadError> {
         // TODO: Make adjustment
 
@@ -176,8 +176,8 @@ impl WebhookEnginePayload for DiscordEngine {
     fn project_progress(
         &self,
         project: &showtimes_db::m::Project,
-        before: &showtimes_db::m::EpisodeProgress,
-        after: &showtimes_db::m::EpisodeProgress,
+        before: &showtimes_db::m::ProjectProgress,
+        after: &showtimes_db::m::ProjectProgress,
     ) -> Result<reqwest::Body, super::WebhookEnginePayloadError> {
         // TODO: Make adjustment
 
@@ -194,8 +194,8 @@ impl WebhookEnginePayload for DiscordEngine {
         &self,
         project: &showtimes_db::m::Project,
         pairs: &[(
-            showtimes_db::m::EpisodeProgress,
-            showtimes_db::m::EpisodeProgress,
+            showtimes_db::m::ProjectProgress,
+            showtimes_db::m::ProjectProgress,
         )],
     ) -> Result<reqwest::Body, super::WebhookEnginePayloadError> {
         // TODO: Make adjustment

@@ -89,7 +89,7 @@ static DEFAULT_ROLES_UNKNOWN: LazyLock<Vec<Role>> =
 
 /// The list of enums holding the project kinds.
 #[derive(Debug, Copy, Clone, showtimes_derive::SerdeAutomata)]
-#[serde_automata(serialize_rename_all = "SCREAMING_SNAKE_CASE", case_sensitive = false)]
+#[serde_automata(serialize_rename_all = "snake_case", case_sensitive = false)]
 pub enum ProjectKind {
     /// The project is a show.
     #[serde_automata(deser_rename = "show, shows")]
@@ -122,7 +122,7 @@ impl ProjectKind {
 
 /// The list of enums holding the project types.
 #[derive(Debug, Copy, Clone, Default, showtimes_derive::SerdeAutomata)]
-#[serde_automata(serialize_rename_all = "SCREAMING_SNAKE_CASE", case_sensitive = false)]
+#[serde_automata(serialize_rename_all = "snake_case", case_sensitive = false)]
 pub enum ProjectType {
     /// The project is a movie.
     #[serde_automata(deser_rename = "movie, movies")]
@@ -132,7 +132,7 @@ pub enum ProjectType {
     #[default]
     Series,
     /// Oneshots of a series.
-    #[serde_automata(ser_rename = "OVAs", deser_rename = "ova, ovas")]
+    #[serde_automata(ser_rename = "ovas", deser_rename = "ova, ovas")]
     OVAs,
     /// The project is a standard literature books.
     #[serde_automata(deser_rename = "book, books")]
@@ -465,33 +465,33 @@ impl Poster {
     }
 }
 
-/// The model holding a status of a single episode/chapter.
+/// The model holding a status of a single progress item (episode, chapter, volume, movie, patch, ...).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EpisodeProgress {
-    /// The episode/chapter number.
+pub struct ProjectProgress {
+    /// The item number.
     pub number: u64,
-    /// Is the episode/chapter finished/released.
+    /// Is the item finished/released.
     pub finished: bool,
-    /// The airing/release date of the episode/chapter.
-    pub aired: Option<jiff::Timestamp>,
-    /// The list of roles in the episode/chapter.
+    /// The scheduled release/airing date of the item.
+    pub scheduled_at: Option<jiff::Timestamp>,
+    /// The list of role statuses for the item.
     pub statuses: Vec<RoleStatus>,
-    /// The delay reason of the episode/chapter.
+    /// The delay reason of the item.
     pub delay_reason: Option<String>,
-    /// Another name for the episode/chapter, it is shown by its number without one.
+    /// Another name for the item, it is shown by its number without one.
     #[serde(default)]
     pub title: Option<String>,
-    /// Where the release can be found, only for a finished episode/chapter.
+    /// Where the release can be found, only for a finished item.
     #[serde(default)]
     pub release_url: Option<String>,
 }
 
-impl EpisodeProgress {
+impl ProjectProgress {
     pub fn new(number: u64, finished: bool) -> Self {
-        EpisodeProgress {
+        ProjectProgress {
             number,
             finished,
-            aired: None,
+            scheduled_at: None,
             statuses: vec![],
             delay_reason: None,
             title: None,
@@ -500,10 +500,10 @@ impl EpisodeProgress {
     }
 
     pub fn new_with_roles(number: u64, finished: bool, roles: &[Role]) -> Self {
-        EpisodeProgress {
+        ProjectProgress {
             number,
             finished,
-            aired: None,
+            scheduled_at: None,
             statuses: roles.iter().map(RoleStatus::from).collect(),
             delay_reason: None,
             title: None,
@@ -512,10 +512,10 @@ impl EpisodeProgress {
     }
 
     pub fn with_statuses(&self, statuses: Vec<RoleStatus>) -> Self {
-        EpisodeProgress {
+        ProjectProgress {
             number: self.number,
             finished: self.finished,
-            aired: self.aired,
+            scheduled_at: self.scheduled_at,
             delay_reason: self.delay_reason.clone(),
             title: self.title.clone(),
             release_url: self.release_url.clone(),
@@ -531,15 +531,15 @@ impl EpisodeProgress {
         self.delay_reason = None;
     }
 
-    pub fn set_aired(&mut self, aired: Option<jiff::Timestamp>) {
-        self.aired = aired;
+    pub fn set_scheduled_at(&mut self, scheduled_at: Option<jiff::Timestamp>) {
+        self.scheduled_at = scheduled_at;
     }
 
-    pub fn set_aired_from_unix(&mut self, aired: i64) -> SHDbResult<()> {
-        let timestamp = jiff::Timestamp::from_second(aired)
-            .map_err(|_| crate::errors::Error::TimeConversionError(aired))?;
+    pub fn set_scheduled_at_from_unix(&mut self, scheduled_at: i64) -> SHDbResult<()> {
+        let timestamp = jiff::Timestamp::from_second(scheduled_at)
+            .map_err(|_| crate::errors::Error::TimeConversionError(scheduled_at))?;
 
-        self.aired = Some(timestamp);
+        self.scheduled_at = Some(timestamp);
         Ok(())
     }
 
@@ -550,17 +550,17 @@ impl EpisodeProgress {
         }
     }
 
-    /// Check if any role is done with the episode/chapter.
+    /// Check if any role is done with the item.
     pub fn is_progressing(&self) -> bool {
         self.statuses.iter().any(|s| s.finished)
     }
 
-    /// Check if the episode/chapter is finished.
+    /// Check if the item is finished.
     pub fn is_finished(&self) -> bool {
         self.finished
     }
 
-    /// Propagate roles changes from the project to the episode/chapter.
+    /// Propagate roles changes from the project to the item.
     pub fn propagate_roles(&mut self, roles: &[Role]) {
         let roles_keys: Vec<String> = roles.iter().map(|r| r.key.clone()).collect();
         // Update the statuses
@@ -586,11 +586,11 @@ impl EpisodeProgress {
     }
 }
 
-impl PartialEq for EpisodeProgress {
+impl PartialEq for ProjectProgress {
     fn eq(&self, other: &Self) -> bool {
         self.number == other.number
             && self.finished == other.finished
-            && self.aired == other.aired
+            && self.scheduled_at == other.scheduled_at
             && self.compare_statuses(other)
             && self.delay_reason == other.delay_reason
             && self.title == other.title
@@ -598,15 +598,15 @@ impl PartialEq for EpisodeProgress {
     }
 }
 
-impl Eq for EpisodeProgress {}
+impl Eq for ProjectProgress {}
 
-impl PartialOrd for EpisodeProgress {
+impl PartialOrd for ProjectProgress {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for EpisodeProgress {
+impl Ord for ProjectProgress {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.number.cmp(&other.number)
     }
@@ -622,7 +622,7 @@ impl Ord for EpisodeProgress {
 /// When the other server is syncing project with archived status it will silently update the information
 /// without announcing it to the public.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "snake_case")]
 pub enum ProjectStatus {
     /// The project is currently ongoing or active.
     ///
@@ -637,7 +637,7 @@ pub enum ProjectStatus {
     /// The current project is dropped or archived.
     ///
     /// Determining archive or dropped status:
-    /// - When all episodes/chapters in the project are finished and released, the project is archived.
+    /// - When all items in the project are finished and released, the project is archived.
     /// - Otherwise, the project is dropped.
     ///
     /// User can't do any changes in the project.
@@ -657,8 +657,8 @@ pub struct Project {
     pub roles: Vec<Role>,
     /// The list of role assignees in the project.
     pub assignees: Vec<RoleAssignee>,
-    /// The list of episode/chapter progress in the project.
-    pub progress: Vec<EpisodeProgress>,
+    /// The list of progress items in the project.
+    pub progress: Vec<ProjectProgress>,
     /// The list of aliases of the project.
     pub aliases: Vec<String>,
     /// The integrations of this project.
@@ -779,49 +779,49 @@ impl Project {
         })
     }
 
-    /// Create a new episode/chapter progress.
-    pub fn add_episode(&mut self) {
+    /// Create a new progress item.
+    pub fn add_progress(&mut self) {
         let number = self.progress.len() as u64 + 1;
         self.progress
-            .push(EpisodeProgress::new_with_roles(number, false, &self.roles));
+            .push(ProjectProgress::new_with_roles(number, false, &self.roles));
     }
 
-    /// Create a new episode/chapter progress with specific episode/chapter number.
-    pub fn add_episode_with_number(&mut self, number: u64) {
-        let episode = EpisodeProgress::new_with_roles(number, false, &self.roles);
-        self.progress.push(episode);
+    /// Create a new progress item with a specific number.
+    pub fn add_progress_with_number(&mut self, number: u64) {
+        let item = ProjectProgress::new_with_roles(number, false, &self.roles);
+        self.progress.push(item);
     }
 
-    /// Create a new episode/chapter progress with specific episode/chapter number and airing date.
-    pub fn add_episode_with_number_and_airing(&mut self, number: u64, aired_at: jiff::Timestamp) {
-        let mut episode = EpisodeProgress::new_with_roles(number, false, &self.roles);
-        episode.set_aired(Some(aired_at));
-        self.progress.push(episode);
+    /// Create a new progress item with a specific number and scheduled date.
+    pub fn add_progress_with_number_and_date(
+        &mut self,
+        number: u64,
+        scheduled_at: jiff::Timestamp,
+    ) {
+        let mut item = ProjectProgress::new_with_roles(number, false, &self.roles);
+        item.set_scheduled_at(Some(scheduled_at));
+        self.progress.push(item);
     }
 
-    /// Remove an episode/chapter progress.
-    pub fn remove_episode(&mut self, number: u64) {
+    /// Remove a progress item.
+    pub fn remove_progress(&mut self, number: u64) {
         self.progress.retain(|e| e.number != number);
     }
 
-    /// Find an episode/chapter progress by number.
-    pub fn find_episode(&self, number: u64) -> Option<&EpisodeProgress> {
+    /// Find a progress item by number.
+    pub fn find_progress(&self, number: u64) -> Option<&ProjectProgress> {
         self.progress.iter().find(|e| e.number == number)
     }
 
-    /// Find an episode/chapter progress by number but mutable.
-    pub fn find_episode_mut(&mut self, number: u64) -> Option<&mut EpisodeProgress> {
+    /// Find a progress item by number mutably.
+    pub fn find_progress_mut(&mut self, number: u64) -> Option<&mut ProjectProgress> {
         self.progress.iter_mut().find(|e| e.number == number)
     }
 
-    /// Update an episode/chapter progress.
-    pub fn update_episode(&mut self, episode: EpisodeProgress) {
-        if let Some(ep) = self
-            .progress
-            .iter_mut()
-            .find(|e| e.number == episode.number)
-        {
-            *ep = episode;
+    /// Update a progress item.
+    pub fn update_progress(&mut self, item: ProjectProgress) {
+        if let Some(existing) = self.progress.iter_mut().find(|e| e.number == item.number) {
+            *existing = item;
         }
     }
 
@@ -870,7 +870,7 @@ impl Project {
         });
     }
 
-    /// Sort ascendingly the progress episodes/chapters by number.
+    /// Sort the project progress items ascendingly by number.
     pub fn sort_progress(&mut self) {
         self.progress.sort();
     }

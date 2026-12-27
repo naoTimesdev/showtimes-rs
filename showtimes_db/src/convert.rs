@@ -24,6 +24,32 @@ pub(crate) fn enum_text<T: Serialize>(value: &T) -> sqlx::Result<String> {
     }
 }
 
+use crate::m::ImageMetadata;
+
+pub(crate) fn optional_image(row: &PgRow, prefix: &str) -> sqlx::Result<Option<ImageMetadata>> {
+    let kind: Option<String> = row.try_get(format!("{prefix}_kind").as_str())?;
+    let Some(kind) = kind else {
+        return Ok(None);
+    };
+    Ok(Some(ImageMetadata {
+        kind,
+        key: row.try_get(format!("{prefix}_key").as_str())?,
+        filename: row.try_get(format!("{prefix}_filename").as_str())?,
+        format: row.try_get(format!("{prefix}_format").as_str())?,
+        parent: row.try_get(format!("{prefix}_parent").as_str())?,
+    }))
+}
+
+pub(crate) fn required_image(row: &PgRow, prefix: &str) -> sqlx::Result<ImageMetadata> {
+    Ok(ImageMetadata {
+        kind: row.try_get(format!("{prefix}_kind").as_str())?,
+        key: row.try_get(format!("{prefix}_key").as_str())?,
+        filename: row.try_get(format!("{prefix}_filename").as_str())?,
+        format: row.try_get(format!("{prefix}_format").as_str())?,
+        parent: row.try_get(format!("{prefix}_parent").as_str())?,
+    })
+}
+
 /// Shortcuts to read our types from a row
 pub(crate) trait RowExt {
     fn ulid(&self, column: &str) -> sqlx::Result<Ulid>;

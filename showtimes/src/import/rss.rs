@@ -210,7 +210,7 @@ pub async fn import(
                 created: now + offset,
                 ..RSSFeed::new(url, server.id)
             };
-            rss::save(&mut *tx, &mut feed).await?;
+            rss::save(&mut tx, &mut feed).await?;
 
             match fetched {
                 Some(value) => {

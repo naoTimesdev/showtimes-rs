@@ -325,7 +325,7 @@ pub async fn mutate_rss_feed_create(
     )?;
     feed.enabled = feeds.iter().filter(|f| f.enabled).count() < limit.limit;
 
-    rss::save(&mut *tx, &mut feed)
+    rss::save(&mut tx, &mut feed)
         .await
         .db_error(GQLErrorCode::RSSFeedCreateError)?;
     tx.commit()
@@ -410,7 +410,7 @@ pub async fn mutate_rss_feed_update(
         input.integrations.as_deref().unwrap_or_default(),
     )?;
 
-    rss::save(&mut *tx, &mut feed)
+    rss::save(&mut tx, &mut feed)
         .await
         .db_error(GQLErrorCode::RSSFeedUpdateError)?;
     tx.commit()

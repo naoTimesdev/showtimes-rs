@@ -91,11 +91,57 @@ async fn insert_event(
     db: &mut PgConnection,
     event: m::SHEvent<serde_json::Value>,
 ) -> sqlx::Result<()> {
+    let str_field = |name: &str| {
+        event
+            .data
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let uuid_field = |name: &str| {
+        event
+            .data
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| Ulid::from_string(s).ok())
+            .map(ulid_to_uuid)
+    };
+    let change_type = if event.kind == m::EventKind::ProjectChanged {
+        str_field("type")
+    } else {
+        None
+    };
+    let project_id = uuid_field("project").or_else(|| {
+        matches!(
+            event.kind,
+            m::EventKind::ProjectCreated | m::EventKind::ProjectDeleted
+        )
+        .then(|| uuid_field("id"))
+        .flatten()
+    });
+    let server_id = uuid_field("server").or_else(|| {
+        matches!(
+            event.kind,
+            m::EventKind::ServerCreated
+                | m::EventKind::ServerUpdated
+                | m::EventKind::ServerDeleted
+                | m::EventKind::ServerPremiumChanged
+        )
+        .then(|| uuid_field("id"))
+        .flatten()
+    });
+    let batch_id = uuid_field("batch");
+
     sqlx::query(
-        "INSERT INTO events (id, kind, data, actor, timestamp) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO events (id, kind, change_type, project_id, server_id, batch_id, data, actor, timestamp)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(ulid_to_uuid(event.id))
     .bind(event.kind.to_name())
+    .bind(change_type)
+    .bind(project_id)
+    .bind(server_id)
+    .bind(batch_id)
     .bind(event.data)
     .bind(event.actor)
     .bind(jiff_sqlx::Timestamp::from(event.timestamp))

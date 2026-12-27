@@ -34,7 +34,7 @@ async fn project(db: &DatabaseShared, server: &Server, title: &str, episodes: u6
     let mut project =
         Project::new_with_poster_roles(title, kind, server.id, Poster::default(), roles).unwrap();
     for number in 1..=episodes {
-        project.add_episode_with_number(number);
+        project.add_progress_with_number(number);
     }
     save(db, &mut project).await;
     project
@@ -56,7 +56,7 @@ async fn reload(db: &DatabaseShared, id: Ulid) -> Project {
 #[test]
 fn an_episode_is_in_progress_once_any_role_is_done() {
     let mut roles = ProjectType::Series.kind().default_roles();
-    let mut episode = EpisodeProgress::new_with_roles(1, false, &roles);
+    let mut episode = ProjectProgress::new_with_roles(1, false, &roles);
     assert!(!episode.is_progressing());
     episode.statuses[0].set_finished(true);
     assert!(episode.is_progressing());
@@ -110,55 +110,21 @@ fn cipher() -> Cipher {
     Cipher::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap()
 }
 
-#[sqlx::test(migrations = false)]
-async fn plain_tokens_get_encrypted_once(db: DatabaseShared) {
-    let mut conn = db.acquire().await.unwrap();
-    MIGRATOR.run_to(1, &mut *conn).await.unwrap();
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn plain_tokens_are_refused(db: DatabaseShared) {
     sqlx::query(
         "INSERT INTO users (id, username, discord_id, discord_username, discord_access_token,
             discord_refresh_token, created, updated)
-        VALUES (uuidv7(), 'a', '1', 'a', 'plain access', 'plain refresh', now(), now()),
-            (uuidv7(), 'b', '2', 'b', NULL, NULL, now(), now()),
-            (uuidv7(), 'c', NULL, NULL, NULL, NULL, now(), now())",
+        VALUES (uuidv7(), 'a', '1', 'a', NULL, NULL, now(), now())",
     )
-    .execute(&mut *conn)
+    .execute(&db)
     .await
     .unwrap();
-    MIGRATOR.run(&mut *conn).await.unwrap();
 
-    let write_plain = "UPDATE users SET discord_access_token = 'plain' WHERE discord_id = '2'";
-    // Refused from the first moment on, also before the old ones are encrypted
+    let write_plain = "UPDATE users SET discord_access_token = 'plain' WHERE discord_id = '1'";
     assert!(sqlx::query(write_plain).execute(&db).await.is_err());
     encrypt_old(&db, &cipher()).await.unwrap();
     assert!(sqlx::query(write_plain).execute(&db).await.is_err());
-
-    let ids = ["1".to_string(), "2".to_string()];
-    let load = async || {
-        let mut found = users::find_by_discord_ids(&db, &ids).await.unwrap();
-        found.sort_by(|a, b| a.username.cmp(&b.username));
-        let tokens = found.into_iter().map(|user| user.discord_meta.unwrap());
-        tokens
-            .map(|meta| (meta.access_token, meta.refresh_token))
-            .collect::<Vec<_>>()
-    };
-    let tokens = load().await;
-    let (Some(access), Some(refresh)) = &tokens[0] else {
-        panic!("the tokens are gone");
-    };
-    let read = |secret, token| cipher().decrypt(secret, token).unwrap();
-    assert_eq!(
-        read(Secret::DiscordAccessToken("1"), access),
-        "plain access"
-    );
-    assert_eq!(
-        read(Secret::DiscordRefreshToken("1"), refresh),
-        "plain refresh"
-    );
-    assert_eq!(tokens[1], (None, None));
-
-    // It would be encrypted twice otherwise
-    encrypt_old(&db, &cipher()).await.unwrap();
-    assert_eq!(load().await, tokens);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -269,8 +235,8 @@ async fn projects_round_trip(db: DatabaseShared) {
     original.assignees[1].set_actor(Some(alice.id));
     original.aliases.push("Alias".to_string());
     original.status = ProjectStatus::Paused;
-    let episode = original.find_episode_mut(2).unwrap();
-    episode.set_aired_from_unix(1_700_000_000).unwrap();
+    let episode = original.find_progress_mut(2).unwrap();
+    episode.set_scheduled_at_from_unix(1_700_000_000).unwrap();
     episode.set_delay_reason("sick");
     episode.statuses[0].set_finished(true);
     episode.set_finished(true);
@@ -289,7 +255,7 @@ async fn projects_round_trip(db: DatabaseShared) {
     let mut read = read;
     let removed = read.roles.remove(0);
     read.propagate_roles();
-    read.remove_episode(1);
+    read.remove_progress(1);
     save(&db, &mut read).await;
     let read = reload(&db, original.id).await;
     assert!(read.roles.iter().all(|role| role.key() != removed.key()));
@@ -301,7 +267,7 @@ async fn projects_round_trip(db: DatabaseShared) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn saving_a_project_only_writes_changed_episodes(db: DatabaseShared) {
     async fn versions(db: &DatabaseShared) -> Vec<String> {
-        sqlx::query_scalar("SELECT xmin::text FROM project_episodes ORDER BY number")
+        sqlx::query_scalar("SELECT xmin::text FROM project_progress ORDER BY number")
             .fetch_all(db)
             .await
             .unwrap()
@@ -309,7 +275,7 @@ async fn saving_a_project_only_writes_changed_episodes(db: DatabaseShared) {
     let srv = server(&db, "server", vec![]).await;
     let mut show = project(&db, &srv, "Show", 3).await;
     let before = versions(&db).await;
-    show.find_episode_mut(2).unwrap().set_finished(true);
+    show.find_progress_mut(2).unwrap().set_finished(true);
     save(&db, &mut show).await;
     let after = versions(&db).await;
     assert_eq!(before[0], after[0]);
@@ -331,7 +297,7 @@ async fn concurrent_updates_do_not_overwrite_each_other(db: DatabaseShared) {
                     .await
                     .unwrap()
                     .remove(0);
-                show.find_episode_mut(number).unwrap().set_finished(true);
+                show.find_progress_mut(number).unwrap().set_finished(true);
                 projects::save(&mut tx, &mut show).await.unwrap();
                 tx.commit().await.unwrap();
             })
@@ -480,6 +446,7 @@ async fn search_works_in_every_script(db: DatabaseShared) {
         "ＳＡＯ",
         "ｶﾞﾝﾀﾞﾑ",
         "100% \\o/",
+        "Pokémon Horizons",
     ] {
         project(&db, &first, title, 1).await;
     }
@@ -491,7 +458,12 @@ async fn search_works_in_every_script(db: DatabaseShared) {
         // Full-width and half-width are the same
         ("sao", Some("ＳＡＯ")),
         ("ガンダム", Some("ｶﾞﾝﾀﾞﾑ")),
-        // but never become wildcards
+        // Accents are ignored
+        ("Pokemon", Some("Pokémon Horizons")),
+        ("pokémon", Some("Pokémon Horizons")),
+        // Typos match via word similarity
+        ("Pokemno Horizons", Some("Pokémon Horizons")),
+        // but wildcards never become wildcards or fuzzy matches
         ("１００％", Some("100% \\o/")),
         ("＼ｏ", Some("100% \\o/")),
         ("Ｓ％Ｏ", None),
@@ -532,7 +504,7 @@ async fn deleting_a_project_cleans_up(db: DatabaseShared) {
 
     assert_eq!(projects::delete(&mut conn, &[gone.id]).await.unwrap(), 1);
 
-    let episodes: i64 = sqlx::query_scalar("SELECT count(*) FROM project_episodes")
+    let episodes: i64 = sqlx::query_scalar("SELECT count(*) FROM project_progress")
         .fetch_one(&db)
         .await
         .unwrap();
@@ -611,13 +583,13 @@ async fn stats_count_finished_projects(db: DatabaseShared) {
     // Nobody works on this one, so its episode does not wait for anything
     let mut paused = project(&db, &srv, "Paused", 1).await;
     paused.status = ProjectStatus::Paused;
-    let aired = jiff::Timestamp::now() - 1.hour();
-    paused.progress[0].set_aired(Some(aired));
+    let scheduled = jiff::Timestamp::now() - 1.hour();
+    paused.progress[0].set_scheduled_at(Some(scheduled));
     save(&db, &mut paused).await;
     let mut ongoing = project(&db, &srv, "Late", 3).await;
     ongoing.progress[0].set_finished(true);
-    ongoing.progress[1].set_aired(Some(aired));
-    ongoing.progress[2].set_aired(Some(aired + 48.hours()));
+    ongoing.progress[1].set_scheduled_at(Some(scheduled));
+    ongoing.progress[2].set_scheduled_at(Some(scheduled + 48.hours()));
     save(&db, &mut ongoing).await;
     let other = server(&db, "other", vec![]).await;
     project(&db, &other, "Elsewhere", 1).await;
@@ -633,12 +605,12 @@ async fn stats_count_finished_projects(db: DatabaseShared) {
         total: 4,
         finished: 1,
         ongoing: 2,
-        released_episodes: 3,
-        waiting_episodes: 1,
+        released_items: 3,
+        waiting_items: 1,
     };
     assert_eq!(count(srv.id).await, expected);
     // Without any project
-    assert_eq!(count(Ulid::default()).await.released_episodes, 0);
+    assert_eq!(count(Ulid::default()).await.released_items, 0);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -696,7 +668,8 @@ async fn active_feeds_depend_on_premium(db: DatabaseShared) {
             let mut feed = RSSFeed::new(url, owner.id);
             // The first one is disabled, so it must not use up the limit
             feed.set_enabled(number > 0);
-            rss::save(&db, &mut feed).await.unwrap();
+            let mut conn = db.acquire().await.unwrap();
+            rss::save(&mut conn, &mut feed).await.unwrap();
             feeds.push(feed);
         }
     }

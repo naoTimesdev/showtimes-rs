@@ -8,13 +8,21 @@ The schema is in `showtimes_db/migrations/`, with comments. The server applies m
 
 - **IDs** are UUIDv7 in the database and ULIDs in the API: the same 128 bits, written differently. Convert with
   `ulid_to_uuid` and `uuid_to_ulid`. Newer IDs sort after older ones, so lists can be paged by ID.
-- **Enumerations** are `text` with the names that serde uses, and a `CHECK` where the list is short and stable.
-- **Lists that are only read as a whole** (integrations, posters, the statuses of an episode) are `jsonb`. Anything that
-  is joined or looked up (members, roles, episodes) is its own table.
+- **Enumerations** are `text` in **`snake_case`**, while Rust enum variants remain `PascalCase`, with a `CHECK` where
+  the list is short and stable.
+- **Repeated value objects** (`users.avatar`, `servers.avatar`, `projects.poster`) are flattened into typed columns
+  (`poster_color` is 24-bit RGB `integer`). **Shared external links** (`integrations`) use a central `integrations` table
+  with `metadata jsonb` plus `server_integrations`, `project_integrations`, and `rss_feed_integrations` junction tables.
+  **Progress items and role statuses** are normalized into `project_progress` and `project_progress_statuses` (with FKs to
+  both `project_progress` and `project_roles`).
+- **Heterogeneous/read-as-a-whole blobs** (`rss_feeds.display`, `rss_entries.entries`, `events.data`) remain `jsonb`.
+  `events` also extracts `change_type`, `project_id`, `server_id`, and `batch_id` into nullable indexed columns.
 - **Deletes cascade.** Deleting a server removes its projects, feeds, premiums, invites and collaborations.
-- **Search** looks for a part of the title or an alias, with a trigram index on `projects.search_text`.
-  PostgreSQL fills that column itself. Compare it with `project_search_pattern(...)`. Full-width and half-width text are the same
-  (`ＳＡＯ` and `SAO`), accents are not (`Pokémon` and `Pokemon`).
+- **Search** looks for a part of the title or an alias (or a close trigram match via `word_similarity` / `<%`), with a
+  GIN trigram index on `projects.search_text`. PostgreSQL fills that column itself using `immutable_unaccent` and NFKC
+  normalization, so full-width/half-width text (`ＳＡＯ` and `SAO`) and accents (`Pokémon` and `Pokemon`) match alike.
+  When sorting by default (`ID_ASC`), project search results are ranked by `word_similarity DESC, id ASC`. Wildcard
+  queries (`%`, `_`, `\`) stay literal via `project_search_pattern(...)`.
 - **The database needs a `libc` UTF-8 locale**, such as `en_US.UTF-8`. With `C`, `C.UTF-8` or an ICU locale the search
   index leaves out Japanese, Korean, Chinese and Cyrillic, and those searches read every project. To check:
   `SELECT show_trgm('薬屋')` must not be empty.
@@ -42,9 +50,9 @@ The schema is in `showtimes_db/migrations/`, with comments. The server applies m
   keep them in the same backup.
 - **A lost or changed key** breaks nothing for good: people log in with Discord again before they can choose from their
   Discord servers. There is no way to change the key and keep the tokens.
-- Tokens from before migration 2 are encrypted when the server starts. Old copies of them can stay in backups, and in the
-  files of PostgreSQL until it has cleaned up. `SELECT convalidated FROM pg_constraint WHERE conname =
-  'encrypted_text_check'` is true once everything is encrypted.
+- Tokens are encrypted as `encrypted_text` from the initial migration (`0001_init.sql`) with a validated constraint. Old
+  copies of plain-text tokens should never exist in a freshly initialized database. `SELECT convalidated FROM pg_constraint
+  WHERE conname = 'encrypted_text_check'` is true from the start.
 
 ## Code
 
@@ -67,6 +75,15 @@ shows the database error to the user.
 ## Adding a migration
 
 Add `showtimes_db/migrations/000N_name.sql`. Never edit one that has run on staging or production.
+
+While developing before deployment, if you edit `0001_init.sql`, wipe both the schema and `_sqlx_migrations` before
+restarting:
+
+```bash
+dropdb --if-exists showtimes
+createdb --locale=en_US.UTF-8 --template=template0 showtimes
+# or: psql showtimes -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+```
 
 ## Running the tests
 

@@ -1133,7 +1133,7 @@ async fn only_the_owner_of_a_discord_server_can_link_it(db: DatabaseShared) {
     let found = api.run(Some(&on_discord), channels).await.unwrap();
     assert_eq!(found["nodes"][0]["discordChannels"], expected);
     let (id, manager) = api.register("manager").await;
-    sqlx::query("INSERT INTO server_members (server_id, user_id, privilege, position) SELECT id, $1, 'Manager', 9 FROM servers")
+    sqlx::query("INSERT INTO server_members (server_id, user_id, privilege, position) SELECT id, $1, 'manager', 9 FROM servers")
         .bind(showtimes_shared::ulid_to_uuid(id))
         .execute(&api.db)
         .await

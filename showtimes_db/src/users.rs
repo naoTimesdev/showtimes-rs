@@ -8,7 +8,7 @@ use sqlx::{
 use uuid::Uuid;
 
 use crate::{
-    convert::{RowExt, enum_text, to_uuids},
+    convert::{RowExt, enum_text, optional_image, to_uuids},
     m::{APIKey, APIKeyCapability, APIKeyHashed, DiscordUser, User},
     page::Page,
 };
@@ -69,9 +69,7 @@ impl FromRow<'_, PgRow> for User {
         Ok(User {
             id: row.ulid("id")?,
             username: row.try_get("username")?,
-            avatar: row
-                .try_get::<Option<Json<_>>, _>("avatar")?
-                .map(|Json(avatar)| avatar),
+            avatar: optional_image(row, "avatar")?,
             api_key: keys.into_iter().map(KeyRow::into_model).collect(),
             kind: row.enumeration("kind")?,
             discord_meta,
@@ -109,7 +107,7 @@ impl UserFilter {
         {
             // It escapes wildcards, and there is nothing in it that is only for projects
             query
-                .push(" AND (t.username ILIKE project_search_pattern(")
+                .push(" AND (project_search_normalize(t.username) ILIKE project_search_pattern(")
                 .push_bind(search.to_string())
                 .push(") OR t.discord_id = ")
                 .push_bind(search.to_string())
@@ -181,7 +179,7 @@ pub async fn find_by_server(db: impl PgExecutor<'_>, server: Ulid) -> sqlx::Resu
 /// If the user is the owner of any server
 pub async fn owns_server(db: impl PgExecutor<'_>, id: Ulid) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM server_members WHERE user_id = $1 AND privilege = 'Owner')",
+        "SELECT EXISTS (SELECT 1 FROM server_members WHERE user_id = $1 AND privilege = 'owner')",
     )
     .bind(ulid_to_uuid(id))
     .fetch_one(db)
@@ -234,15 +232,22 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
 
     sqlx::query(
         "INSERT INTO users (
-            id, username, avatar, kind, registered, discord_id, discord_username, discord_avatar,
+            id, username,
+            avatar_kind, avatar_key, avatar_filename, avatar_format, avatar_parent,
+            kind, registered, discord_id, discord_username, discord_avatar,
             discord_access_token, discord_refresh_token, discord_expires_at, created, updated,
             email, email_verified_at, password_hash, discord_scopes
         ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+            $18, $19, $20, $21
         )
         ON CONFLICT (id) DO UPDATE SET
             username = excluded.username,
-            avatar = excluded.avatar,
+            avatar_kind = excluded.avatar_kind,
+            avatar_key = excluded.avatar_key,
+            avatar_filename = excluded.avatar_filename,
+            avatar_format = excluded.avatar_format,
+            avatar_parent = excluded.avatar_parent,
             kind = excluded.kind,
             registered = excluded.registered,
             discord_id = excluded.discord_id,
@@ -259,7 +264,11 @@ pub async fn save(db: &mut PgConnection, user: &mut User) -> sqlx::Result<()> {
     )
     .bind(ulid_to_uuid(user.id))
     .bind(&user.username)
-    .bind(user.avatar.as_ref().map(Json))
+    .bind(user.avatar.as_ref().map(|a| a.kind.as_str()))
+    .bind(user.avatar.as_ref().map(|a| a.key.as_str()))
+    .bind(user.avatar.as_ref().map(|a| a.filename.as_str()))
+    .bind(user.avatar.as_ref().map(|a| a.format.as_str()))
+    .bind(user.avatar.as_ref().and_then(|a| a.parent.as_deref()))
     .bind(enum_text(&user.kind)?)
     .bind(user.registered)
     .bind(discord.map(|d| &d.id))
@@ -344,7 +353,7 @@ pub async fn merge(db: &mut PgConnection, keep: Ulid, gone: Ulid) -> sqlx::Resul
         SELECT server_id, $1, privilege, extras, position FROM server_members WHERE user_id = $2
         ON CONFLICT (server_id, user_id) DO UPDATE SET
             privilege = (
-                SELECT p FROM unnest(ARRAY['Owner', 'Admin', 'Manager', 'ProjectManager'])
+                SELECT p FROM unnest(ARRAY['owner', 'admin', 'manager', 'project_manager'])
                     WITH ORDINALITY AS ranked (p, rank)
                 WHERE p IN (m.privilege, excluded.privilege) ORDER BY rank LIMIT 1
             ),

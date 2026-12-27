@@ -13,14 +13,14 @@ use showtimes_gql_common::{DbErrorExt, GQLErrorCode};
 pub struct StatsProjectsGQL {
     /// The total projects
     total: u64,
-    /// Total of projects with every episode released
+    /// Total of projects with every progress item released
     finished: u64,
     /// Total of active projects that are not finished, so without paused and archived ones
     ongoing: u64,
-    /// Total of released episodes
-    released_episodes: u64,
-    /// Total of episodes that aired but are not released, only of active projects
-    waiting_episodes: u64,
+    /// Total of released progress items
+    released_items: u64,
+    /// Total of progress items whose scheduled date has passed but are not released, only of active projects
+    waiting_items: u64,
 }
 
 impl StatsProjectsGQL {
@@ -37,8 +37,8 @@ impl StatsProjectsGQL {
             total: stats.total as u64,
             finished: stats.finished as u64,
             ongoing: stats.ongoing as u64,
-            released_episodes: stats.released_episodes as u64,
-            waiting_episodes: stats.waiting_episodes as u64,
+            released_items: stats.released_items as u64,
+            waiting_items: stats.waiting_items as u64,
         })
     }
 }

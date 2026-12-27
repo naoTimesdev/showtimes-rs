@@ -12,7 +12,7 @@ use serde_json::Value;
 use showtimes_db::{
     collabs,
     m::{
-        DiscordUser, EpisodeProgress, IntegrationId, IntegrationType, Poster, Project, ProjectKind,
+        DiscordUser, IntegrationId, IntegrationType, Poster, Project, ProjectKind, ProjectProgress,
         ProjectType, Role, RoleAssignee, RoleStatus, Server, ServerCollaborationInvite,
         ServerCollaborationInviteSource, ServerCollaborationInviteTarget, ServerCollaborationSync,
         ServerCollaborationSyncTarget, ServerUser, User, UserKind, UserPrivilege,
@@ -400,7 +400,7 @@ pub fn convert(dump: &Dump, notes: &mut Vec<String>) -> color_eyre::Result<Data>
             count("Servers", "servers", counts.servers),
             count("Server members", "server_members", counts.members),
             count("Projects", "projects", (new_projects.len(), 0)),
-            count("Episodes", "project_episodes", counts.episodes),
+            count("Progress items", "project_progress", counts.episodes),
             count(
                 "People on roles",
                 "project_roles WHERE assignee_id IS NOT NULL",
@@ -557,7 +557,7 @@ fn convert_project(
     let mut progress = BTreeMap::new();
     for episode in &old.status {
         counts.episodes.0 += 1;
-        let mut new = EpisodeProgress::new(episode.episode, episode.is_done);
+        let mut new = ProjectProgress::new(episode.episode, episode.is_done);
         for (old_key, role) in &roles {
             let custom = &episode.progress.custom;
             let finished = match episode.progress.main.get(*old_key) {
@@ -569,8 +569,8 @@ fn convert_project(
             new.statuses.push(RoleStatus::new(role.key(), finished)?);
         }
         // Anilist has no time for some episodes, which is saved as 0
-        let aired = episode.airtime.filter(|time| *time > 0.0);
-        new.aired = aired.and_then(|time| Timestamp::from_second(time as i64).ok());
+        let scheduled_at = episode.airtime.filter(|time| *time > 0.0);
+        new.scheduled_at = scheduled_at.and_then(|time| Timestamp::from_second(time as i64).ok());
         new.delay_reason = episode.delay_reason.clone().filter(|r| !r.is_empty());
         if let Entry::Vacant(entry) = progress.entry(episode.episode) {
             entry.insert(new);

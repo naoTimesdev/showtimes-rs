@@ -63,7 +63,7 @@ pub enum ProjectStatusGQL {
     /// The current project is dropped or archived.
     ///
     /// Determining archive or dropped status:
-    /// - When all episodes/chapters in the project are finished and released, the project is archived.
+    /// - When all items in the project are finished and released, the project is archived.
     /// - Otherwise, the project is dropped.
     ///
     /// User can't do any changes in the project.
@@ -112,7 +112,7 @@ impl Ord for RoleGQL {
     }
 }
 
-/// The status of an episode for a role on the project
+/// The status of a progress item for a role on the project
 #[derive(SimpleObject, Clone)]
 #[graphql(name = "RoleStatusGQL")]
 pub struct RoleStatusGQL {
@@ -172,23 +172,23 @@ impl RoleAssigneeGQL {
     }
 }
 
-/// An episode or chapter or progress in a project
+/// A progress item in a project (episode, chapter, volume, movie, patch, ...)
 #[derive(SimpleObject, Clone)]
 #[graphql(name = "ProjectProgressGQL", rename_fields = "camelCase")]
 pub struct ProjectProgressGQL {
-    /// The episode or chapter number.
+    /// The item number.
     ///
-    /// For any project like Movie, VN, Game, or OVA. This might only be a single episode.
+    /// For a single-release project like a Movie, VN, Game, or OVA, this might be a single item.
     number: u64,
-    /// Is the progress finished or released.
+    /// Is the progress item finished or released.
     finished: bool,
-    /// The air date of the episode or chapter.
-    air_date: Option<DateTimeGQL>,
-    /// The list of roles and their status for the episode.
+    /// The scheduled release/airing date of the item.
+    scheduled_at: Option<DateTimeGQL>,
+    /// The list of roles and their status for the item.
     statuses: Vec<RoleStatusGQL>,
-    /// The delay reason for this episode.
+    /// The delay reason for this item.
     delay_reason: Option<String>,
-    /// Another name for the episode or chapter, show the number if there is none.
+    /// Another name for the item, shown by its number if there is none.
     title: Option<String>,
     /// Where the release can be found.
     release_url: Option<String>,
@@ -200,7 +200,7 @@ pub struct ProjectGQL {
     title: String,
     poster: showtimes_db::m::Poster,
     roles: Vec<showtimes_db::m::Role>,
-    progress: Vec<showtimes_db::m::EpisodeProgress>,
+    progress: Vec<showtimes_db::m::ProjectProgress>,
     assignees: Vec<showtimes_db::m::RoleAssignee>,
     integrations: Vec<showtimes_db::m::IntegrationId>,
     creator: showtimes_shared::ulid::Ulid,
@@ -235,13 +235,13 @@ impl ProjectGQL {
         &self,
         #[graphql(
             name = "limitLatest",
-            desc = "Get X latest of episode to be returned in status. If not provided all will be returned.",
+            desc = "Get X latest progress items to be returned. If not provided all will be returned.",
             validator(minimum = 1, maximum = 10)
         )]
         limit_latest: Option<u32>,
         #[graphql(
             name = "returnLast",
-            desc = "Always return the last episode when there is no progress left. Used in combination with `limitLatest`.",
+            desc = "Always return the last item when there is no progress left. Used in combination with `limitLatest`.",
             default = true
         )]
         return_last: bool,
@@ -358,7 +358,7 @@ impl ProjectGQL {
         Ok(map_server.with_projects_disabled())
     }
 
-    /// The project first airing date, taken from the first episode.
+    /// The project first scheduled date, taken from the first progress item.
     #[graphql(name = "startTime")]
     async fn start_time(&self) -> Option<DateTimeGQL> {
         let mut sorted_progress = self.progress.clone();
@@ -366,10 +366,10 @@ impl ProjectGQL {
 
         sorted_progress
             .first()
-            .and_then(|p| p.aired.map(|d| d.into()))
+            .and_then(|p| p.scheduled_at.map(|d| d.into()))
     }
 
-    /// The project episode/progress total count.
+    /// The project total progress item count.
     async fn count(&self) -> u64 {
         self.progress.len() as u64
     }
@@ -436,7 +436,7 @@ impl From<showtimes_db::m::Role> for RoleGQL {
 
 impl ProjectProgressGQL {
     fn from_db(
-        progress: showtimes_db::m::EpisodeProgress,
+        progress: showtimes_db::m::ProjectProgress,
         roles: Vec<showtimes_db::m::Role>,
     ) -> async_graphql::Result<Self> {
         let mut statuses = vec![];
@@ -453,7 +453,7 @@ impl ProjectProgressGQL {
         Ok(ProjectProgressGQL {
             number: progress.number,
             finished: progress.finished,
-            air_date: progress.aired.map(|d| d.into()),
+            scheduled_at: progress.scheduled_at.map(|d| d.into()),
             delay_reason: progress.delay_reason.clone(),
             title: progress.title.clone(),
             release_url: progress.release_url.clone(),

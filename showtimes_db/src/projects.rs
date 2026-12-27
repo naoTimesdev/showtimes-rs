@@ -1,4 +1,4 @@
-//! Queries for projects, with their roles and episodes
+//! Queries for projects, with their roles, integrations, and progress items
 
 use serde::{Deserialize, Serialize};
 use showtimes_shared::{ulid::Ulid, ulid_to_uuid, uuid_to_ulid};
@@ -8,17 +8,34 @@ use sqlx::{
 use uuid::Uuid;
 
 use crate::{
-    convert::{RowExt, enum_text, to_uuids},
-    m::{Project, ProjectStatus, Role, RoleAssignee},
-    page::Page,
+    convert::{RowExt, enum_text, required_image, to_uuids},
+    integrations::{IntegrationOwner, replace_for_owner},
+    m::{Poster, Project, ProjectProgress, ProjectStatus, Role, RoleAssignee, RoleStatus},
+    page::{Page, SortBy},
 };
 
 const SELECT: &str = "SELECT t.*, coalesce((
     SELECT jsonb_agg(to_jsonb(r) - 'project_id' ORDER BY r.position, r.key)
     FROM project_roles r WHERE r.project_id = t.id
 ), '[]') AS roles, coalesce((
-    SELECT jsonb_agg(to_jsonb(e) - 'project_id' ORDER BY e.number)
-    FROM project_episodes e WHERE e.project_id = t.id
+    SELECT jsonb_agg(jsonb_build_object('id', i.external_id, 'kind', i.kind) ORDER BY i.kind, i.external_id)
+    FROM project_integrations pi JOIN integrations i ON i.id = pi.integration_id WHERE pi.project_id = t.id
+), '[]') AS integrations, coalesce((
+    SELECT jsonb_agg(jsonb_build_object(
+        'number', p.number,
+        'finished', p.finished,
+        'scheduled_at', p.scheduled_at,
+        'delay_reason', p.delay_reason,
+        'title', p.title,
+        'release_url', p.release_url,
+        'statuses', coalesce((
+            SELECT jsonb_agg(jsonb_build_object('key', s.role_key, 'finished', s.finished) ORDER BY r.position, s.role_key)
+            FROM project_progress_statuses s
+            JOIN project_roles r ON r.project_id = s.project_id AND r.key = s.role_key
+            WHERE s.project_id = p.project_id AND s.number = p.number
+        ), '[]')
+    ) ORDER BY p.number)
+    FROM project_progress p WHERE p.project_id = t.id
 ), '[]') AS progress FROM projects t WHERE ";
 
 /// A role and who does it, the model keeps those in two lists
@@ -28,6 +45,25 @@ struct RoleRow {
     name: String,
     position: i32,
     assignee_id: Option<Uuid>,
+}
+
+/// One row of `project_progress` when writing
+#[derive(Serialize)]
+struct ProgressRow<'a> {
+    number: u64,
+    finished: bool,
+    scheduled_at: Option<jiff::Timestamp>,
+    delay_reason: Option<&'a str>,
+    title: Option<&'a str>,
+    release_url: Option<&'a str>,
+}
+
+/// One row of `project_progress_statuses` when writing
+#[derive(Serialize)]
+struct ProgressStatusRow<'a> {
+    number: u64,
+    role_key: &'a str,
+    finished: bool,
 }
 
 impl FromRow<'_, PgRow> for Project {
@@ -52,13 +88,57 @@ impl FromRow<'_, PgRow> for Project {
             );
         }
 
+        let poster_color: Option<i32> = row.try_get("poster_color")?;
+        let poster = Poster {
+            image: required_image(row, "poster")?,
+            color: poster_color.map(|c| c as u32),
+        };
+
+        #[derive(Deserialize)]
+        struct RawStatus {
+            key: String,
+            finished: bool,
+        }
+        #[derive(Deserialize)]
+        struct RawProgress {
+            number: u64,
+            finished: bool,
+            scheduled_at: Option<jiff::Timestamp>,
+            delay_reason: Option<String>,
+            title: Option<String>,
+            release_url: Option<String>,
+            statuses: Vec<RawStatus>,
+        }
+        let raw_progress: Vec<RawProgress> = row.json("progress")?;
+        let invalid_status = |err: crate::errors::Error| sqlx::Error::ColumnDecode {
+            index: "progress".to_string(),
+            source: err.into(),
+        };
+        let mut progress = Vec::with_capacity(raw_progress.len());
+        for item in raw_progress {
+            let statuses = item
+                .statuses
+                .into_iter()
+                .map(|s| RoleStatus::new(s.key, s.finished).map_err(invalid_status))
+                .collect::<sqlx::Result<Vec<_>>>()?;
+            progress.push(ProjectProgress {
+                number: item.number,
+                finished: item.finished,
+                scheduled_at: item.scheduled_at,
+                statuses,
+                delay_reason: item.delay_reason,
+                title: item.title,
+                release_url: item.release_url,
+            });
+        }
+
         Ok(Project {
             id: row.ulid("id")?,
             title: row.try_get("title")?,
-            poster: row.json("poster")?,
+            poster,
             roles,
             assignees,
-            progress: row.json("progress")?,
+            progress,
             aliases: row.try_get("aliases")?,
             integrations: row.json("integrations")?,
             creator: row.ulid("server_id")?,
@@ -100,7 +180,7 @@ impl ProjectFilter {
         }
         if let Some(member) = self.member {
             query
-                .push(" AND (EXISTS (SELECT 1 FROM server_members s WHERE s.server_id = t.server_id AND (s.privilege <> 'ProjectManager' OR t.id = ANY(s.extras)) AND s.user_id = ")
+                .push(" AND (EXISTS (SELECT 1 FROM server_members s WHERE s.server_id = t.server_id AND (s.privilege <> 'project_manager' OR t.id = ANY(s.extras)) AND s.user_id = ")
                 .push_bind(ulid_to_uuid(member))
                 .push(") OR EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = ")
                 .push_bind(ulid_to_uuid(member))
@@ -108,9 +188,13 @@ impl ProjectFilter {
         }
         if let Some(search) = &self.search {
             query
-                .push(" AND t.search_text ILIKE project_search_pattern(")
+                .push(" AND (t.search_text ILIKE project_search_pattern(")
                 .push_bind(search)
-                .push(")");
+                .push(") OR (project_search_normalize(")
+                .push_bind(search)
+                .push(") !~ '[\\\\\\%_]' AND project_search_normalize(")
+                .push_bind(search)
+                .push(") <% t.search_text))");
         }
         if let Some(status) = &self.status {
             query.push(" AND t.status = ").push_bind(enum_text(status)?);
@@ -119,24 +203,36 @@ impl ProjectFilter {
     }
 }
 
-/// Find the project of a server for the same series, by its ID on Anilist, TMDB or VNDB
+/// Find the project of a server for the same work, by its ID on Anilist, TMDB or VNDB
 pub async fn find_same(
     db: impl PgExecutor<'_>,
     server: Ulid,
     project: &Project,
 ) -> sqlx::Result<Option<Ulid>> {
-    let mut providers = project.integrations.clone();
-    providers.retain(|integration| integration.kind().is_provider());
+    let mut kinds = Vec::new();
+    let mut external_ids = Vec::new();
+    for integration in &project.integrations {
+        if integration.kind().is_provider() {
+            kinds.push(enum_text(integration.kind())?);
+            external_ids.push(integration.id().to_string());
+        }
+    }
+    if kinds.is_empty() {
+        return Ok(None);
+    }
     sqlx::query_scalar(
-        "SELECT t.id FROM projects t
-        WHERE t.server_id = $1 AND EXISTS (
-            SELECT 1 FROM jsonb_array_elements($2) AS i (item)
-            WHERE t.integrations @> jsonb_build_array(i.item)
-        )
+        "SELECT t.id
+        FROM projects t
+        JOIN project_integrations pi ON pi.project_id = t.id
+        JOIN integrations i ON i.id = pi.integration_id
+        JOIN unnest($2::text[], $3::text[]) AS wanted (kind, external_id)
+            ON i.kind = wanted.kind AND i.external_id = wanted.external_id
+        WHERE t.server_id = $1
         ORDER BY t.id DESC LIMIT 1",
     )
     .bind(ulid_to_uuid(server))
-    .bind(Json(providers))
+    .bind(&kinds)
+    .bind(&external_ids)
     .fetch_optional(db)
     .await
     .map(|id| id.map(uuid_to_ulid))
@@ -150,7 +246,39 @@ pub async fn list(
 ) -> sqlx::Result<Vec<Project>> {
     let mut query = QueryBuilder::new(SELECT);
     filter.push_to(&mut query)?;
-    page.push_to(&mut query, "projects", "title");
+    if let Some(search) = &filter.search
+        && page.sort == SortBy::Id
+        && !page.descending
+    {
+        if let Some(cursor) = page.cursor {
+            let cursor_uuid = ulid_to_uuid(cursor);
+            query
+                .push(" AND (word_similarity(project_search_normalize(")
+                .push_bind(search)
+                .push("), t.search_text) < (SELECT word_similarity(project_search_normalize(")
+                .push_bind(search)
+                .push("), c.search_text) FROM projects c WHERE c.id = ")
+                .push_bind(cursor_uuid)
+                .push(") OR (word_similarity(project_search_normalize(")
+                .push_bind(search)
+                .push("), t.search_text) = (SELECT word_similarity(project_search_normalize(")
+                .push_bind(search)
+                .push("), c.search_text) FROM projects c WHERE c.id = ")
+                .push_bind(cursor_uuid)
+                .push(") AND t.id >= ")
+                .push_bind(cursor_uuid)
+                .push("))");
+        }
+        query
+            .push(" ORDER BY word_similarity(project_search_normalize(")
+            .push_bind(search)
+            .push("), t.search_text) DESC, t.id ASC");
+        if let Some(limit) = page.limit {
+            query.push(" LIMIT ").push_bind(i64::from(limit));
+        }
+    } else {
+        page.push_to(&mut query, "projects", "title");
+    }
     page.check(query.build_query_as().fetch_all(db).await?)
 }
 
@@ -192,26 +320,34 @@ pub async fn find_for_update(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Resul
         .execute(&mut *db)
         .await?;
     // A second query, because the first one would still see the roles and
-    // episodes from before it waited for the lock.
+    // progress from before it waited for the lock.
     find_by_ids(db, ids).await
 }
 
-/// Insert or update a project, only the roles and episodes that changed are written
+/// Insert or update a project, only the roles, progress items, and statuses that changed are written
 pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<()> {
     project.updated = jiff::Timestamp::now();
     let id = ulid_to_uuid(project.id);
+    let poster = &project.poster;
+    let poster_color = poster.color.map(|c| c as i32);
 
     sqlx::query(
         "INSERT INTO projects (
-            id, server_id, title, kind, status, poster, aliases, integrations, created, updated
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            id, server_id, title, kind, status,
+            poster_kind, poster_key, poster_filename, poster_format, poster_parent, poster_color,
+            aliases, created, updated
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
         ON CONFLICT (id) DO UPDATE SET
             title = excluded.title,
             kind = excluded.kind,
             status = excluded.status,
-            poster = excluded.poster,
+            poster_kind = excluded.poster_kind,
+            poster_key = excluded.poster_key,
+            poster_filename = excluded.poster_filename,
+            poster_format = excluded.poster_format,
+            poster_parent = excluded.poster_parent,
+            poster_color = excluded.poster_color,
             aliases = excluded.aliases,
-            integrations = excluded.integrations,
             updated = excluded.updated",
     )
     .bind(id)
@@ -219,13 +355,19 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
     .bind(&project.title)
     .bind(enum_text(&project.kind)?)
     .bind(enum_text(&project.status)?)
-    .bind(Json(&project.poster))
+    .bind(&poster.image.kind)
+    .bind(&poster.image.key)
+    .bind(&poster.image.filename)
+    .bind(&poster.image.format)
+    .bind(poster.image.parent.as_deref())
+    .bind(poster_color)
     .bind(&project.aliases)
-    .bind(Json(&project.integrations))
     .bind(jiff_sqlx::Timestamp::from(project.created))
     .bind(jiff_sqlx::Timestamp::from(project.updated))
     .execute(&mut *db)
     .await?;
+
+    replace_for_owner(db, IntegrationOwner::Project, id, &project.integrations).await?;
 
     let roles: Vec<RoleRow> = project
         .roles
@@ -265,35 +407,80 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
     .execute(&mut *db)
     .await?;
 
+    let progress_rows: Vec<ProgressRow<'_>> = project
+        .progress
+        .iter()
+        .map(|item| ProgressRow {
+            number: item.number,
+            finished: item.finished,
+            scheduled_at: item.scheduled_at,
+            delay_reason: item.delay_reason.as_deref(),
+            title: item.title.as_deref(),
+            release_url: item.release_url.as_deref(),
+        })
+        .collect();
     sqlx::query(
-        "DELETE FROM project_episodes WHERE project_id = $1
-        AND number NOT IN (SELECT e.number FROM jsonb_to_recordset($2) AS e (number bigint))",
+        "DELETE FROM project_progress WHERE project_id = $1
+        AND number NOT IN (SELECT p.number FROM jsonb_to_recordset($2) AS p (number bigint))",
     )
     .bind(id)
-    .bind(Json(&project.progress))
+    .bind(Json(&progress_rows))
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "INSERT INTO project_episodes AS old
-            (project_id, number, finished, aired, delay_reason, statuses, title, release_url)
-        SELECT $1, e.number, e.finished, e.aired, e.delay_reason, e.statuses, e.title,
-            e.release_url
-        FROM jsonb_to_recordset($2) AS e
+        "INSERT INTO project_progress AS old
+            (project_id, number, finished, scheduled_at, delay_reason, title, release_url)
+        SELECT $1, p.number, p.finished, p.scheduled_at, p.delay_reason, p.title, p.release_url
+        FROM jsonb_to_recordset($2) AS p
             (
-                number bigint, finished boolean, aired timestamptz, delay_reason text,
-                statuses jsonb, title text, release_url text
+                number bigint, finished boolean, scheduled_at timestamptz,
+                delay_reason text, title text, release_url text
             )
         ON CONFLICT (project_id, number) DO UPDATE SET
             finished = excluded.finished,
-            aired = excluded.aired,
+            scheduled_at = excluded.scheduled_at,
             delay_reason = excluded.delay_reason,
-            statuses = excluded.statuses,
             title = excluded.title,
             release_url = excluded.release_url
         WHERE old IS DISTINCT FROM excluded",
     )
     .bind(id)
-    .bind(Json(&project.progress))
+    .bind(Json(&progress_rows))
+    .execute(&mut *db)
+    .await?;
+
+    let status_rows: Vec<ProgressStatusRow<'_>> = project
+        .progress
+        .iter()
+        .flat_map(|item| {
+            item.statuses.iter().map(move |status| ProgressStatusRow {
+                number: item.number,
+                role_key: status.key(),
+                finished: status.finished(),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "DELETE FROM project_progress_statuses old WHERE old.project_id = $1
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_to_recordset($2) AS s (number bigint, role_key text)
+            WHERE s.number = old.number AND s.role_key = old.role_key
+        )",
+    )
+    .bind(id)
+    .bind(Json(&status_rows))
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO project_progress_statuses AS old (project_id, number, role_key, finished)
+        SELECT $1, s.number, s.role_key, s.finished
+        FROM jsonb_to_recordset($2) AS s (number bigint, role_key text, finished boolean)
+        ON CONFLICT (project_id, number, role_key) DO UPDATE SET
+            finished = excluded.finished
+        WHERE old IS DISTINCT FROM excluded",
+    )
+    .bind(id)
+    .bind(Json(&status_rows))
     .execute(db)
     .await?;
 
@@ -317,7 +504,8 @@ pub async fn delete(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Result<u64> {
     .bind(&ids)
     .execute(&mut *db)
     .await?;
-    crate::collabs::delete_lonely_syncs(db).await?;
+    crate::collabs::delete_lonely_syncs(&mut *db).await?;
+    crate::integrations::delete_lonely(db).await?;
     Ok(result.rows_affected())
 }
 
@@ -325,28 +513,28 @@ pub async fn delete(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Result<u64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRow)]
 pub struct ProjectStats {
     pub total: i64,
-    /// With every episode released
+    /// With every progress item released
     pub finished: i64,
     /// Active, and not finished
     pub ongoing: i64,
-    pub released_episodes: i64,
-    /// Episodes of active projects that aired, but are not released
-    pub waiting_episodes: i64,
+    pub released_items: i64,
+    /// Progress items of active projects whose scheduled date has passed, but are not released
+    pub waiting_items: i64,
 }
 
 pub async fn stats(db: impl PgExecutor<'_>, filter: &ProjectFilter) -> sqlx::Result<ProjectStats> {
     let mut query = QueryBuilder::new(
         "SELECT count(*) AS total,
-            count(*) FILTER (WHERE e.open = 0) AS finished,
-            count(*) FILTER (WHERE e.open > 0 AND t.status = 'ACTIVE') AS ongoing,
-            coalesce(sum(e.released), 0)::bigint AS released_episodes,
-            coalesce(sum(e.waiting) FILTER (WHERE t.status = 'ACTIVE'), 0)::bigint AS waiting_episodes
+            count(*) FILTER (WHERE p.open = 0) AS finished,
+            count(*) FILTER (WHERE p.open > 0 AND t.status = 'active') AS ongoing,
+            coalesce(sum(p.released), 0)::bigint AS released_items,
+            coalesce(sum(p.waiting) FILTER (WHERE t.status = 'active'), 0)::bigint AS waiting_items
         FROM projects t CROSS JOIN LATERAL (
             SELECT count(*) FILTER (WHERE finished) AS released,
                 count(*) FILTER (WHERE NOT finished) AS open,
-                count(*) FILTER (WHERE NOT finished AND aired <= now()) AS waiting
-            FROM project_episodes WHERE project_id = t.id
-        ) e WHERE ",
+                count(*) FILTER (WHERE NOT finished AND scheduled_at <= now()) AS waiting
+            FROM project_progress WHERE project_id = t.id
+        ) p WHERE ",
     );
     filter.push_to(&mut query)?;
     query.build_query_as().fetch_one(db).await

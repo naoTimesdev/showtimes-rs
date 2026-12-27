@@ -579,9 +579,9 @@ impl MutationRoot {
         projects::mutate_projects_update(ctx, user, id, input).await
     }
 
-    /// Add new episode automatically to a project
+    /// Add new progress items automatically to a project
     ///
-    /// This will use the last episode as the base for the new episode
+    /// This will use the last progress item as the base for the new items
     #[graphql(
         name = "updateProjectProgressAddAuto",
         guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::ManageProjects))"
@@ -591,19 +591,19 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The project ID to update")] id: showtimes_gql_common::UlidGQL,
         #[graphql(
-            desc = "The total number of episodes to add, minimum of 1 and maximum of 100",
+            desc = "The total number of items to add, minimum of 1 and maximum of 100",
             validator(minimum = 1, maximum = 100)
         )]
         total: u32,
     ) -> async_graphql::Result<ProjectGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        projects::mutate_projects_episode_add_auto(ctx, user, id, total.into()).await
+        projects::mutate_projects_progress_add_auto(ctx, user, id, total.into()).await
     }
 
-    /// Add new episode manually to a project
+    /// Add new progress items manually to a project
     ///
-    /// You will need to provide each episode information
+    /// You will need to provide each item's information
     #[graphql(
         name = "updateProjectProgressAdd",
         guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::ManageProjects))"
@@ -613,19 +613,17 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The project ID to update")] id: showtimes_gql_common::UlidGQL,
         #[graphql(
-            desc = "The new episodes to be added, minimum of 1 and maximum of 100",
+            desc = "The new progress items to be added, minimum of 1 and maximum of 100",
             validator(min_items = 1, max_items = 100)
         )]
-        episodes: Vec<projects::ProgressCreateInputGQL>,
+        items: Vec<projects::ProgressCreateInputGQL>,
     ) -> async_graphql::Result<ProjectGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        projects::mutate_projects_episode_add_manual(ctx, user, id, &episodes).await
+        projects::mutate_projects_progress_add_manual(ctx, user, id, &items).await
     }
 
-    /// Add new episode automatically to a project
-    ///
-    /// This will use the last episode as the base for the new episode
+    /// Remove progress items from a project
     #[graphql(
         name = "updateProjectProgressRemove",
         guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::ManageProjects))"
@@ -635,14 +633,14 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The project ID to update")] id: showtimes_gql_common::UlidGQL,
         #[graphql(
-            desc = "The episodes to delete, minimum of 1 and maximum of 100",
+            desc = "The item numbers to delete, minimum of 1 and maximum of 100",
             validator(min_items = 1, max_items = 100)
         )]
-        episodes: Vec<u64>,
+        numbers: Vec<u64>,
     ) -> async_graphql::Result<ProjectGQL> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        projects::mutate_projects_episode_remove(ctx, user, id, &episodes).await
+        projects::mutate_projects_progress_remove(ctx, user, id, &numbers).await
     }
 
     /// Update a RSS feed on Showtimes

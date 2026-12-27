@@ -126,20 +126,20 @@ pub enum ProjectChangeGQL {
     RoleRenamed(ProjectRoleRenamedGQL),
     /// Someone else does a role now, or nobody
     StaffChanged(ProjectStaffChangedGQL),
-    /// There is a new episode
-    EpisodeAdded(EpisodeAddedGQL),
-    /// An episode is gone
-    EpisodeRemoved(EpisodeRemovedGQL),
-    /// An episode airs at another time
-    EpisodeRescheduled(EpisodeRescheduledGQL),
-    /// The reason why an episode is late changed
-    EpisodeDelayChanged(EpisodeDelayChangedGQL),
-    /// An episode has another title, or only its number again
-    EpisodeRenamed(EpisodeRenamedGQL),
-    /// A role is done with an episode, or not anymore
-    EpisodeRoleChanged(EpisodeRoleChangedGQL),
-    /// An episode is released, or not anymore
-    EpisodeReleaseChanged(EpisodeReleaseChangedGQL),
+    /// There is a new progress item
+    ProgressAdded(ProgressAddedGQL),
+    /// A progress item is gone
+    ProgressRemoved(ProgressRemovedGQL),
+    /// A progress item is scheduled for another time
+    ProgressRescheduled(ProgressRescheduledGQL),
+    /// The reason why a progress item is late changed
+    ProgressDelayChanged(ProgressDelayChangedGQL),
+    /// A progress item has another title, or only its number again
+    ProgressRenamed(ProgressRenamedGQL),
+    /// A role is done with a progress item, or not anymore
+    ProgressRoleChanged(ProgressRoleChangedGQL),
+    /// A progress item is released, or not anymore
+    ProgressReleaseChanged(ProgressReleaseChangedGQL),
 }
 
 /// The project has another title
@@ -200,7 +200,7 @@ pub struct ProjectRoleAddedGQL {
     name: String,
 }
 
-/// A role is gone, together with its progress in every episode
+/// A role is gone, together with its progress in every item
 #[derive(SimpleObject)]
 #[graphql(name = "ProjectRoleRemovedGQL")]
 pub struct ProjectRoleRemovedGQL {
@@ -253,66 +253,66 @@ impl ProjectStaffChangedGQL {
     }
 }
 
-/// There is a new episode
+/// There is a new progress item
 #[derive(SimpleObject)]
-#[graphql(name = "EpisodeAddedGQL")]
-pub struct EpisodeAddedGQL {
-    /// The episode number
-    episode: u64,
-    /// When it airs
-    aired: Option<DateTimeGQL>,
+#[graphql(name = "ProgressAddedGQL")]
+pub struct ProgressAddedGQL {
+    /// The item number
+    number: u64,
+    /// When it is scheduled
+    scheduled_at: Option<DateTimeGQL>,
 }
 
-/// An episode is gone
+/// A progress item is gone
 #[derive(SimpleObject)]
-#[graphql(name = "EpisodeRemovedGQL")]
-pub struct EpisodeRemovedGQL {
-    /// The episode number
-    episode: u64,
+#[graphql(name = "ProgressRemovedGQL")]
+pub struct ProgressRemovedGQL {
+    /// The item number
+    number: u64,
 }
 
-/// An episode airs at another time
+/// A progress item is scheduled for another time
 #[derive(SimpleObject)]
-#[graphql(name = "EpisodeRescheduledGQL")]
-pub struct EpisodeRescheduledGQL {
-    /// The episode number
-    episode: u64,
-    /// When it would air before
-    old_aired: Option<DateTimeGQL>,
-    /// When it airs now
-    new_aired: Option<DateTimeGQL>,
+#[graphql(name = "ProgressRescheduledGQL")]
+pub struct ProgressRescheduledGQL {
+    /// The item number
+    number: u64,
+    /// When it was scheduled before
+    old_scheduled_at: Option<DateTimeGQL>,
+    /// When it is scheduled now
+    new_scheduled_at: Option<DateTimeGQL>,
 }
 
-/// An episode has a reason why it is late, another one, or none anymore
+/// A progress item has a reason why it is late, another one, or none anymore
 #[derive(SimpleObject)]
-#[graphql(name = "EpisodeDelayChangedGQL")]
-pub struct EpisodeDelayChangedGQL {
-    /// The episode number
-    episode: u64,
+#[graphql(name = "ProgressDelayChangedGQL")]
+pub struct ProgressDelayChangedGQL {
+    /// The item number
+    number: u64,
     /// The reason before, `null` if it was not delayed
     old_reason: Option<String>,
     /// The reason now, `null` if it is not delayed anymore
     new_reason: Option<String>,
 }
 
-/// An episode has another title, or only its number again
+/// A progress item has another title, or only its number again
 #[derive(SimpleObject)]
-#[graphql(name = "EpisodeRenamedGQL")]
-pub struct EpisodeRenamedGQL {
-    /// The episode number
-    episode: u64,
+#[graphql(name = "ProgressRenamedGQL")]
+pub struct ProgressRenamedGQL {
+    /// The item number
+    number: u64,
     /// The title before, `null` if it only had its number
     old_title: Option<String>,
     /// The title now, `null` if it only has its number
     new_title: Option<String>,
 }
 
-/// A role is done with an episode, or not anymore
+/// A role is done with a progress item, or not anymore
 #[derive(SimpleObject)]
-#[graphql(name = "EpisodeRoleChangedGQL", complex)]
-pub struct EpisodeRoleChangedGQL {
-    /// The episode number
-    episode: u64,
+#[graphql(name = "ProgressRoleChangedGQL", complex)]
+pub struct ProgressRoleChangedGQL {
+    /// The item number
+    number: u64,
     /// The role key
     role: String,
     /// If the role is done now
@@ -322,7 +322,7 @@ pub struct EpisodeRoleChangedGQL {
 }
 
 #[ComplexObject]
-impl EpisodeRoleChangedGQL {
+impl ProgressRoleChangedGQL {
     /// Who had the role at that time, `null` for nobody or a deleted user.
     ///
     /// This can be someone else than the one who marked it, that is the `actor` of the event.
@@ -334,16 +334,16 @@ impl EpisodeRoleChangedGQL {
     }
 }
 
-/// An episode is released, or not anymore
+/// A progress item is released, or not anymore
 #[derive(SimpleObject)]
-#[graphql(name = "EpisodeReleaseChangedGQL")]
-pub struct EpisodeReleaseChangedGQL {
-    /// The episode number
-    episode: u64,
+#[graphql(name = "ProgressReleaseChangedGQL")]
+pub struct ProgressReleaseChangedGQL {
+    /// The item number
+    number: u64,
     /// If it is released now
     released: bool,
-    /// When it aired
-    aired: Option<DateTimeGQL>,
+    /// When it was scheduled
+    scheduled_at: Option<DateTimeGQL>,
     /// Where the release can be found
     url: Option<String>,
 }
@@ -424,60 +424,63 @@ impl From<&ProjectChange> for ProjectChangeGQL {
                 old_user_id: old_user,
                 new_user_id: new_user,
             }),
-            ProjectChange::EpisodeAdded { episode, aired } => Self::EpisodeAdded(EpisodeAddedGQL {
-                episode,
-                aired: aired.map(Into::into),
+            ProjectChange::ProgressAdded {
+                number,
+                scheduled_at,
+            } => Self::ProgressAdded(ProgressAddedGQL {
+                number,
+                scheduled_at: scheduled_at.map(Into::into),
             }),
-            ProjectChange::EpisodeRemoved { episode } => {
-                Self::EpisodeRemoved(EpisodeRemovedGQL { episode })
+            ProjectChange::ProgressRemoved { number } => {
+                Self::ProgressRemoved(ProgressRemovedGQL { number })
             }
-            ProjectChange::EpisodeRescheduled {
-                episode,
-                old_aired,
-                new_aired,
-            } => Self::EpisodeRescheduled(EpisodeRescheduledGQL {
-                episode,
-                old_aired: old_aired.map(Into::into),
-                new_aired: new_aired.map(Into::into),
+            ProjectChange::ProgressRescheduled {
+                number,
+                old_scheduled_at,
+                new_scheduled_at,
+            } => Self::ProgressRescheduled(ProgressRescheduledGQL {
+                number,
+                old_scheduled_at: old_scheduled_at.map(Into::into),
+                new_scheduled_at: new_scheduled_at.map(Into::into),
             }),
-            ProjectChange::EpisodeDelayChanged {
-                episode,
+            ProjectChange::ProgressDelayChanged {
+                number,
                 old_reason,
                 new_reason,
-            } => Self::EpisodeDelayChanged(EpisodeDelayChangedGQL {
-                episode,
+            } => Self::ProgressDelayChanged(ProgressDelayChangedGQL {
+                number,
                 old_reason,
                 new_reason,
             }),
-            ProjectChange::EpisodeRenamed {
-                episode,
+            ProjectChange::ProgressRenamed {
+                number,
                 old_title,
                 new_title,
-            } => Self::EpisodeRenamed(EpisodeRenamedGQL {
-                episode,
+            } => Self::ProgressRenamed(ProgressRenamedGQL {
+                number,
                 old_title,
                 new_title,
             }),
-            ProjectChange::EpisodeRoleChanged {
-                episode,
+            ProjectChange::ProgressRoleChanged {
+                number,
                 role,
                 finished,
                 user,
-            } => Self::EpisodeRoleChanged(EpisodeRoleChangedGQL {
-                episode,
+            } => Self::ProgressRoleChanged(ProgressRoleChangedGQL {
+                number,
                 role,
                 finished,
                 user_id: user,
             }),
-            ProjectChange::EpisodeReleaseChanged {
-                episode,
+            ProjectChange::ProgressReleaseChanged {
+                number,
                 released,
-                aired,
+                scheduled_at,
                 url,
-            } => Self::EpisodeReleaseChanged(EpisodeReleaseChangedGQL {
-                episode,
+            } => Self::ProgressReleaseChanged(ProgressReleaseChangedGQL {
+                number,
                 released,
-                aired: aired.map(Into::into),
+                scheduled_at: scheduled_at.map(Into::into),
                 url,
             }),
         }

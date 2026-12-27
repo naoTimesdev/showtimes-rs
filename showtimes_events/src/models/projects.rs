@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use showtimes_db::m::{EpisodeProgress, IntegrationId, Poster, Project, ProjectStatus};
+use showtimes_db::m::{IntegrationId, Poster, Project, ProjectProgress, ProjectStatus};
 use showtimes_derive::EventModel;
 use showtimes_shared::ulid::Ulid;
 
@@ -91,7 +91,7 @@ pub enum ProjectChange {
     },
     /// There is a new role
     RoleAdded { key: String, name: String },
-    /// A role is gone, together with its progress in every episode
+    /// A role is gone, together with its progress in every item
     RoleRemoved { key: String, name: String },
     /// A role has another name
     RoleRenamed {
@@ -107,46 +107,46 @@ pub enum ProjectChange {
         #[serde(with = "showtimes_shared::ulid_opt_serializer")]
         new_user: Option<Ulid>,
     },
-    /// There is a new episode
-    EpisodeAdded {
-        episode: u64,
-        aired: Option<Timestamp>,
+    /// There is a new progress item
+    ProgressAdded {
+        number: u64,
+        scheduled_at: Option<Timestamp>,
     },
-    /// An episode is gone
-    EpisodeRemoved { episode: u64 },
-    /// An episode airs at another time
-    EpisodeRescheduled {
-        episode: u64,
-        old_aired: Option<Timestamp>,
-        new_aired: Option<Timestamp>,
+    /// A progress item is gone
+    ProgressRemoved { number: u64 },
+    /// A progress item is scheduled for another time
+    ProgressRescheduled {
+        number: u64,
+        old_scheduled_at: Option<Timestamp>,
+        new_scheduled_at: Option<Timestamp>,
     },
-    /// An episode has a reason why it is late, another one, or none anymore
-    EpisodeDelayChanged {
-        episode: u64,
+    /// A progress item has a reason why it is late, another one, or none anymore
+    ProgressDelayChanged {
+        number: u64,
         old_reason: Option<String>,
         new_reason: Option<String>,
     },
-    /// An episode has another title, or only its number again
-    EpisodeRenamed {
-        episode: u64,
+    /// A progress item has another title, or only its number again
+    ProgressRenamed {
+        number: u64,
         old_title: Option<String>,
         new_title: Option<String>,
     },
-    /// A role is done with an episode, or not anymore
-    EpisodeRoleChanged {
-        episode: u64,
+    /// A role is done with a progress item, or not anymore
+    ProgressRoleChanged {
+        number: u64,
         role: String,
         finished: bool,
         /// Who has the role, that can be someone else than who marked it
         #[serde(with = "showtimes_shared::ulid_opt_serializer")]
         user: Option<Ulid>,
     },
-    /// An episode is released, or not anymore
-    EpisodeReleaseChanged {
-        episode: u64,
+    /// A progress item is released, or not anymore
+    ProgressReleaseChanged {
+        number: u64,
         released: bool,
-        /// When it aired, to know how long the release took
-        aired: Option<Timestamp>,
+        /// When it was scheduled, to know how long the release took
+        scheduled_at: Option<Timestamp>,
         /// Where the release can be found
         url: Option<String>,
     },
@@ -166,16 +166,16 @@ impl ProjectChangedEvent {
 }
 
 impl ProjectChange {
-    /// The episode that this is about
-    pub fn episode(&self) -> Option<u64> {
+    /// The progress item number that this is about
+    pub fn number(&self) -> Option<u64> {
         match self {
-            Self::EpisodeAdded { episode, .. }
-            | Self::EpisodeRemoved { episode }
-            | Self::EpisodeRescheduled { episode, .. }
-            | Self::EpisodeDelayChanged { episode, .. }
-            | Self::EpisodeRenamed { episode, .. }
-            | Self::EpisodeRoleChanged { episode, .. }
-            | Self::EpisodeReleaseChanged { episode, .. } => Some(*episode),
+            Self::ProgressAdded { number, .. }
+            | Self::ProgressRemoved { number }
+            | Self::ProgressRescheduled { number, .. }
+            | Self::ProgressDelayChanged { number, .. }
+            | Self::ProgressRenamed { number, .. }
+            | Self::ProgressRoleChanged { number, .. }
+            | Self::ProgressReleaseChanged { number, .. } => Some(*number),
             _ => None,
         }
     }
@@ -210,7 +210,7 @@ impl ProjectChange {
             });
         }
         Self::find_roles(old, new, &mut changes);
-        Self::find_episodes(old, new, &mut changes);
+        Self::find_progress(old, new, &mut changes);
         changes
     }
 
@@ -251,71 +251,71 @@ impl ProjectChange {
         }
     }
 
-    fn find_episodes(old: &Project, new: &Project, changes: &mut Vec<Self>) {
-        for episode in &old.progress {
-            if new.find_episode(episode.number).is_none() {
-                changes.push(Self::EpisodeRemoved {
-                    episode: episode.number,
+    fn find_progress(old: &Project, new: &Project, changes: &mut Vec<Self>) {
+        for item in &old.progress {
+            if new.find_progress(item.number).is_none() {
+                changes.push(Self::ProgressRemoved {
+                    number: item.number,
                 });
             }
         }
-        for new_episode in &new.progress {
-            let episode = new_episode.number;
+        for new_item in &new.progress {
+            let number = new_item.number;
             let added;
-            let old_episode = match old.find_episode(episode) {
-                Some(old_episode) => old_episode,
+            let old_item = match old.find_progress(number) {
+                Some(old_item) => old_item,
                 None => {
-                    changes.push(Self::EpisodeAdded {
-                        episode,
-                        aired: new_episode.aired,
+                    changes.push(Self::ProgressAdded {
+                        number,
+                        scheduled_at: new_item.scheduled_at,
                     });
-                    added = EpisodeProgress {
-                        aired: new_episode.aired,
-                        ..EpisodeProgress::new(episode, false)
+                    added = ProjectProgress {
+                        scheduled_at: new_item.scheduled_at,
+                        ..ProjectProgress::new(number, false)
                     };
                     &added
                 }
             };
 
-            if old_episode.aired != new_episode.aired {
-                changes.push(Self::EpisodeRescheduled {
-                    episode,
-                    old_aired: old_episode.aired,
-                    new_aired: new_episode.aired,
+            if old_item.scheduled_at != new_item.scheduled_at {
+                changes.push(Self::ProgressRescheduled {
+                    number,
+                    old_scheduled_at: old_item.scheduled_at,
+                    new_scheduled_at: new_item.scheduled_at,
                 });
             }
-            if old_episode.delay_reason != new_episode.delay_reason {
-                changes.push(Self::EpisodeDelayChanged {
-                    episode,
-                    old_reason: old_episode.delay_reason.clone(),
-                    new_reason: new_episode.delay_reason.clone(),
+            if old_item.delay_reason != new_item.delay_reason {
+                changes.push(Self::ProgressDelayChanged {
+                    number,
+                    old_reason: old_item.delay_reason.clone(),
+                    new_reason: new_item.delay_reason.clone(),
                 });
             }
-            if old_episode.title != new_episode.title {
-                changes.push(Self::EpisodeRenamed {
-                    episode,
-                    old_title: old_episode.title.clone(),
-                    new_title: new_episode.title.clone(),
+            if old_item.title != new_item.title {
+                changes.push(Self::ProgressRenamed {
+                    number,
+                    old_title: old_item.title.clone(),
+                    new_title: new_item.title.clone(),
                 });
             }
-            for status in &new_episode.statuses {
-                let mut old_statuses = old_episode.statuses.iter();
+            for status in &new_item.statuses {
+                let mut old_statuses = old_item.statuses.iter();
                 let was_finished = old_statuses.any(|s| s.key() == status.key() && s.finished());
                 if was_finished != status.finished() {
-                    changes.push(Self::EpisodeRoleChanged {
-                        episode,
+                    changes.push(Self::ProgressRoleChanged {
+                        number,
                         role: status.key().to_string(),
                         finished: status.finished(),
                         user: find_user(new, status.key()),
                     });
                 }
             }
-            if old_episode.finished != new_episode.finished {
-                changes.push(Self::EpisodeReleaseChanged {
-                    episode,
-                    released: new_episode.finished,
-                    aired: new_episode.aired,
-                    url: new_episode.release_url.clone(),
+            if old_item.finished != new_item.finished {
+                changes.push(Self::ProgressReleaseChanged {
+                    number,
+                    released: new_item.finished,
+                    scheduled_at: new_item.scheduled_at,
+                    url: new_item.release_url.clone(),
                 });
             }
         }
