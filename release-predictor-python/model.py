@@ -46,14 +46,17 @@ FEATURE_NAMES: tuple[str, ...] = (
 
 # Packed binary format ("STMP" = ShowTimes Model Pack, little-endian, zero external deps).
 STMP_MAGIC = b"STMP"
-STMP_VERSION = 2
+STMP_VERSION = 3
 STMP_HEADER = struct.Struct("<4sHHHHHHIIII")
-STMP_STAT = struct.Struct("<HHHH")       # (p50_milli, p80_milli, spread_milli, count) -> 8 bytes
-STMP_KIND_ROLE = struct.Struct("<HH")    # (kind_id, role_id) + STMP_STAT -> 12 bytes
-STMP_OWNER_ROLE = struct.Struct("<IH")   # (owner_id, role_id) + STMP_STAT -> 14 bytes
-STMP_USER_OFFSET = struct.Struct("<IHh") # (user_id, role_id, offset_milli) -> 8 bytes
+STMP_STAT = struct.Struct("<HHHH")           # (p50_milli, p80_milli, spread_milli, count) -> 8 bytes
+STMP_SERVER_KIND = struct.Struct("<IH")      # (server_id, kind_id) + STMP_STAT -> 14 bytes
+STMP_KIND_ROLE = struct.Struct("<HH")        # (kind_id, role_id) + STMP_STAT -> 12 bytes
+STMP_SERVER_KIND_ROLE = struct.Struct("<IHH")# (server_id, kind_id, role_id) + STMP_STAT -> 16 bytes
+STMP_OWNER_ROLE = struct.Struct("<IH")       # (owner_id, role_id) + STMP_STAT -> 14 bytes
+STMP_USER_OFFSET = struct.Struct("<IHh")     # (user_id, role_id, offset_milli) -> 8 bytes
 MILLI_SCALE = 1000.0
 MIN_SPREAD = 0.15
+MIN_BUCKET_SAMPLES = 3
 
 # Shrinkage strengths (higher = require more samples before trusting the narrower bucket).
 SHRINK_KIND = 10.0
@@ -162,13 +165,13 @@ class PortableModel:
 
     global_lag: LogStats = field(default_factory=lambda: LogStats(3.0, 3.7, 0.75, 0))
     kind_lag: dict[str, LogStats] = field(default_factory=dict)
-    server_lag: dict[str, LogStats] = field(default_factory=dict)
+    server_kind_lag: dict[str, LogStats] = field(default_factory=dict)   # key: "{server_id}|{kind}"
     project_lag: dict[str, LogStats] = field(default_factory=dict)
 
     global_role: dict[str, LogStats] = field(default_factory=dict)
-    kind_role: dict[str, LogStats] = field(default_factory=dict)
-    server_role: dict[str, LogStats] = field(default_factory=dict)
-    project_role: dict[str, LogStats] = field(default_factory=dict)
+    kind_role: dict[str, LogStats] = field(default_factory=dict)         # key: "{kind}|{role}"
+    server_kind_role: dict[str, LogStats] = field(default_factory=dict)  # key: "{server_id}|{kind}|{role}"
+    project_role: dict[str, LogStats] = field(default_factory=dict)      # key: "{project_id}|{role}"
     user_role_offset: dict[str, float] = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
@@ -179,18 +182,30 @@ class PortableModel:
         path.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
 
     def save_packed(self, path: Path) -> None:
-        """Write a compact little-endian `.stmp` binary file with interned IDs and fixed-point stats."""
-        kinds = sorted({*self.kind_lag.keys(), *(k.split("|", 1)[0] for k in self.kind_role)})
+        """Write a compact little-endian `.stmp` v3 binary file with interned IDs and fixed-point stats."""
+        kinds = sorted(
+            {
+                *self.kind_lag.keys(),
+                *(k.split("|", 1)[0] for k in self.kind_role),
+                *(k.split("|", 1)[1] for k in self.server_kind_lag),
+                *(k.split("|", 2)[1] for k in self.server_kind_role),
+            }
+        )
         roles = sorted(
             {
                 *self.global_role.keys(),
                 *(k.split("|", 1)[1] for k in self.kind_role),
-                *(k.split("|", 1)[1] for k in self.server_role),
+                *(k.split("|", 2)[2] for k in self.server_kind_role),
                 *(k.split("|", 1)[1] for k in self.project_role),
                 *(k.split("|", 1)[1] for k in self.user_role_offset),
             }
         )
-        servers = sorted({*self.server_lag.keys(), *(k.split("|", 1)[0] for k in self.server_role)})
+        servers = sorted(
+            {
+                *(k.split("|", 1)[0] for k in self.server_kind_lag),
+                *(k.split("|", 2)[0] for k in self.server_kind_role),
+            }
+        )
         projects = sorted({*self.project_lag.keys(), *(k.split("|", 1)[0] for k in self.project_role)})
         users = sorted({k.split("|", 1)[0] for k in self.user_role_offset})
 
@@ -229,12 +244,16 @@ class PortableModel:
 
         for kind in kinds:
             _pack_stat(out, self.kind_lag.get(kind))
-        for srv in servers:
-            _pack_stat(out, self.server_lag.get(srv))
         for prj in projects:
             _pack_stat(out, self.project_lag.get(prj))
         for role in roles:
             _pack_stat(out, self.global_role.get(role))
+
+        out.extend(struct.pack("<I", len(self.server_kind_lag)))
+        for key, stat in sorted(self.server_kind_lag.items()):
+            s, k = key.split("|", 1)
+            out.extend(STMP_SERVER_KIND.pack(srv_idx[s], kind_idx[k]))
+            _pack_stat(out, stat)
 
         out.extend(struct.pack("<I", len(self.kind_role)))
         for key, stat in sorted(self.kind_role.items()):
@@ -242,10 +261,10 @@ class PortableModel:
             out.extend(STMP_KIND_ROLE.pack(kind_idx[k], role_idx[r]))
             _pack_stat(out, stat)
 
-        out.extend(struct.pack("<I", len(self.server_role)))
-        for key, stat in sorted(self.server_role.items()):
-            s, r = key.split("|", 1)
-            out.extend(STMP_OWNER_ROLE.pack(srv_idx[s], role_idx[r]))
+        out.extend(struct.pack("<I", len(self.server_kind_role)))
+        for key, stat in sorted(self.server_kind_role.items()):
+            s, k, r = key.split("|", 2)
+            out.extend(STMP_SERVER_KIND_ROLE.pack(srv_idx[s], kind_idx[k], role_idx[r]))
             _pack_stat(out, stat)
 
         out.extend(struct.pack("<I", len(self.project_role)))
@@ -280,11 +299,11 @@ class PortableModel:
             residual_q80=raw["residual_q80"],
             global_lag=LogStats(**raw["global_lag"]),
             kind_lag=to_stats_map(raw["kind_lag"]),
-            server_lag=to_stats_map(raw["server_lag"]),
+            server_kind_lag=to_stats_map(raw.get("server_kind_lag", {})),
             project_lag=to_stats_map(raw["project_lag"]),
             global_role=to_stats_map(raw["global_role"]),
             kind_role=to_stats_map(raw["kind_role"]),
-            server_role=to_stats_map(raw["server_role"]),
+            server_kind_role=to_stats_map(raw.get("server_kind_role", {})),
             project_role=to_stats_map(raw["project_role"]),
             user_role_offset=raw["user_role_offset"],
         )
@@ -336,7 +355,6 @@ class PortableModel:
             return table
 
         kind_lag = read_dense(kinds)
-        server_lag = read_dense(servers)
         project_lag = read_dense(projects)
         global_role = read_dense(roles)
 
@@ -348,6 +366,14 @@ class PortableModel:
             pos += 4
             return val
 
+        server_kind_lag: dict[str, LogStats] = {}
+        for _ in range(read_u32()):
+            s_id, k_id = STMP_SERVER_KIND.unpack_from(buf, pos)
+            pos += STMP_SERVER_KIND.size
+            stat, pos = _unpack_stat(buf, pos)
+            if stat is not None:
+                server_kind_lag[f"{servers[s_id]}|{kinds[k_id]}"] = stat
+
         kind_role: dict[str, LogStats] = {}
         for _ in range(read_u32()):
             k_id, r_id = STMP_KIND_ROLE.unpack_from(buf, pos)
@@ -356,13 +382,13 @@ class PortableModel:
             if stat is not None:
                 kind_role[f"{kinds[k_id]}|{roles[r_id]}"] = stat
 
-        server_role: dict[str, LogStats] = {}
+        server_kind_role: dict[str, LogStats] = {}
         for _ in range(read_u32()):
-            s_id, r_id = STMP_OWNER_ROLE.unpack_from(buf, pos)
-            pos += STMP_OWNER_ROLE.size
+            s_id, k_id, r_id = STMP_SERVER_KIND_ROLE.unpack_from(buf, pos)
+            pos += STMP_SERVER_KIND_ROLE.size
             stat, pos = _unpack_stat(buf, pos)
             if stat is not None:
-                server_role[f"{servers[s_id]}|{roles[r_id]}"] = stat
+                server_kind_role[f"{servers[s_id]}|{kinds[k_id]}|{roles[r_id]}"] = stat
 
         project_role: dict[str, LogStats] = {}
         for _ in range(read_u32()):
@@ -390,11 +416,11 @@ class PortableModel:
             residual_q80=q80,
             global_lag=LogStats(p50=global_p50, p80=global_p80, spread=global_spread, count=global_count),
             kind_lag=kind_lag,
-            server_lag=server_lag,
+            server_kind_lag=server_kind_lag,
             project_lag=project_lag,
             global_role=global_role,
             kind_role=kind_role,
-            server_role=server_role,
+            server_kind_role=server_kind_role,
             project_role=project_role,
             user_role_offset=user_role_offset,
         )
@@ -426,9 +452,9 @@ def _shrink_spread(prior: float, stats: LogStats | None, strength: float) -> flo
 
 
 def base_log_lag(model: PortableModel, project_id: str, server_id: str, kind: str) -> tuple[float, float, str]:
-    """Return `(base_p50_log, local_spread_log, source)`, isolated by media kind when available."""
+    """Return `(base_p50_log, local_spread_log, source)` for `project -> (server, kind) -> kind -> global`."""
     k = model.kind_lag.get(kind)
-    if k is not None and k.count >= 3:
+    if k is not None and k.count >= MIN_BUCKET_SAMPLES:
         est, spread, source = k.p50, max(MIN_SPREAD, k.spread), "kind"
     else:
         est = model.global_lag.p50
@@ -437,18 +463,19 @@ def base_log_lag(model: PortableModel, project_id: str, server_id: str, kind: st
         if k is not None:
             est = _shrink(est, k, SHRINK_KIND)
             spread = _shrink_spread(spread, k, SHRINK_KIND)
-        s = model.server_lag.get(server_id)
-        if s is not None:
-            est = _shrink(est, s, SHRINK_SERVER)
-            spread = _shrink_spread(spread, s, SHRINK_SERVER)
-            if s.count >= 3:
-                source = "server"
+
+    sk = model.server_kind_lag.get(f"{server_id}|{kind}")
+    if sk is not None:
+        est = _shrink(est, sk, SHRINK_SERVER)
+        spread = _shrink_spread(spread, sk, SHRINK_SERVER)
+        if sk.count >= MIN_BUCKET_SAMPLES:
+            source = "server"
 
     p = model.project_lag.get(project_id)
     if p is not None:
         est = _shrink(est, p, SHRINK_PROJECT)
         spread = _shrink_spread(spread, p, SHRINK_PROJECT)
-        if p.count >= 3:
+        if p.count >= MIN_BUCKET_SAMPLES:
             source = "project"
 
     return est, max(MIN_SPREAD, spread), source
@@ -582,8 +609,8 @@ def fit_model(
 
     for kind, grp in clean.groupby("project_kind"):
         model.kind_lag[str(kind)] = _log_stats(np.log1p(grp["lag_hours"].to_numpy(dtype=float)))
-    for srv, grp in clean.groupby("server_id"):
-        model.server_lag[str(srv)] = _log_stats(np.log1p(grp["lag_hours"].to_numpy(dtype=float)))
+    for (srv, kind), grp in clean.groupby(["server_id", "project_kind"]):
+        model.server_kind_lag[f"{srv}|{kind}"] = _log_stats(np.log1p(grp["lag_hours"].to_numpy(dtype=float)))
     for prj, grp in clean.groupby("project_id"):
         model.project_lag[str(prj)] = _log_stats(np.log1p(grp["lag_hours"].to_numpy(dtype=float)))
 
@@ -608,8 +635,8 @@ def fit_model(
                 model.global_role[str(role_key)] = _log_stats(np.log1p(grp["duration_hours"].to_numpy(dtype=float)))
             for (kind, role_key), grp in r_clean.groupby(["project_kind", "role"]):
                 model.kind_role[f"{kind}|{role_key}"] = _log_stats(np.log1p(grp["duration_hours"].to_numpy(dtype=float)))
-            for (srv, role_key), grp in r_clean.groupby(["server_id", "role"]):
-                model.server_role[f"{srv}|{role_key}"] = _log_stats(np.log1p(grp["duration_hours"].to_numpy(dtype=float)))
+            for (srv, kind, role_key), grp in r_clean.groupby(["server_id", "project_kind", "role"]):
+                model.server_kind_role[f"{srv}|{kind}|{role_key}"] = _log_stats(np.log1p(grp["duration_hours"].to_numpy(dtype=float)))
             for (prj, role_key), grp in r_clean.groupby(["project_id", "role"]):
                 model.project_role[f"{prj}|{role_key}"] = _log_stats(np.log1p(grp["duration_hours"].to_numpy(dtype=float)))
 
@@ -636,6 +663,9 @@ def _sibling_role_median(model: PortableModel, project_id: str, server_id: str, 
     prj_sibs = [s for key, s in model.project_role.items() if key.startswith(f"{project_id}|")]
     if prj_sibs:
         return med_pair(prj_sibs)
+    srv_sibs = [s for key, s in model.server_kind_role.items() if key.startswith(f"{server_id}|{kind}|")]
+    if srv_sibs:
+        return med_pair(srv_sibs)
     kind_sibs = [s for key, s in model.kind_role.items() if key.startswith(f"{kind}|")]
     if kind_sibs:
         return med_pair(kind_sibs)
@@ -657,7 +687,7 @@ def predict_role_duration(
 ) -> tuple[float, float, str]:
     """Predict how long one role typically takes: `(p50_hours, p80_hours, source)`."""
     k = model.kind_role.get(f"{project_kind}|{role}")
-    if k is not None and k.count >= 3:
+    if k is not None and k.count >= MIN_BUCKET_SAMPLES:
         p50, p80, source = k.p50, k.p80, "kind"
     else:
         g = model.global_role.get(role)
@@ -666,21 +696,22 @@ def predict_role_duration(
             if k is not None:
                 p50 = _shrink(p50, k, SHRINK_ROLE_KIND)
                 p80 = _shrink_p80(p80, k, SHRINK_ROLE_KIND)
-            s = model.server_role.get(f"{server_id}|{role}")
-            if s is not None:
-                p50 = _shrink(p50, s, SHRINK_ROLE_SERVER)
-                p80 = _shrink_p80(p80, s, SHRINK_ROLE_SERVER)
-                if s.count >= 3:
-                    source = "server"
         else:
             p50, p80 = _sibling_role_median(model, project_id, server_id, project_kind)
             source = "fallback"
+
+    skr = model.server_kind_role.get(f"{server_id}|{project_kind}|{role}")
+    if skr is not None:
+        p50 = _shrink(p50, skr, SHRINK_ROLE_SERVER)
+        p80 = _shrink_p80(p80, skr, SHRINK_ROLE_SERVER)
+        if skr.count >= MIN_BUCKET_SAMPLES:
+            source = "server"
 
     p = model.project_role.get(f"{project_id}|{role}")
     if p is not None:
         p50 = _shrink(p50, p, SHRINK_ROLE_PROJECT)
         p80 = _shrink_p80(p80, p, SHRINK_ROLE_PROJECT)
-        if p.count >= 3:
+        if p.count >= MIN_BUCKET_SAMPLES:
             source = "project"
 
     if user_id:

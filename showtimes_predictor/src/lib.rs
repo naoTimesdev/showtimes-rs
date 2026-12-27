@@ -1,4 +1,4 @@
-//! Pure-Rust loader and evaluator for packed `STMP` v2 release-time and role-duration models.
+//! Pure-Rust loader and evaluator for packed `STMP` v3 release-time and role-duration models.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -9,13 +9,16 @@ pub mod fit;
 pub use fit::{EvalMetrics, FitOptions, ReleaseRow, RoleRow, evaluate, fit_model};
 
 const STMP_MAGIC: &[u8; 4] = b"STMP";
-const STMP_VERSION: u16 = 2;
+const STMP_VERSION: u16 = 3;
 const HEADER_SIZE: usize = 32;
 const STAT_SIZE: usize = 8;
 const N_FEATURES: usize = 17;
 const MILLI_SCALE: f64 = 1000.0;
 const MIN_SPREAD: f64 = 0.15;
 const LINEAR_SCALE: f64 = 0.65;
+
+/// Minimum samples before trusting a bucket on its own and reporting it as the prediction `source`.
+const MIN_BUCKET_SAMPLES: u32 = 3;
 
 const SHRINK_KIND: f64 = 10.0;
 const SHRINK_SERVER: f64 = 6.0;
@@ -79,7 +82,7 @@ pub struct ReleasePrediction {
     pub p50_hours: f64,
     /// 80th percentile lag in hours.
     pub p80_hours: f64,
-    /// Shrinkage tier that supplied the base estimate.
+    /// Shrinkage tier that supplied the base estimate (`project`, `server`, `kind`, or `global`).
     pub source: &'static str,
 }
 
@@ -90,7 +93,7 @@ pub struct RoleEstimate {
     pub p50_hours: f64,
     /// 80th percentile duration in hours.
     pub p80_hours: f64,
-    /// Shrinkage tier that supplied the estimate.
+    /// Shrinkage tier that supplied the estimate (`project`, `server`, `kind`, `global`, or `fallback`).
     pub source: &'static str,
 }
 
@@ -133,7 +136,7 @@ pub struct ReleaseFeatures<'a> {
     pub remaining_roles: &'a [(&'a str, Option<&'a str>)],
 }
 
-/// In-memory representation of a packed `STMP` v2 model artifact.
+/// In-memory representation of a packed `STMP` v3 model artifact.
 #[derive(Debug, Clone)]
 pub struct ReleaseModel {
     weights: Vec<f64>,
@@ -142,11 +145,11 @@ pub struct ReleaseModel {
     residual_q80: f64,
     global_lag: LogStats,
     kind_lag: HashMap<String, LogStats>,
-    server_lag: HashMap<String, LogStats>,
+    server_kind_lag: HashMap<(String, String), LogStats>,
     project_lag: HashMap<String, LogStats>,
     global_role: HashMap<String, LogStats>,
     kind_role: HashMap<(String, String), LogStats>,
-    server_role: HashMap<(String, String), LogStats>,
+    server_kind_role: HashMap<(String, String, String), LogStats>,
     project_role: HashMap<(String, String), LogStats>,
     user_role_offset: HashMap<(String, String), f64>,
 }
@@ -196,7 +199,6 @@ impl<'a> Cursor<'a> {
     }
 
     fn read_stat(&mut self) -> Result<Option<LogStats>, ModelError> {
-        let _ = STAT_SIZE;
         let p50_m = self.read_u16("stat.p50")?;
         let p80_m = self.read_u16("stat.p80")?;
         let spread_m = self.read_u16("stat.spread")?;
@@ -343,7 +345,7 @@ fn shrink_val(prior: f64, value: f64, count: u32, strength: f64) -> f64 {
     weight * value + (1.0 - weight) * prior
 }
 
-fn median_pair(mut pairs: Vec<(f64, f64)>) -> Option<(f64, f64)> {
+fn median_pair(pairs: Vec<(f64, f64)>) -> Option<(f64, f64)> {
     if pairs.is_empty() {
         return None;
     }
@@ -357,7 +359,7 @@ fn median_pair(mut pairs: Vec<(f64, f64)>) -> Option<(f64, f64)> {
         }
     };
     let p50 = pick(pairs.iter().map(|p| p.0).collect());
-    let p80 = pick(pairs.drain(..).map(|p| p.1).collect());
+    let p80 = pick(pairs.into_iter().map(|p| p.1).collect());
     Some((p50, p80))
 }
 
@@ -376,31 +378,37 @@ impl ReleaseModel {
                 count: 0,
             },
             kind_lag: HashMap::new(),
-            server_lag: HashMap::new(),
+            server_kind_lag: HashMap::new(),
             project_lag: HashMap::new(),
             global_role: HashMap::new(),
             kind_role: HashMap::new(),
-            server_role: HashMap::new(),
+            server_kind_role: HashMap::new(),
             project_role: HashMap::new(),
             user_role_offset: HashMap::new(),
         }
     }
 
-    /// Serialize this model into the packed little-endian `STMP` v2 binary format.
+    /// Serialize this model into the packed little-endian `STMP` v3 binary format.
     pub fn to_stmp(&self) -> Result<Vec<u8>, ModelError> {
         let mut kind_set: BTreeSet<String> = self.kind_lag.keys().cloned().collect();
         kind_set.extend(self.kind_role.keys().map(|(k, _)| k.clone()));
+        kind_set.extend(self.server_kind_lag.keys().map(|(_, k)| k.clone()));
+        kind_set.extend(self.server_kind_role.keys().map(|(_, k, _)| k.clone()));
         let kinds: Vec<String> = kind_set.into_iter().collect();
 
         let mut role_set: BTreeSet<String> = self.global_role.keys().cloned().collect();
         role_set.extend(self.kind_role.keys().map(|(_, r)| r.clone()));
-        role_set.extend(self.server_role.keys().map(|(_, r)| r.clone()));
+        role_set.extend(self.server_kind_role.keys().map(|(_, _, r)| r.clone()));
         role_set.extend(self.project_role.keys().map(|(_, r)| r.clone()));
         role_set.extend(self.user_role_offset.keys().map(|(_, r)| r.clone()));
         let roles: Vec<String> = role_set.into_iter().collect();
 
-        let mut server_set: BTreeSet<String> = self.server_lag.keys().cloned().collect();
-        server_set.extend(self.server_role.keys().map(|(s, _)| s.clone()));
+        let mut server_set: BTreeSet<String> = self
+            .server_kind_lag
+            .keys()
+            .map(|(s, _)| s.clone())
+            .collect();
+        server_set.extend(self.server_kind_role.keys().map(|(s, _, _)| s.clone()));
         let servers: Vec<String> = server_set.into_iter().collect();
 
         let mut project_set: BTreeSet<String> = self.project_lag.keys().cloned().collect();
@@ -450,14 +458,20 @@ impl ReleaseModel {
         for k in &kinds {
             write_stat(&mut out, self.kind_lag.get(k));
         }
-        for s in &servers {
-            write_stat(&mut out, self.server_lag.get(s));
-        }
         for p in &projects {
             write_stat(&mut out, self.project_lag.get(p));
         }
         for r in &roles {
             write_stat(&mut out, self.global_role.get(r));
+        }
+
+        let mut sk_lag_keys: Vec<_> = self.server_kind_lag.keys().collect();
+        sk_lag_keys.sort();
+        out.extend_from_slice(&(sk_lag_keys.len() as u32).to_le_bytes());
+        for (s, k) in sk_lag_keys {
+            out.extend_from_slice(&(srv_idx[s] as u32).to_le_bytes());
+            out.extend_from_slice(&(kind_idx[k] as u16).to_le_bytes());
+            write_stat(&mut out, self.server_kind_lag.get(&(s.clone(), k.clone())));
         }
 
         let mut kind_role_keys: Vec<_> = self.kind_role.keys().collect();
@@ -469,13 +483,18 @@ impl ReleaseModel {
             write_stat(&mut out, self.kind_role.get(&(k.clone(), r.clone())));
         }
 
-        let mut srv_role_keys: Vec<_> = self.server_role.keys().collect();
-        srv_role_keys.sort();
-        out.extend_from_slice(&(srv_role_keys.len() as u32).to_le_bytes());
-        for (s, r) in srv_role_keys {
+        let mut skr_keys: Vec<_> = self.server_kind_role.keys().collect();
+        skr_keys.sort();
+        out.extend_from_slice(&(skr_keys.len() as u32).to_le_bytes());
+        for (s, k, r) in skr_keys {
             out.extend_from_slice(&(srv_idx[s] as u32).to_le_bytes());
+            out.extend_from_slice(&(kind_idx[k] as u16).to_le_bytes());
             out.extend_from_slice(&(role_idx[r] as u16).to_le_bytes());
-            write_stat(&mut out, self.server_role.get(&(s.clone(), r.clone())));
+            write_stat(
+                &mut out,
+                self.server_kind_role
+                    .get(&(s.clone(), k.clone(), r.clone())),
+            );
         }
 
         let mut prj_role_keys: Vec<_> = self.project_role.keys().collect();
@@ -500,7 +519,7 @@ impl ReleaseModel {
         Ok(out)
     }
 
-    /// Parse a packed `STMP` v2 binary buffer into memory.
+    /// Parse a packed `STMP` v3 binary buffer into memory.
     pub fn from_stmp(bytes: &[u8]) -> Result<Self, ModelError> {
         if bytes.len() < HEADER_SIZE {
             return Err(ModelError::Truncated("header"));
@@ -542,9 +561,25 @@ impl ReleaseModel {
         let users = cur.read_str_table(n_users, "users")?;
 
         let kind_lag = cur.read_dense(&kinds)?;
-        let server_lag = cur.read_dense(&servers)?;
         let project_lag = cur.read_dense(&projects)?;
         let global_role = cur.read_dense(&roles)?;
+
+        let n_sk_lag = cur.read_u32("server_kind_lag_count")? as usize;
+        let mut server_kind_lag = HashMap::with_capacity(n_sk_lag);
+        for _ in 0..n_sk_lag {
+            let s_id = cur.read_u32("server_kind_lag.server_id")? as usize;
+            let k_id = usize::from(cur.read_u16("server_kind_lag.kind_id")?);
+            let stat = cur.read_stat()?;
+            let s = servers
+                .get(s_id)
+                .ok_or(ModelError::InvalidIndex("server_kind_lag.server_id"))?;
+            let k = kinds
+                .get(k_id)
+                .ok_or(ModelError::InvalidIndex("server_kind_lag.kind_id"))?;
+            if let Some(stat) = stat {
+                server_kind_lag.insert((s.clone(), k.clone()), stat);
+            }
+        }
 
         let n_kind_role = cur.read_u32("kind_role_count")? as usize;
         let mut kind_role = HashMap::with_capacity(n_kind_role);
@@ -563,20 +598,24 @@ impl ReleaseModel {
             }
         }
 
-        let n_server_role = cur.read_u32("server_role_count")? as usize;
-        let mut server_role = HashMap::with_capacity(n_server_role);
-        for _ in 0..n_server_role {
-            let s_id = cur.read_u32("server_role.server_id")? as usize;
-            let r_id = usize::from(cur.read_u16("server_role.role_id")?);
+        let n_skr = cur.read_u32("server_kind_role_count")? as usize;
+        let mut server_kind_role = HashMap::with_capacity(n_skr);
+        for _ in 0..n_skr {
+            let s_id = cur.read_u32("server_kind_role.server_id")? as usize;
+            let k_id = usize::from(cur.read_u16("server_kind_role.kind_id")?);
+            let r_id = usize::from(cur.read_u16("server_kind_role.role_id")?);
             let stat = cur.read_stat()?;
             let s = servers
                 .get(s_id)
-                .ok_or(ModelError::InvalidIndex("server_role.server_id"))?;
+                .ok_or(ModelError::InvalidIndex("server_kind_role.server_id"))?;
+            let k = kinds
+                .get(k_id)
+                .ok_or(ModelError::InvalidIndex("server_kind_role.kind_id"))?;
             let r = roles
                 .get(r_id)
-                .ok_or(ModelError::InvalidIndex("server_role.role_id"))?;
+                .ok_or(ModelError::InvalidIndex("server_kind_role.role_id"))?;
             if let Some(stat) = stat {
-                server_role.insert((s.clone(), r.clone()), stat);
+                server_kind_role.insert((s.clone(), k.clone(), r.clone()), stat);
             }
         }
 
@@ -628,11 +667,11 @@ impl ReleaseModel {
                 count: global_count,
             },
             kind_lag,
-            server_lag,
+            server_kind_lag,
             project_lag,
             global_role,
             kind_role,
-            server_role,
+            server_kind_role,
             project_role,
             user_role_offset,
         })
@@ -648,38 +687,42 @@ impl ReleaseModel {
         self.global_lag.count
     }
 
+    /// Shrinkage chain: `project -> (server, kind) -> kind -> global`.
     fn base_log_lag(
         &self,
         project_id: &str,
         server_id: &str,
         kind: &str,
     ) -> (f64, f64, &'static str) {
-        // Isolate by media kind so fast series never drag down slow games/novels (or vice versa)
         let (mut est, mut spread, mut source) = match self.kind_lag.get(kind) {
-            Some(stat) if stat.count >= 3 => (stat.p50, stat.spread.max(MIN_SPREAD), "kind"),
+            Some(stat) if stat.count >= MIN_BUCKET_SAMPLES => {
+                (stat.p50, stat.spread.max(MIN_SPREAD), "kind")
+            }
             kind_opt => {
                 let mut est = self.global_lag.p50;
                 let mut spread = self.global_lag.spread.max(MIN_SPREAD);
-                let mut source = "global";
                 if let Some(stat) = kind_opt {
                     est = shrink_val(est, stat.p50, stat.count, SHRINK_KIND);
                     spread = shrink_val(spread, stat.spread, stat.count, SHRINK_KIND);
                 }
-                if let Some(stat) = self.server_lag.get(server_id) {
-                    est = shrink_val(est, stat.p50, stat.count, SHRINK_SERVER);
-                    spread = shrink_val(spread, stat.spread, stat.count, SHRINK_SERVER);
-                    if stat.count >= 3 {
-                        source = "server";
-                    }
-                }
-                (est, spread, source)
+                (est, spread, "global")
             }
         };
 
+        if let Some(stat) = self
+            .server_kind_lag
+            .get(&(server_id.to_string(), kind.to_string()))
+        {
+            est = shrink_val(est, stat.p50, stat.count, SHRINK_SERVER);
+            spread = shrink_val(spread, stat.spread, stat.count, SHRINK_SERVER);
+            if stat.count >= MIN_BUCKET_SAMPLES {
+                source = "server";
+            }
+        }
         if let Some(stat) = self.project_lag.get(project_id) {
             est = shrink_val(est, stat.p50, stat.count, SHRINK_PROJECT);
             spread = shrink_val(spread, stat.spread, stat.count, SHRINK_PROJECT);
-            if stat.count >= 3 {
+            if stat.count >= MIN_BUCKET_SAMPLES {
                 source = "project";
             }
         }
@@ -694,6 +737,15 @@ impl ReleaseModel {
             .map(|(_, s)| (s.p50, s.p80))
             .collect();
         if let Some(pair) = median_pair(project_sibs) {
+            return pair;
+        }
+        let server_sibs: Vec<(f64, f64)> = self
+            .server_kind_role
+            .iter()
+            .filter(|((s, k, _), _)| s == server_id && k == kind)
+            .map(|(_, st)| (st.p50, st.p80))
+            .collect();
+        if let Some(pair) = median_pair(server_sibs) {
             return pair;
         }
         let kind_sibs: Vec<(f64, f64)> = self
@@ -717,6 +769,8 @@ impl ReleaseModel {
     }
 
     /// Estimate how long a single role typically takes (in hours).
+    ///
+    /// Shrinkage chain: `(project, role) -> (server, kind, role) -> (kind, role) -> global -> sibling`.
     pub fn predict_role_duration(
         &self,
         role: &str,
@@ -728,29 +782,17 @@ impl ReleaseModel {
         let kind_stat = self
             .kind_role
             .get(&(project_kind.to_string(), role.to_string()));
-        // Keep role estimates inside the same media kind when enough kind samples exist
         let (mut p50, mut p80, mut source) = match kind_stat {
-            Some(stat) if stat.count >= 3 => (stat.p50, stat.p80, "kind"),
+            Some(stat) if stat.count >= MIN_BUCKET_SAMPLES => (stat.p50, stat.p80, "kind"),
             _ => match self.global_role.get(role) {
                 Some(global_stat) => {
                     let mut p50 = global_stat.p50;
                     let mut p80 = global_stat.p80;
-                    let mut source = "global";
                     if let Some(stat) = kind_stat {
                         p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_KIND);
                         p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_KIND);
                     }
-                    if let Some(stat) = self
-                        .server_role
-                        .get(&(server_id.to_string(), role.to_string()))
-                    {
-                        p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_SERVER);
-                        p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_SERVER);
-                        if stat.count >= 3 {
-                            source = "server";
-                        }
-                    }
-                    (p50, p80, source)
+                    (p50, p80, "global")
                 }
                 None => {
                     let (p50, p80) = self.sibling_role_median(project_id, server_id, project_kind);
@@ -759,13 +801,24 @@ impl ReleaseModel {
             },
         };
 
+        if let Some(stat) = self.server_kind_role.get(&(
+            server_id.to_string(),
+            project_kind.to_string(),
+            role.to_string(),
+        )) {
+            p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_SERVER);
+            p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_SERVER);
+            if stat.count >= MIN_BUCKET_SAMPLES {
+                source = "server";
+            }
+        }
         if let Some(stat) = self
             .project_role
             .get(&(project_id.to_string(), role.to_string()))
         {
             p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_PROJECT);
             p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_PROJECT);
-            if stat.count >= 3 {
+            if stat.count >= MIN_BUCKET_SAMPLES {
                 source = "project";
             }
         }
@@ -857,53 +910,41 @@ mod tests {
     use super::*;
 
     fn build_minimal_stmp() -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(STMP_MAGIC);
-        out.extend_from_slice(&STMP_VERSION.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&17u16.to_le_bytes()); // n_weights
-        out.extend_from_slice(&1u16.to_le_bytes()); // n_kinds
-        out.extend_from_slice(&1u16.to_le_bytes()); // n_roles
-        out.extend_from_slice(&0u16.to_le_bytes()); // reserved
-        out.extend_from_slice(&0u32.to_le_bytes()); // n_servers
-        out.extend_from_slice(&0u32.to_le_bytes()); // n_projects
-        out.extend_from_slice(&0u32.to_le_bytes()); // n_users
-        out.extend_from_slice(&50u32.to_le_bytes()); // global_count
-
-        // global_p50=3.0, global_p80=3.8, global_spread=0.5, q25=-0.5, q50=0.0, q80=0.7
-        for v in [3.0f32, 3.8, 0.5, -0.5, 0.0, 0.7] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        // 17 weights (only has_delay_reason at idx 8 = 0.5)
-        for i in 0..17 {
-            let w: f32 = if i == 8 { 0.5 } else { 0.0 };
-            out.extend_from_slice(&w.to_le_bytes());
-        }
-
-        // String dicts: kinds=["series"], roles=["QC"]
-        out.push(6);
-        out.extend_from_slice(b"series");
-        out.push(2);
-        out.extend_from_slice(b"QC");
-
-        // Dense kind_lag["series"] = (3000, 3800, 500, 50)
-        for v in [3000u16, 3800, 500, 50] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        // Dense global_role["QC"] = (1500, 2000, 300, 40)
-        for v in [1500u16, 2000, 300, 40] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-
-        // 4 sparse tables, all empty
-        for _ in 0..4 {
-            out.extend_from_slice(&0u32.to_le_bytes());
-        }
-        out
+        let mut model = ReleaseModel::empty();
+        model.weights = vec![0.0; N_FEATURES];
+        model.weights[8] = 0.5; // has_delay_reason
+        model.residual_q25 = -0.5;
+        model.residual_q50 = 0.0;
+        model.residual_q80 = 0.7;
+        model.global_lag = LogStats {
+            p50: 3.0,
+            p80: 3.8,
+            spread: 0.5,
+            count: 50,
+        };
+        model.kind_lag.insert(
+            "series".into(),
+            LogStats {
+                p50: 3.0,
+                p80: 3.8,
+                spread: 0.5,
+                count: 50,
+            },
+        );
+        model.global_role.insert(
+            "QC".into(),
+            LogStats {
+                p50: 1.5,
+                p80: 2.0,
+                spread: 0.3,
+                count: 40,
+            },
+        );
+        model.to_stmp().unwrap()
     }
 
     #[test]
-    fn parses_stmp_v2_and_predicts_with_live_floor() {
+    fn parses_stmp_v3_and_predicts_with_live_floor() {
         let model = ReleaseModel::from_stmp(&build_minimal_stmp()).unwrap();
         assert_eq!(model.sample_count(), 50);
 
@@ -954,7 +995,6 @@ mod tests {
         });
         assert!(delayed.p50_hours > base.p50_hours);
 
-        // Live floor pushes predictions above elapsed + remaining QC duration
         let live = model.predict_release_lag(&ReleaseFeatures {
             project_id: "p",
             server_id: "s",
@@ -979,6 +1019,152 @@ mod tests {
     }
 
     #[test]
+    fn new_project_uses_server_kind_then_kind_then_global() {
+        let mut model = ReleaseModel::empty();
+        model.global_lag = LogStats {
+            p50: 30.0f64.ln_1p(),
+            p80: 50.0f64.ln_1p(),
+            spread: 0.5,
+            count: 200,
+        };
+        model.kind_lag.insert(
+            "series".into(),
+            LogStats {
+                p50: 20.0f64.ln_1p(),
+                p80: 35.0f64.ln_1p(),
+                spread: 0.5,
+                count: 150,
+            },
+        );
+        // Fast server for series (6h), slow for games (120h) — must NOT mix
+        model.server_kind_lag.insert(
+            ("srv_fast".into(), "series".into()),
+            LogStats {
+                p50: 6.0f64.ln_1p(),
+                p80: 10.0f64.ln_1p(),
+                spread: 0.4,
+                count: 40,
+            },
+        );
+        model.server_kind_lag.insert(
+            ("srv_fast".into(), "games".into()),
+            LogStats {
+                p50: 120.0f64.ln_1p(),
+                p80: 180.0f64.ln_1p(),
+                spread: 0.4,
+                count: 10,
+            },
+        );
+
+        let feats = |srv: &'static str, kind: &'static str| ReleaseFeatures {
+            project_id: "new_project",
+            server_id: srv,
+            project_kind: kind,
+            prev_lag_hours: None,
+            prev_med_3_hours: None,
+            remaining_ratio: 1.0,
+            time_since_last_role_h: None,
+            has_delay_reason: false,
+            server_workload: 1.0,
+            is_collab: false,
+            number: 1,
+            scheduled_dow: 0,
+            scheduled_hour: 12,
+            scheduled_month: 2,
+            scheduled_day: 10,
+            elapsed_hours: 0.0,
+            remaining_roles: &[],
+        };
+
+        // Existing server + known kind -> uses `(server, kind)`
+        let existing = model.predict_release_lag(&feats("srv_fast", "series"));
+        assert_eq!(existing.source, "server");
+        assert!(existing.p50_hours < 12.0, "got {}", existing.p50_hours);
+
+        // Brand-new server + known kind -> uses `kind`
+        let new_srv = model.predict_release_lag(&feats("srv_new", "series"));
+        assert_eq!(new_srv.source, "kind");
+        assert!(
+            (new_srv.p50_hours - 20.0).abs() < 1.0,
+            "got {}",
+            new_srv.p50_hours
+        );
+
+        // Brand-new server + brand-new kind -> uses `global`
+        let new_kind = model.predict_release_lag(&feats("srv_new", "visual_novel"));
+        assert_eq!(new_kind.source, "global");
+        assert!(
+            (new_kind.p50_hours - 30.0).abs() < 1.0,
+            "got {}",
+            new_kind.p50_hours
+        );
+    }
+
+    #[test]
+    fn kind_isolated_roles_and_sibling_fallback() {
+        let mut model = ReleaseModel::empty();
+        model.global_role.insert(
+            "TL".into(),
+            LogStats {
+                p50: 4.0f64.ln_1p(),
+                p80: 8.0f64.ln_1p(),
+                spread: 0.5,
+                count: 200,
+            },
+        );
+        model.kind_role.insert(
+            ("series".into(), "TL".into()),
+            LogStats {
+                p50: 4.0f64.ln_1p(),
+                p80: 8.0f64.ln_1p(),
+                spread: 0.5,
+                count: 150,
+            },
+        );
+        model.kind_role.insert(
+            ("games".into(), "TL".into()),
+            LogStats {
+                p50: 120.0f64.ln_1p(),
+                p80: 180.0f64.ln_1p(),
+                spread: 0.5,
+                count: 12,
+            },
+        );
+        // Same server does fast series TL (3h) and slow game TL (110h)
+        model.server_kind_role.insert(
+            ("srv".into(), "series".into(), "TL".into()),
+            LogStats {
+                p50: 3.0f64.ln_1p(),
+                p80: 6.0f64.ln_1p(),
+                spread: 0.4,
+                count: 50,
+            },
+        );
+        model.server_kind_role.insert(
+            ("srv".into(), "games".into(), "TL".into()),
+            LogStats {
+                p50: 110.0f64.ln_1p(),
+                p80: 160.0f64.ln_1p(),
+                spread: 0.4,
+                count: 20,
+            },
+        );
+
+        let game_tl = model.predict_role_duration("TL", "new_game", "srv", "games", None);
+        assert_eq!(game_tl.source, "server");
+        assert!(game_tl.p50_hours > 100.0, "got {}", game_tl.p50_hours);
+
+        let series_tl = model.predict_role_duration("TL", "new_series", "srv", "series", None);
+        assert_eq!(series_tl.source, "server");
+        assert!(series_tl.p50_hours < 5.0, "got {}", series_tl.p50_hours);
+
+        // Unseen custom role on a game uses sibling role median in `(server, games)`, not `series`
+        let game_kfx = model.predict_role_duration("KFX", "new_game", "srv", "games", None);
+        assert_eq!(game_kfx.source, "fallback");
+        assert!(game_kfx.p50_hours > 100.0, "got {}", game_kfx.p50_hours);
+    }
+
+    #[test]
     fn rejects_bad_stmp_buffers() {
         assert_eq!(
             ReleaseModel::from_stmp(b"tiny").unwrap_err(),
@@ -991,10 +1177,10 @@ mod tests {
             ModelError::InvalidMagic
         );
         let mut bad_ver = build_minimal_stmp();
-        bad_ver[4] = 99;
+        bad_ver[4] = 2; // v2 rejected now that v3 is required
         assert_eq!(
             ReleaseModel::from_stmp(&bad_ver).unwrap_err(),
-            ModelError::UnsupportedVersion(99)
+            ModelError::UnsupportedVersion(2)
         );
         let mut extra = build_minimal_stmp();
         extra.push(0);
@@ -1108,56 +1294,5 @@ mod tests {
         let b = reloaded.predict_release_lag(&feats);
         assert!((a.p50_hours - b.p50_hours).abs() < 0.05);
         assert!(a.p25_hours <= a.p50_hours && a.p50_hours <= a.p80_hours);
-    }
-
-    #[test]
-    fn kind_isolated_roles_and_sibling_fallback() {
-        let mut model = ReleaseModel::empty();
-        // Series TL is ~4h; game TL is ~120h; server_role mixes both and must NOT drag game down
-        model.global_role.insert(
-            "TL".into(),
-            LogStats {
-                p50: 4.0f64.ln_1p(),
-                p80: 8.0f64.ln_1p(),
-                spread: 0.5,
-                count: 200,
-            },
-        );
-        model.kind_role.insert(
-            ("series".into(), "TL".into()),
-            LogStats {
-                p50: 4.0f64.ln_1p(),
-                p80: 8.0f64.ln_1p(),
-                spread: 0.5,
-                count: 150,
-            },
-        );
-        model.kind_role.insert(
-            ("games".into(), "TL".into()),
-            LogStats {
-                p50: 120.0f64.ln_1p(),
-                p80: 180.0f64.ln_1p(),
-                spread: 0.5,
-                count: 12,
-            },
-        );
-        model.server_role.insert(
-            ("srv".into(), "TL".into()),
-            LogStats {
-                p50: 6.0f64.ln_1p(),
-                p80: 10.0f64.ln_1p(),
-                spread: 0.5,
-                count: 50,
-            },
-        );
-
-        let game_tl = model.predict_role_duration("TL", "new_game", "srv", "games", None);
-        assert_eq!(game_tl.source, "kind");
-        assert!(game_tl.p50_hours > 100.0, "got {}", game_tl.p50_hours);
-
-        // Unseen custom role on a game uses sibling role median in `games`, not `series`
-        let game_kfx = model.predict_role_duration("KFX", "new_game", "srv", "games", None);
-        assert_eq!(game_kfx.source, "fallback");
-        assert!(game_kfx.p50_hours > 100.0, "got {}", game_kfx.p50_hours);
     }
 }

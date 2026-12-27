@@ -260,11 +260,11 @@ pub fn fit_model(
             .zip(&y_logs)
             .map(|(r, &y)| (r.project_kind.clone(), y)),
     );
-    let server_lag = group_stats(
+    let server_kind_lag = group_stats(
         clean
             .iter()
             .zip(&y_logs)
-            .map(|(r, &y)| (r.server_id.clone(), y)),
+            .map(|(r, &y)| ((r.server_id.clone(), r.project_kind.clone()), y)),
     );
     let project_lag = group_stats(
         clean
@@ -309,9 +309,9 @@ pub fn fit_model(
             r.duration_hours.ln_1p(),
         )
     }));
-    let server_role = group_stats(r_clean.iter().map(|r| {
+    let server_kind_role = group_stats(r_clean.iter().map(|r| {
         (
-            (r.server_id.clone(), r.role.clone()),
+            (r.server_id.clone(), r.project_kind.clone(), r.role.clone()),
             r.duration_hours.ln_1p(),
         )
     }));
@@ -356,11 +356,11 @@ pub fn fit_model(
         residual_q80: 0.84,
         global_lag,
         kind_lag,
-        server_lag,
+        server_kind_lag,
         project_lag,
         global_role,
         kind_role,
-        server_role,
+        server_kind_role,
         project_role,
         user_role_offset,
     };
