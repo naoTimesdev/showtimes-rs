@@ -61,23 +61,23 @@ interned string dictionaries, and `u16`/`i16` milli-log fixed-point numbers (`ro
 
 ```text
 HEADER (32 bytes, <4sHHHHHHIIII):
-  magic="STMP" (4B), version=1 (u16), flags=0 (u16),
+  magic="STMP" (4B), version=2 (u16), flags=0 (u16),
   n_weights (u16), n_kinds (u16), n_roles (u16), reserved (u16),
   n_servers (u32), n_projects (u32), n_users (u32), global_count (u32)
 
 SCALARS (f32 LE):
-  global_p50, global_p80, residual_q25, residual_q50, residual_q80, weights[n_weights]
+  global_p50, global_p80, global_spread, residual_q25, residual_q50, residual_q80, weights[n_weights]
 
 STRING DICTIONARIES (u8 len + utf8 bytes, interned once):
   kinds[n_kinds], roles[n_roles], servers[n_servers], projects[n_projects], users[n_users]
 
-DENSE TABLES (6B/entry: u16 p50_milli, u16 p80_milli, u16 count):
+DENSE TABLES (8B/entry: u16 p50_milli, u16 p80_milli, u16 spread_milli, u16 count):
   kind_lag[n_kinds], server_lag[n_servers], project_lag[n_projects], global_role[n_roles]
 
 SPARSE TABLES (u32 count + packed rows):
-  kind_role:        [u16 kind_id, u16 role_id, LogStat(6B)]     (10B/row)
-  server_role:      [u32 server_id, u16 role_id, LogStat(6B)]   (12B/row)
-  project_role:     [u32 project_id, u16 role_id, LogStat(6B)]  (12B/row)
+  kind_role:        [u16 kind_id, u16 role_id, LogStat(8B)]     (12B/row)
+  server_role:      [u32 server_id, u16 role_id, LogStat(8B)]   (14B/row)
+  project_role:     [u32 project_id, u16 role_id, LogStat(8B)]  (14B/row)
   user_role_offset: [u32 user_id, u16 role_id, i16 off_milli]   (8B/row)
 ```
 

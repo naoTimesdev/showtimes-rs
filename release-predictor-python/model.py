@@ -1,12 +1,14 @@
 """Pure-math, Rust-portable release-time and per-role duration predictor.
 
 Uses zero ML frameworks at inference:
-  1. Hierarchical Empirical Bayes shrinkage for per-role durations (P50 / P80).
-  2. Closed-form Ridge regression on `log1p(lag_hours)` with smooth extrapolation.
-  3. Residual quantile offsets (conformal-style calibration) for P25 / P50 / P80 intervals.
+  1. Hierarchical Empirical Bayes shrinkage for per-role durations (P50 / P80) and spread.
+  2. Recency-weighted closed-form Ridge regression on `log1p(lag_hours)` residual over the
+     hierarchical baseline (with cyclical time, momentum/trend, stall time, premiere, season).
+  3. Per-bucket spread + held-out conformal residual quantiles (P25 / P50 / P80 intervals).
 
-Everything serializes to a plain JSON file that Rust can evaluate in microseconds with
-only `f64::ln`, `f64::exp`, `HashMap` lookups, and a tiny dot product.
+Everything serializes to a compact little-endian `.stmp` binary file (or `.json` for debugging)
+that Rust can evaluate in microseconds with only `f64::ln_1p`, `f64::exp_m1`, `sin`/`cos`,
+`HashMap` lookups, and a 17-element dot product.
 """
 
 from __future__ import annotations
@@ -26,22 +28,43 @@ FEATURE_NAMES: tuple[str, ...] = (
     "intercept",
     "has_prev_lag",
     "prev_log_lag",
+    "prev_log_med_3",
+    "prev_trend",
     "remaining_ratio",
+    "has_time_since_role",
+    "log_time_since_role",
     "has_delay_reason",
     "log_workload",
     "is_collab",
-    "is_weekend",
+    "is_premiere",
+    "is_season_start",
+    "dow_sin",
+    "dow_cos",
+    "hour_sin",
+    "hour_cos",
 )
 
 # Packed binary format ("STMP" = ShowTimes Model Pack, little-endian, zero external deps).
 STMP_MAGIC = b"STMP"
-STMP_VERSION = 1
+STMP_VERSION = 2
 STMP_HEADER = struct.Struct("<4sHHHHHHIIII")
-STMP_STAT = struct.Struct("<HHH")        # (p50_milli, p80_milli, count) -> 6 bytes
-STMP_KIND_ROLE = struct.Struct("<HH")    # (kind_id, role_id) + STMP_STAT -> 10 bytes
-STMP_OWNER_ROLE = struct.Struct("<IH")   # (owner_id, role_id) + STMP_STAT -> 12 bytes
+STMP_STAT = struct.Struct("<HHHH")       # (p50_milli, p80_milli, spread_milli, count) -> 8 bytes
+STMP_KIND_ROLE = struct.Struct("<HH")    # (kind_id, role_id) + STMP_STAT -> 12 bytes
+STMP_OWNER_ROLE = struct.Struct("<IH")   # (owner_id, role_id) + STMP_STAT -> 14 bytes
 STMP_USER_OFFSET = struct.Struct("<IHh") # (user_id, role_id, offset_milli) -> 8 bytes
 MILLI_SCALE = 1000.0
+MIN_SPREAD = 0.15
+
+# Shrinkage strengths (higher = require more samples before trusting the narrower bucket).
+SHRINK_KIND = 10.0
+SHRINK_SERVER = 6.0
+SHRINK_PROJECT = 4.0
+SHRINK_ROLE_KIND = 8.0
+SHRINK_ROLE_SERVER = 5.0
+SHRINK_ROLE_PROJECT = 3.0
+SHRINK_USER_ROLE = 5.0
+DEFAULT_HALF_LIFE_DAYS = 60.0
+TAU = 2.0 * math.pi
 
 
 def _to_u16_milli(value: float) -> int:
@@ -83,67 +106,70 @@ def _read_str_table(buf: memoryview, pos: int, count: int) -> tuple[list[str], i
     return items, pos
 
 
+@dataclass
+class LogStats:
+    """Compact summary of a log1p(hours) distribution (8 bytes packed)."""
+
+    p50: float
+    p80: float
+    spread: float
+    count: int
+
+
 def _pack_stat(out: bytearray, stat: LogStats | None) -> None:
     if stat is None:
-        out.extend(STMP_STAT.pack(0, 0, 0))
+        out.extend(STMP_STAT.pack(0, 0, 0, 0))
     else:
-        out.extend(STMP_STAT.pack(_to_u16_milli(stat.p50), _to_u16_milli(stat.p80), _to_u16_count(stat.count)))
+        out.extend(
+            STMP_STAT.pack(
+                _to_u16_milli(stat.p50),
+                _to_u16_milli(stat.p80),
+                _to_u16_milli(stat.spread),
+                _to_u16_count(stat.count),
+            )
+        )
 
 
 def _unpack_stat(buf: memoryview, pos: int) -> tuple[LogStats | None, int]:
     if pos + STMP_STAT.size > len(buf):
         raise ValueError("Truncated STMP LogStat record")
-    p50_m, p80_m, count = STMP_STAT.unpack_from(buf, pos)
+    p50_m, p80_m, spread_m, count = STMP_STAT.unpack_from(buf, pos)
     pos += STMP_STAT.size
     if count == 0:
         return None, pos
-    return LogStats(p50=p50_m / MILLI_SCALE, p80=p80_m / MILLI_SCALE, count=count), pos
-
-
-# Shrinkage strengths (higher = require more samples before trusting the narrower bucket).
-SHRINK_KIND = 10.0
-SHRINK_SERVER = 6.0
-SHRINK_PROJECT = 4.0
-SHRINK_ROLE_KIND = 8.0
-SHRINK_ROLE_SERVER = 5.0
-SHRINK_ROLE_PROJECT = 3.0
-SHRINK_USER_ROLE = 5.0
-
-
-@dataclass
-class LogStats:
-    """Compact summary of a log1p(hours) distribution."""
-
-    p50: float
-    p80: float
-    count: int
+    return (
+        LogStats(
+            p50=p50_m / MILLI_SCALE,
+            p80=p80_m / MILLI_SCALE,
+            spread=spread_m / MILLI_SCALE,
+            count=count,
+        ),
+        pos,
+    )
 
 
 @dataclass
 class PortableModel:
-    """Plain JSON-serializable model artifact ready for a direct Rust port."""
+    """Plain JSON / packed STMP serializable model artifact ready for a direct Rust port."""
 
-    version: int = 1
+    version: int = STMP_VERSION
     feature_names: list[str] = field(default_factory=lambda: list(FEATURE_NAMES))
-    # Linear regression weights on log1p(lag_hours) residual over hierarchical base
     weights: list[float] = field(default_factory=list)
-    # Conformal-style residual quantiles (log-space) for P25 / P50 / P80
-    residual_q25: float = -0.35
+    # Standardized conformal residual quantiles: center + local_spread * q{25,50,80}
+    residual_q25: float = -0.67
     residual_q50: float = 0.0
-    residual_q80: float = 0.35
+    residual_q80: float = 0.84
 
-    # Hierarchical base release-lag stats: log1p(hours)
-    global_lag: LogStats = field(default_factory=lambda: LogStats(3.0, 3.7, 0))
+    global_lag: LogStats = field(default_factory=lambda: LogStats(3.0, 3.7, 0.75, 0))
     kind_lag: dict[str, LogStats] = field(default_factory=dict)
     server_lag: dict[str, LogStats] = field(default_factory=dict)
     project_lag: dict[str, LogStats] = field(default_factory=dict)
 
-    # Hierarchical per-role step-duration stats: log1p(hours)
     global_role: dict[str, LogStats] = field(default_factory=dict)
-    kind_role: dict[str, LogStats] = field(default_factory=dict)     # key: "{kind}|{role}"
-    server_role: dict[str, LogStats] = field(default_factory=dict)   # key: "{server_id}|{role}"
-    project_role: dict[str, LogStats] = field(default_factory=dict)  # key: "{project_id}|{role}"
-    user_role_offset: dict[str, float] = field(default_factory=dict) # key: "{user_id}|{role}"
+    kind_role: dict[str, LogStats] = field(default_factory=dict)
+    server_role: dict[str, LogStats] = field(default_factory=dict)
+    project_role: dict[str, LogStats] = field(default_factory=dict)
+    user_role_offset: dict[str, float] = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
         if path.suffix.lower() in (".stmp", ".bin"):
@@ -154,12 +180,7 @@ class PortableModel:
 
     def save_packed(self, path: Path) -> None:
         """Write a compact little-endian `.stmp` binary file with interned IDs and fixed-point stats."""
-        kinds = sorted(
-            {
-                *self.kind_lag.keys(),
-                *(k.split("|", 1)[0] for k in self.kind_role),
-            }
-        )
+        kinds = sorted({*self.kind_lag.keys(), *(k.split("|", 1)[0] for k in self.kind_role)})
         roles = sorted(
             {
                 *self.global_role.keys(),
@@ -169,18 +190,8 @@ class PortableModel:
                 *(k.split("|", 1)[1] for k in self.user_role_offset),
             }
         )
-        servers = sorted(
-            {
-                *self.server_lag.keys(),
-                *(k.split("|", 1)[0] for k in self.server_role),
-            }
-        )
-        projects = sorted(
-            {
-                *self.project_lag.keys(),
-                *(k.split("|", 1)[0] for k in self.project_role),
-            }
-        )
+        servers = sorted({*self.server_lag.keys(), *(k.split("|", 1)[0] for k in self.server_role)})
+        projects = sorted({*self.project_lag.keys(), *(k.split("|", 1)[0] for k in self.project_role)})
         users = sorted({k.split("|", 1)[0] for k in self.user_role_offset})
 
         out = bytearray()
@@ -188,11 +199,11 @@ class PortableModel:
             STMP_HEADER.pack(
                 STMP_MAGIC,
                 STMP_VERSION,
-                0,  # flags (reserved)
+                0,
                 len(self.weights),
                 len(kinds),
                 len(roles),
-                0,  # reserved
+                0,
                 len(servers),
                 len(projects),
                 len(users),
@@ -202,6 +213,7 @@ class PortableModel:
         scalars = [
             self.global_lag.p50,
             self.global_lag.p80,
+            self.global_lag.spread,
             self.residual_q25,
             self.residual_q50,
             self.residual_q80,
@@ -215,7 +227,6 @@ class PortableModel:
         prj_idx = _write_str_table(out, projects)
         usr_idx = _write_str_table(out, users)
 
-        # Dense tables (6 bytes/entry)
         for kind in kinds:
             _pack_stat(out, self.kind_lag.get(kind))
         for srv in servers:
@@ -225,7 +236,6 @@ class PortableModel:
         for role in roles:
             _pack_stat(out, self.global_role.get(role))
 
-        # Sparse role tables (interned integer keys + 6-byte LogStat)
         out.extend(struct.pack("<I", len(self.kind_role)))
         for key, stat in sorted(self.kind_role.items()):
             k, r = key.split("|", 1)
@@ -244,7 +254,6 @@ class PortableModel:
             out.extend(STMP_OWNER_ROLE.pack(prj_idx[p], role_idx[r]))
             _pack_stat(out, stat)
 
-        # User-role speed offsets (8 bytes/entry)
         out.extend(struct.pack("<I", len(self.user_role_offset)))
         for key, offset in sorted(self.user_role_offset.items()):
             u, r = key.split("|", 1)
@@ -282,7 +291,7 @@ class PortableModel:
 
     @classmethod
     def load_packed(cls, path: Path) -> PortableModel:
-        """Load a packed `.stmp` binary artifact."""
+        """Load a packed `.stmp` v2 binary artifact."""
         buf = memoryview(path.read_bytes())
         if len(buf) < STMP_HEADER.size:
             raise ValueError("File is smaller than STMP header")
@@ -303,14 +312,13 @@ class PortableModel:
             raise ValueError(f"Unsupported STMP file (magic={magic!r}, version={version})")
         pos = STMP_HEADER.size
 
-        n_scalars = 5 + n_weights
-        scalar_fmt = struct.Struct(f"<{n_scalars}f")
+        scalar_fmt = struct.Struct(f"<{6 + n_weights}f")
         if pos + scalar_fmt.size > len(buf):
             raise ValueError("Truncated STMP scalars")
         scalars = scalar_fmt.unpack_from(buf, pos)
         pos += scalar_fmt.size
-        global_p50, global_p80, q25, q50, q80 = scalars[:5]
-        weights = list(scalars[5:])
+        global_p50, global_p80, global_spread, q25, q50, q80 = scalars[:6]
+        weights = list(scalars[6:])
 
         kinds, pos = _read_str_table(buf, pos, n_kinds)
         roles, pos = _read_str_table(buf, pos, n_roles)
@@ -318,19 +326,19 @@ class PortableModel:
         projects, pos = _read_str_table(buf, pos, n_projects)
         users, pos = _read_str_table(buf, pos, n_users)
 
-        def read_dense(keys: list[str]) -> tuple[dict[str, LogStats], int]:
+        def read_dense(keys: list[str]) -> dict[str, LogStats]:
             nonlocal pos
             table: dict[str, LogStats] = {}
             for key in keys:
                 stat, pos = _unpack_stat(buf, pos)
                 if stat is not None:
                     table[key] = stat
-            return table, pos
+            return table
 
-        kind_lag, pos = read_dense(kinds)
-        server_lag, pos = read_dense(servers)
-        project_lag, pos = read_dense(projects)
-        global_role, pos = read_dense(roles)
+        kind_lag = read_dense(kinds)
+        server_lag = read_dense(servers)
+        project_lag = read_dense(projects)
+        global_role = read_dense(roles)
 
         def read_u32() -> int:
             nonlocal pos
@@ -380,7 +388,7 @@ class PortableModel:
             residual_q25=q25,
             residual_q50=q50,
             residual_q80=q80,
-            global_lag=LogStats(p50=global_p50, p80=global_p80, count=global_count),
+            global_lag=LogStats(p50=global_p50, p80=global_p80, spread=global_spread, count=global_count),
             kind_lag=kind_lag,
             server_lag=server_lag,
             project_lag=project_lag,
@@ -393,74 +401,175 @@ class PortableModel:
 
 
 def _log_stats(values: np.ndarray) -> LogStats:
-    return LogStats(
-        p50=float(np.quantile(values, 0.50)),
-        p80=float(np.quantile(values, 0.80)),
-        count=int(len(values)),
-    )
+    p50 = float(np.quantile(values, 0.50))
+    p80 = float(np.quantile(values, 0.80))
+    mad = float(np.median(np.abs(values - p50)))
+    spread = max(MIN_SPREAD, 1.4826 * mad)
+    return LogStats(p50=p50, p80=p80, spread=spread, count=int(len(values)))
+
+
+def _shrink_value(prior: float, value: float, count: int, strength: float) -> float:
+    weight = count / (count + strength)
+    return weight * value + (1.0 - weight) * prior
 
 
 def _shrink(prior: float, stats: LogStats | None, strength: float) -> float:
-    if stats is None or stats.count == 0:
-        return prior
-    weight = stats.count / (stats.count + strength)
-    return weight * stats.p50 + (1.0 - weight) * prior
+    return prior if stats is None or stats.count == 0 else _shrink_value(prior, stats.p50, stats.count, strength)
 
 
 def _shrink_p80(prior: float, stats: LogStats | None, strength: float) -> float:
-    if stats is None or stats.count == 0:
-        return prior
-    weight = stats.count / (stats.count + strength)
-    return weight * stats.p80 + (1.0 - weight) * prior
+    return prior if stats is None or stats.count == 0 else _shrink_value(prior, stats.p80, stats.count, strength)
 
 
-def _base_log_lag(model: PortableModel, project_id: str, server_id: str, kind: str) -> float:
-    """Hierarchical baseline estimate in log1p(hours)."""
-    est = _shrink(model.global_lag.p50, model.kind_lag.get(kind), SHRINK_KIND)
-    est = _shrink(est, model.server_lag.get(server_id), SHRINK_SERVER)
-    est = _shrink(est, model.project_lag.get(project_id), SHRINK_PROJECT)
-    return est
+def _shrink_spread(prior: float, stats: LogStats | None, strength: float) -> float:
+    return prior if stats is None or stats.count == 0 else _shrink_value(prior, stats.spread, stats.count, strength)
+
+
+def base_log_lag(model: PortableModel, project_id: str, server_id: str, kind: str) -> tuple[float, float, str]:
+    """Return `(base_p50_log, local_spread_log, source)` via hierarchical shrinkage."""
+    est = model.global_lag.p50
+    spread = max(MIN_SPREAD, model.global_lag.spread)
+    source = "global"
+
+    k = model.kind_lag.get(kind)
+    if k is not None:
+        est = _shrink(est, k, SHRINK_KIND)
+        spread = _shrink_spread(spread, k, SHRINK_KIND)
+        if k.count >= 3:
+            source = "kind"
+
+    s = model.server_lag.get(server_id)
+    if s is not None:
+        est = _shrink(est, s, SHRINK_SERVER)
+        spread = _shrink_spread(spread, s, SHRINK_SERVER)
+        if s.count >= 3:
+            source = "server"
+
+    p = model.project_lag.get(project_id)
+    if p is not None:
+        est = _shrink(est, p, SHRINK_PROJECT)
+        spread = _shrink_spread(spread, p, SHRINK_PROJECT)
+        if p.count >= 3:
+            source = "project"
+
+    return est, max(MIN_SPREAD, spread), source
 
 
 def _feature_vector(
     *,
     prev_lag_hours: float | None,
+    prev_med_3_hours: float | None,
     remaining_ratio: float,
+    time_since_last_role_h: float | None,
     has_delay_reason: bool,
     server_workload: float,
     is_collab: bool,
-    is_weekend: bool,
+    number: int,
+    scheduled_dow: int,
+    scheduled_hour: int,
+    scheduled_month: int,
+    scheduled_day: int,
 ) -> list[float]:
     has_prev = prev_lag_hours is not None and math.isfinite(prev_lag_hours) and prev_lag_hours >= 0.0
     prev_log = math.log1p(prev_lag_hours) if has_prev else 0.0
+
+    has_med3 = prev_med_3_hours is not None and math.isfinite(prev_med_3_hours) and prev_med_3_hours >= 0.0
+    med3_log = math.log1p(prev_med_3_hours) if has_med3 else prev_log
+    trend = max(-2.0, min(2.0, prev_log - med3_log)) if (has_prev and has_med3) else 0.0
+
+    has_since = time_since_last_role_h is not None and math.isfinite(time_since_last_role_h) and time_since_last_role_h >= 0.0
+    log_since = math.log1p(time_since_last_role_h) if has_since else 0.0
+
+    is_season_start = 1.0 if (scheduled_month in (1, 4, 7, 10) and scheduled_day <= 21) else 0.0
+    dow_angle = TAU * (scheduled_dow % 7) / 7.0
+    hour_angle = TAU * (scheduled_hour % 24) / 24.0
+
     return [
         1.0,
         1.0 if has_prev else 0.0,
         prev_log,
-        float(np.clip(remaining_ratio, 0.0, 1.0)),
+        med3_log,
+        trend,
+        float(max(0.0, min(1.0, remaining_ratio))),
+        1.0 if has_since else 0.0,
+        log_since,
         1.0 if has_delay_reason else 0.0,
         math.log1p(max(server_workload, 0.0)),
         1.0 if is_collab else 0.0,
-        1.0 if is_weekend else 0.0,
+        1.0 if number == 1 else 0.0,
+        is_season_start,
+        math.sin(dow_angle),
+        math.cos(dow_angle),
+        math.sin(hour_angle),
+        math.cos(hour_angle),
     ]
 
 
-def _solve_ridge(x: np.ndarray, y: np.ndarray, l2: float = 2.0) -> list[float]:
-    """Closed-form Ridge regression (don't penalize intercept)."""
-    d = x.shape[1]
-    reg = np.eye(d) * l2
+def _row_features_from_record(rec: Any) -> list[float]:
+    sched = pd.Timestamp(rec.scheduled_at)
+    prev_val = getattr(rec, "prev_lag_1", np.nan)
+    med3_val = getattr(rec, "prev_med_3", np.nan)
+    since_val = getattr(rec, "time_since_last_role_h", np.nan)
+    roles_total = max(int(rec.roles_total), 1)
+    return _feature_vector(
+        prev_lag_hours=float(prev_val) if pd.notna(prev_val) else None,
+        prev_med_3_hours=float(med3_val) if pd.notna(med3_val) else None,
+        remaining_ratio=1.0 - (int(rec.roles_done) / roles_total),
+        time_since_last_role_h=float(since_val) if pd.notna(since_val) else None,
+        has_delay_reason=bool(rec.has_delay_reason),
+        server_workload=float(rec.server_workload),
+        is_collab=bool(rec.is_collab),
+        number=int(rec.number),
+        scheduled_dow=int(rec.scheduled_dow),
+        scheduled_hour=int(rec.scheduled_hour),
+        scheduled_month=int(sched.month),
+        scheduled_day=int(sched.day),
+    )
+
+
+def _solve_weighted_ridge(x: np.ndarray, y: np.ndarray, sample_weight: np.ndarray, l2: float = 3.0) -> list[float]:
+    """Closed-form recency-weighted Ridge regression (intercept unpenalized)."""
+    sw = np.sqrt(sample_weight)[:, None]
+    xw = x * sw
+    yw = y * np.sqrt(sample_weight)
+    reg = np.eye(x.shape[1]) * l2
     reg[0, 0] = 0.0
-    weights = np.linalg.solve(x.T @ x + reg, x.T @ y)
+    weights = np.linalg.solve(xw.T @ xw + reg, xw.T @ yw)
     return [float(w) for w in weights]
+
+
+def _recency_weights(df: pd.DataFrame, half_life_days: float) -> np.ndarray:
+    times = pd.to_datetime(df["scheduled_at"], utc=True)
+    max_t = times.max()
+    age_days = np.maximum(0.0, (max_t - times).dt.total_seconds().to_numpy(dtype=float) / 86400.0)
+    return np.exp(-age_days / max(half_life_days, 1.0))
+
+
+def calibrate_model(model: PortableModel, calib_df: pd.DataFrame) -> None:
+    """Calibrate standardized conformal quantiles `(q25, q50, q80)` on a held-out slice."""
+    if calib_df.empty:
+        return
+    z_scores = np.empty(len(calib_df), dtype=float)
+    for idx, rec in enumerate(calib_df.itertuples(index=False)):
+        base, spread, _ = base_log_lag(model, str(rec.project_id), str(rec.server_id), str(rec.project_kind))
+        feats = _row_features_from_record(rec)
+        center = base + 0.65 * sum(w * x for w, x in zip(model.weights, feats, strict=True))
+        z_scores[idx] = (math.log1p(float(rec.lag_hours)) - center) / spread
+
+    model.residual_q25 = float(np.quantile(z_scores, 0.25))
+    model.residual_q50 = float(np.quantile(z_scores, 0.50))
+    model.residual_q80 = float(np.quantile(z_scores, 0.80))
 
 
 def fit_model(
     releases: pd.DataFrame,
     roles: pd.DataFrame | None = None,
     *,
-    l2: float = 2.0,
+    calib_df: pd.DataFrame | None = None,
+    l2: float = 3.0,
+    half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
 ) -> PortableModel:
-    """Fit both hierarchical per-role durations and the linear log-lag release model."""
+    """Fit hierarchical per-role durations, recency-weighted Ridge weights, and calibrated quantiles."""
     clean = releases.loc[
         (~releases["is_batch_drop"].astype(bool))
         & (releases["lag_hours"] > 0)
@@ -479,47 +588,20 @@ def fit_model(
     for prj, grp in clean.groupby("project_id"):
         model.project_lag[str(prj)] = _log_stats(np.log1p(grp["lag_hours"].to_numpy(dtype=float)))
 
-    # Build linear design matrix predicting residual over the hierarchical baseline
-    # Use leave-one-out shrinkage on project/server counts to avoid overfitting the baseline
-    # when fitting the linear weights.
     x_rows: list[list[float]] = []
     residuals_target = np.empty(len(clean), dtype=float)
     for idx, rec in enumerate(clean.itertuples(index=False)):
-        # Use kind-level base during weight fitting so project intercepts don't absorb momentum/workload
         base = _shrink(model.global_lag.p50, model.kind_lag.get(str(rec.project_kind)), SHRINK_KIND)
         residuals_target[idx] = math.log1p(float(rec.lag_hours)) - base
-
-        prev_val = getattr(rec, "prev_lag_1", np.nan)
-        prev_lag = float(prev_val) if pd.notna(prev_val) else None
-        roles_total = max(int(rec.roles_total), 1)
-        roles_done = int(rec.roles_done)
-        remaining_ratio = 1.0 - (roles_done / roles_total)
-        x_rows.append(
-            _feature_vector(
-                prev_lag_hours=prev_lag,
-                remaining_ratio=remaining_ratio,
-                has_delay_reason=bool(rec.has_delay_reason),
-                server_workload=float(rec.server_workload),
-                is_collab=bool(rec.is_collab),
-                is_weekend=int(rec.scheduled_dow) >= 5,
-            )
-        )
+        x_rows.append(_row_features_from_record(rec))
 
     x_mat = np.asarray(x_rows, dtype=float)
-    model.weights = _solve_ridge(x_mat, residuals_target, l2=l2)
+    recency = _recency_weights(clean, half_life_days)
+    model.weights = _solve_weighted_ridge(x_mat, residuals_target, recency, l2=l2)
 
-    # Calibrate residual quantiles against full hierarchical base + linear adjustment
-    full_resid = np.empty(len(clean), dtype=float)
-    for idx, rec in enumerate(clean.itertuples(index=False)):
-        base = _base_log_lag(model, str(rec.project_id), str(rec.server_id), str(rec.project_kind))
-        lin = float(np.dot(model.weights, x_mat[idx]))
-        full_resid[idx] = math.log1p(float(rec.lag_hours)) - (base + 0.65 * lin)
+    # Calibrate standardized residual quantiles on held-out calibration slice when provided
+    calibrate_model(model, calib_df if (calib_df is not None and len(calib_df) >= 20) else clean)
 
-    model.residual_q25 = float(np.quantile(full_resid, 0.25))
-    model.residual_q50 = float(np.quantile(full_resid, 0.50))
-    model.residual_q80 = float(np.quantile(full_resid, 0.80))
-
-    # Stage 2: Per-role duration shrinkage
     if roles is not None and not roles.empty:
         r_clean = roles.loc[(roles["duration_hours"] > 0) & (roles["duration_hours"] <= 24 * 21)].copy()
         if not r_clean.empty:
@@ -532,7 +614,6 @@ def fit_model(
             for (prj, role_key), grp in r_clean.groupby(["project_id", "role"]):
                 model.project_role[f"{prj}|{role_key}"] = _log_stats(np.log1p(grp["duration_hours"].to_numpy(dtype=float)))
 
-            # Optional per-assignee speed offset relative to the global role median
             if "user_id" in r_clean.columns:
                 assigned = r_clean.dropna(subset=["user_id"])
                 for (uid, role_key), grp in assigned.groupby(["user_id", "role"]):
@@ -556,7 +637,7 @@ def predict_role_duration(
     user_id: str | None = None,
 ) -> tuple[float, float, str]:
     """Predict how long one role typically takes: `(p50_hours, p80_hours, source)`."""
-    p50 = model.global_lag.p50 - 1.5  # fallback if role was never seen
+    p50 = model.global_lag.p50 - 1.5
     p80 = model.global_lag.p80 - 1.3
     source = "fallback"
 
@@ -602,34 +683,41 @@ def predict_release_lag(
     server_id: str,
     project_kind: str,
     prev_lag_hours: float | None = None,
+    prev_med_3_hours: float | None = None,
     remaining_ratio: float = 1.0,
+    time_since_last_role_h: float | None = None,
     has_delay_reason: bool = False,
     server_workload: float = 1.0,
     is_collab: bool = False,
-    is_weekend: bool = False,
+    number: int = 2,
+    scheduled_dow: int = 0,
+    scheduled_hour: int = 12,
+    scheduled_month: int = 2,
+    scheduled_day: int = 15,
     elapsed_hours: float = 0.0,
     remaining_roles: list[tuple[str, str | None]] | None = None,
 ) -> tuple[float, float, float]:
-    """Predict total lag from `scheduled_at`: `(p25_hours, p50_hours, p80_hours)`.
-
-    When `elapsed_hours > 0` and `remaining_roles` is given, enforces a live floor using
-    the sum of the unfinished roles' expected durations so an overdue item never predicts
-    a release time in the past.
-    """
-    base = _base_log_lag(model, project_id, server_id, project_kind)
+    """Predict total lag from `scheduled_at`: `(p25_hours, p50_hours, p80_hours)`."""
+    base, spread, _ = base_log_lag(model, project_id, server_id, project_kind)
     feats = _feature_vector(
         prev_lag_hours=prev_lag_hours,
+        prev_med_3_hours=prev_med_3_hours,
         remaining_ratio=remaining_ratio,
+        time_since_last_role_h=time_since_last_role_h,
         has_delay_reason=has_delay_reason,
         server_workload=server_workload,
         is_collab=is_collab,
-        is_weekend=is_weekend,
+        number=number,
+        scheduled_dow=scheduled_dow,
+        scheduled_hour=scheduled_hour,
+        scheduled_month=scheduled_month,
+        scheduled_day=scheduled_day,
     )
     center = base + 0.65 * sum(w * x for w, x in zip(model.weights, feats, strict=True))
 
-    p25 = math.expm1(max(center + model.residual_q25, 0.0))
-    p50 = math.expm1(max(center + model.residual_q50, 0.0))
-    p80 = math.expm1(max(center + model.residual_q80, 0.0))
+    p25 = math.expm1(max(center + spread * model.residual_q25, 0.0))
+    p50 = math.expm1(max(center + spread * model.residual_q50, 0.0))
+    p80 = math.expm1(max(center + spread * model.residual_q80, 0.0))
 
     if remaining_roles is not None and elapsed_hours > 0.0:
         rem_50 = 0.0
@@ -645,7 +733,6 @@ def predict_release_lag(
             )
             rem_50 += r50
             rem_80 += r80
-        # Live ETA floor: cannot release before `elapsed + remaining roles`
         p25 = max(p25, elapsed_hours + rem_50 * 0.65)
         p50 = max(p50, elapsed_hours + rem_50)
         p80 = max(p80, elapsed_hours + rem_80)

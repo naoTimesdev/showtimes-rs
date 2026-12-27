@@ -1,14 +1,15 @@
-"""Train, evaluate, benchmark, and export the Rust-portable release & role predictor."""
+"""Train, calibrate, evaluate, benchmark, and export the Rust-portable release & role predictor."""
 
 from __future__ import annotations
 
 import argparse
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from model import PortableModel, fit_model, predict_release_lag, predict_role_duration
+from model import PortableModel, base_log_lag, fit_model, predict_release_lag, predict_role_duration
 from synthetic import ROLE_PROFILES, fit_priors, generate_synthetic
 
 
@@ -45,34 +46,45 @@ def _mae(y_true: np.ndarray, y_pred: np.ndarray) -> float:
 
 def _predict_batch(
     model: PortableModel, df: pd.DataFrame, **overrides: object
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    p25, p50, p80 = [], [], []
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    p25, p50, p80, sources = [], [], [], []
     for rec in df.itertuples(index=False):
+        sched = pd.Timestamp(rec.scheduled_at)
         prev_val = getattr(rec, "prev_lag_1", np.nan)
-        prev_lag = float(prev_val) if pd.notna(prev_val) else None
+        med3_val = getattr(rec, "prev_med_3", np.nan)
+        since_val = getattr(rec, "time_since_last_role_h", np.nan)
         roles_total = max(int(rec.roles_total), 1)
+
         workload = float(overrides.get("server_workload", rec.server_workload))
         if "workload_mult" in overrides:
             workload = float(rec.server_workload) * float(overrides["workload_mult"])
         has_delay = bool(overrides.get("has_delay_reason", rec.has_delay_reason))
         rem_ratio = float(overrides.get("remaining_ratio", 1.0 - (int(rec.roles_done) / roles_total)))
 
+        _, _, src = base_log_lag(model, str(rec.project_id), str(rec.server_id), str(rec.project_kind))
         a, b, c = predict_release_lag(
             model,
             project_id=str(rec.project_id),
             server_id=str(rec.server_id),
             project_kind=str(rec.project_kind),
-            prev_lag_hours=prev_lag,
+            prev_lag_hours=float(prev_val) if pd.notna(prev_val) else None,
+            prev_med_3_hours=float(med3_val) if pd.notna(med3_val) else None,
             remaining_ratio=rem_ratio,
+            time_since_last_role_h=float(since_val) if pd.notna(since_val) else None,
             has_delay_reason=has_delay,
             server_workload=workload,
             is_collab=bool(rec.is_collab),
-            is_weekend=int(rec.scheduled_dow) >= 5,
+            number=int(rec.number),
+            scheduled_dow=int(rec.scheduled_dow),
+            scheduled_hour=int(rec.scheduled_hour),
+            scheduled_month=int(sched.month),
+            scheduled_day=int(sched.day),
         )
         p25.append(a)
         p50.append(b)
         p80.append(c)
-    return np.asarray(p25), np.asarray(p50), np.asarray(p80)
+        sources.append(src)
+    return np.asarray(p25), np.asarray(p50), np.asarray(p80), sources
 
 
 def run_training(
@@ -85,12 +97,15 @@ def run_training(
     export_path: Path | None = None,
 ) -> PortableModel:
     clean = _prepare(releases)
-    if len(clean) < 30:
-        raise SystemExit(f"Need at least 30 non-batch release rows, got {len(clean)}")
+    if len(clean) < 40:
+        raise SystemExit(f"Need at least 40 non-batch release rows, got {len(clean)}")
 
-    split_idx = int(len(clean) * 0.8)
-    train_df = clean.iloc[:split_idx].copy()
-    valid_df = clean.iloc[split_idx:].copy()
+    # Time-ordered 70 / 15 / 15 split: train / conformal calibration / test
+    train_end = int(len(clean) * 0.70)
+    calib_end = int(len(clean) * 0.85)
+    train_df = clean.iloc[:train_end].copy()
+    calib_df = clean.iloc[train_end:calib_end].copy()
+    valid_df = clean.iloc[calib_end:].copy()
 
     train_roles = roles.copy() if roles is not None else pd.DataFrame()
     if not train_roles.empty:
@@ -101,35 +116,42 @@ def run_training(
     else:
         valid_roles = pd.DataFrame()
 
-    # Keep synthetic augmentation strictly inside training (never in validation)
     if augment is not None and not augment.empty:
         train_df = pd.concat([train_df, _prepare(augment)], ignore_index=True)
     if augment_roles is not None and not augment_roles.empty:
         train_roles = pd.concat([train_roles, augment_roles], ignore_index=True)
 
     t_fit = time.perf_counter()
-    model = fit_model(train_df, train_roles)
+    model = fit_model(train_df, train_roles, calib_df=calib_df)
     fit_ms = (time.perf_counter() - t_fit) * 1000.0
 
     y_valid = valid_df["lag_hours"].to_numpy(dtype=float)
-    base_p50 = _hierarchical_median(train_df, valid_df)
+    base_p50 = _hierarchical_median(pd.concat([train_df, calib_df], ignore_index=True), valid_df)
 
     t_pred = time.perf_counter()
-    p25, p50, p80 = _predict_batch(model, valid_df)
+    p25, p50, p80, sources = _predict_batch(model, valid_df)
     pred_us = (time.perf_counter() - t_pred) * 1_000_000.0 / len(valid_df)
 
     coverage = float(np.mean((y_valid >= p25) & (y_valid <= p80)))
-    print(f"Train rows: {len(train_df)} | Valid rows: {len(valid_df)} (time-based 80/20 split)")
+    print(f"Split (time-ordered): train={len(train_df)} | calib={len(calib_df)} | test={len(valid_df)}")
     print(f"Fit time: {fit_ms:.1f} ms | Inference: {pred_us:.1f} µs/prediction (single-threaded Python)")  # ruff: ignore[ambiguous-unicode-character-string]
     print(f"Baseline MAE (hours):       {_mae(y_valid, base_p50):.2f}")
     print(f"Portable Linear MAE (h):    {_mae(y_valid, p50):.2f}")
     print(f"P25-P80 interval coverage:  {coverage * 100:.1f}% (target ~55%)")
 
+    # MAE breakdown by fallback tier
+    errs_by_src: dict[str, list[float]] = defaultdict(list)
+    for err, src in zip(np.abs(y_valid - p50), sources, strict=True):
+        errs_by_src[src].append(float(err))
+    print("\nMAE by shrinkage tier:")
+    for tier in ("project", "server", "kind", "global"):
+        if errs_by_src[tier]:
+            print(f"  {tier:8s}: {np.mean(errs_by_src[tier]):6.2f} h  ({len(errs_by_src[tier])} rows)")
+
     print("\nLearned linear weights (log1p hours residual):")
     for name, weight in zip(model.feature_names, model.weights, strict=True):
-        print(f"  {name:18s}: {weight:+.4f}")
+        print(f"  {name:20s}: {weight:+.4f}")
 
-    # Per-role duration accuracy & sample table
     if not valid_roles.empty:
         role_preds = [
             predict_role_duration(
@@ -152,7 +174,6 @@ def run_training(
             r50, r80, src = predict_role_duration(model, role_key, project_kind="series")
             print(f"  {role_key:4s} -> P50: {r50:5.1f}h | P80: {r80:5.1f}h  (source: {src})")
 
-        # Live ETA example: overdue item with only QC left
         p_low, p_mid, p_high = predict_release_lag(
             model,
             project_id="prj_000_00",
@@ -174,7 +195,7 @@ def run_training(
             ("delay_reason_on", {"has_delay_reason": True}),
             ("only_1_role_left", {"remaining_ratio": 1.0 / 7.0}),
         ):
-            _, q50, q80 = _predict_batch(model, sample, **overrides)
+            _, q50, q80, _ = _predict_batch(model, sample, **overrides)
             print(f"  {label:18s} -> median P50: {np.median(q50):6.1f}h | median P80: {np.median(q80):6.1f}h")
 
         priors = fit_priors(train_df)
@@ -182,7 +203,7 @@ def run_training(
         for scen in ("workload_surge", "qc_bottleneck", "weekend_shift", "heavy_tail_delays"):
             ood, _ = generate_synthetic(priors, n_servers=4, projects_per_server=4, items_per_project=8, scenario=scen, seed=99)
             ood = _prepare(ood)
-            _, ood_p50, _ = _predict_batch(model, ood)
+            _, ood_p50, _, _ = _predict_batch(model, ood)
             print(f"  {scen:18s} -> true med: {ood['lag_hours'].median():6.1f}h | pred med: {np.median(ood_p50):6.1f}h | MAE: {_mae(ood['lag_hours'].to_numpy(dtype=float), ood_p50):6.1f}h")
 
     if export_path is not None:
