@@ -28,6 +28,8 @@ const USAGE: &str = "Usage:
   showtimes import-legacy <archive> <database> [options]
                                                       The same from a mongodump --archive, which is not compressed
   showtimes import-rss <file> [options]               Import the FansubRSS backup, after import-legacy
+  showtimes set-kind <ulid|email|discord-id> <user|admin|owner>
+                                                      Change an account's global kind (user, admin, owner)
 
 Options:
   --dry-run  Do everything, then undo it. Nothing is saved and no covers are downloaded

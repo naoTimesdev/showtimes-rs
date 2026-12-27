@@ -158,3 +158,5 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
 - Enabled `color-eyre` `capture-spantrace` with `tracing_error::ErrorLayer` so error reports include tracing span traces
   alongside caller locations and backtraces.
 - Added optional `order` to `ProjectRoleInputGQL` so roles can be reordered via `createProject` and `updateProject`.
+- Added `showtimes set-kind <ulid|email|discord-id> <user|admin|owner>` CLI subcommand to promote or demote accounts
+  and emit a `user_updated` event transactionally.

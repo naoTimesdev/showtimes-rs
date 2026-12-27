@@ -190,7 +190,10 @@ async fn main() -> color_eyre::Result<()> {
     store_default_images(&fs).await?;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
+    if let Some(sub) = args.first().map(String::as_str) {
+        if sub == "set-kind" {
+            return set_user_kind(&args[1..], &db).await;
+        }
         return import::run(&args, &db, &fs, &rss_manager).await;
     }
 
@@ -337,6 +340,86 @@ async fn main() -> color_eyre::Result<()> {
     Ok(())
 }
 
+async fn set_user_kind(
+    args: &[String],
+    db: &showtimes_db::DatabaseShared,
+) -> color_eyre::Result<()> {
+    use showtimes_db::{m::UserKind, users};
+    use showtimes_events::{
+        Events,
+        m::{EventKind, UserUpdatedDataEvent, UserUpdatedEvent},
+    };
+    use showtimes_shared::ulid::Ulid;
+
+    let [target, kind_arg] = args else {
+        bail!("Usage: showtimes set-kind <ulid|email|discord-id> <user|admin|owner>");
+    };
+    let new_kind = match kind_arg.to_ascii_lowercase().as_str() {
+        "user" => UserKind::User,
+        "admin" => UserKind::Admin,
+        "owner" => UserKind::Owner,
+        other => bail!("Unknown kind `{other}`, expected one of: user, admin, owner"),
+    };
+
+    let found = if let Ok(id) = Ulid::from_string(target) {
+        users::find_by_ids(db, &[id]).await?.into_iter().next()
+    } else if target.contains('@') {
+        users::find_by_email(db, target).await?
+    } else {
+        users::find_by_discord_ids(db, std::slice::from_ref(target))
+            .await?
+            .into_iter()
+            .next()
+    };
+    let Some(found) = found else {
+        bail!("User `{target}` not found");
+    };
+
+    let mut tx = db.begin().await?;
+    let mut locked = users::find_for_update(&mut tx, &[found.id]).await?;
+    let Some(user) = locked.first_mut() else {
+        bail!("User `{target}` not found");
+    };
+    let old_kind = user.kind;
+    if old_kind == new_kind {
+        println!(
+            "{} ({}) is already `{}`",
+            user.username,
+            user.id,
+            old_kind.to_name()
+        );
+        return Ok(());
+    }
+
+    let mut before = UserUpdatedDataEvent::default();
+    let mut after = UserUpdatedDataEvent::default();
+    before.set_kind(old_kind);
+    user.kind = new_kind;
+    after.set_kind(new_kind);
+    users::save(&mut tx, user).await?;
+
+    let mut events = Events::new(None);
+    events.push(
+        EventKind::UserUpdated,
+        UserUpdatedEvent::new(user.id, before, after),
+    );
+    events.commit(tx).await?;
+
+    println!(
+        "Updated {} ({}): {} -> {}",
+        user.username,
+        user.id,
+        old_kind.to_name(),
+        new_kind.to_name()
+    );
+    if new_kind == UserKind::Owner {
+        println!(
+            "Note: owner accounts cannot be modified via the GraphQL API; use this CLI to change them back."
+        );
+    }
+    Ok(())
+}
+
 async fn load_jwt_signer(
     config: &showtimes_shared::config::JwtSession,
 ) -> color_eyre::Result<showtimes_session::signer::Signer> {
@@ -427,5 +510,57 @@ async fn shutdown_signal() {
         _ = terminate => {
             tracing::info!("Received SIGTERM, shutting down...");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use showtimes_db::{
+        DatabaseShared, MIGRATOR,
+        m::{DiscordUser, User, UserKind},
+        sqlx, users,
+    };
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn set_user_kind_by_ulid_email_and_discord(db: DatabaseShared) {
+        let mut user = User::new(
+            "alice".into(),
+            Some(DiscordUser::new("1234567890", "alice")),
+        );
+        user.email = Some("alice@example.com".into());
+        let mut conn = db.acquire().await.unwrap();
+        users::save(&mut conn, &mut user).await.unwrap();
+
+        let run = |target: &str, kind: &str| {
+            let args = [target.to_string(), kind.to_string()];
+            let db = &db;
+            async move { super::set_user_kind(&args, db).await }
+        };
+        let kind = || async {
+            users::find_by_ids(&db, &[user.id])
+                .await
+                .unwrap()
+                .remove(0)
+                .kind
+        };
+
+        assert!(run("unknown@example.com", "admin").await.is_err());
+        assert!(run(&user.id.to_string(), "super").await.is_err());
+
+        run("alice@example.com", "admin").await.unwrap();
+        assert_eq!(kind().await, UserKind::Admin);
+        run("1234567890", "OWNER").await.unwrap();
+        assert_eq!(kind().await, UserKind::Owner);
+        // No duplicate event when unchanged
+        run(&user.id.to_string(), "owner").await.unwrap();
+        run(&user.id.to_string(), "user").await.unwrap();
+        assert_eq!(kind().await, UserKind::User);
+
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events WHERE kind = 'user_updated'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(count, 3);
     }
 }
