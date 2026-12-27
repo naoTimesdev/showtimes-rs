@@ -135,6 +135,8 @@ pub struct ProjectRoleInputGQL {
     /// The role default long name
     #[graphql(validator(min_length = 1))]
     name: String,
+    /// Optional display order (defaults to the position in the list on create, or appended on add)
+    order: Option<i32>,
     /// Optional custom translations for this role (empty list clears them on update)
     translations: Option<Vec<RoleTranslationInputGQL>>,
 }
@@ -1042,7 +1044,7 @@ pub async fn mutate_projects_create(
                 if let Some(translations) = &role.translations {
                     role_map.set_translations(collect_role_translations(translations));
                 }
-                roles_list.push(role_map.with_order(idx as i32));
+                roles_list.push(role_map.with_order(role.order.unwrap_or(idx as i32)));
             }
 
             roles_list
@@ -1349,6 +1351,9 @@ fn update_single_project(
                     let find_role = project.roles.iter_mut().find(|r| r.key() == role.role.key);
                     if let Some(role_info) = find_role {
                         role_info.set_name(role.role.name.clone());
+                        if let Some(order) = role.role.order {
+                            role_info.set_order(order);
+                        }
                         if let Some(translations) = &role.role.translations {
                             role_info.set_translations(collect_role_translations(translations));
                         }
@@ -1387,10 +1392,12 @@ fn update_single_project(
                     if let Some(translations) = &role.role.translations {
                         new_role.set_translations(collect_role_translations(translations));
                     }
-                    let mut ordered_roles = project.roles.clone();
-                    ordered_roles.sort_by_key(|a| a.order());
-                    let last_order = ordered_roles.last().map(|r| r.order()).unwrap_or(0);
-                    project.roles.push(new_role.with_order(last_order + 1));
+                    let order = role.role.order.unwrap_or_else(|| {
+                        let mut ordered_roles = project.roles.clone();
+                        ordered_roles.sort_by_key(|a| a.order());
+                        ordered_roles.last().map(|r| r.order()).unwrap_or(0) + 1
+                    });
+                    project.roles.push(new_role.with_order(order));
                 }
                 ProjectRoleUpdateAction::Remove => {
                     project.roles.retain(|r| r.key() != role.role.key);

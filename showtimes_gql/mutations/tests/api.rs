@@ -1251,6 +1251,34 @@ async fn an_episode_can_have_a_title(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn roles_can_be_reordered(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+
+    let first = project.roles[0].clone();
+    let second = project.roles[1].clone();
+    let query = format!(
+        r#"mutation {{ updateProject(id: "{}", input: {{ roles: [
+            {{ action: UPDATE, role: {{ key: "{}", name: "{}", order: 1 }} }},
+            {{ action: UPDATE, role: {{ key: "{}", name: "{}", order: 0 }} }}
+        ] }}) {{ assignees {{ role {{ key order }} }} }} }}"#,
+        project.id,
+        first.key(),
+        first.name(),
+        second.key(),
+        second.name(),
+    );
+    let data = api.run(&owner, &query).await.unwrap();
+    let assignees = data["updateProject"]["assignees"].as_array().unwrap();
+    assert_eq!(assignees[0]["role"]["key"], second.key());
+    assert_eq!(assignees[0]["role"]["order"], 0);
+    assert_eq!(assignees[1]["role"]["key"], first.key());
+    assert_eq!(assignees[1]["role"]["order"], 1);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_role_can_only_be_added_once(db: DatabaseShared) {
     let api = Api::new(db);
     let owner = api.user("owner").await;

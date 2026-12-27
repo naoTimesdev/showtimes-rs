@@ -157,3 +157,4 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
   `ProjectCreateInputGQL.locale`.
 - Enabled `color-eyre` `capture-spantrace` with `tracing_error::ErrorLayer` so error reports include tracing span traces
   alongside caller locations and backtraces.
+- Added optional `order` to `ProjectRoleInputGQL` so roles can be reordered via `createProject` and `updateProject`.
