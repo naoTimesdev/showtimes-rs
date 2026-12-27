@@ -15,12 +15,13 @@ members = [
     "showtimes_gql/subscriptions",
     "showtimes_metadata",
     "showtimes_events",
+    "showtimes_i18n",
     "showtimes_rss",
     "showtimes_session",
     "showtimes_shared",
     "showtimes_derive",
 
-    # Not used by anything yet: "showtimes_fansubdb", "showtimes_i18n", "showtimes_webhooks"
+    # Not used by anything yet: "showtimes_fansubdb", "showtimes_webhooks"
 
     # Binary
     "showtimes",
@@ -141,6 +142,9 @@ feed-rs = { version = "3.1", features = ["sanitize"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 pulldown-cmark-escape = "0.11"
 htmd = "0.8"
+
+# i18n
+fluent-templates = { version = "0.15.1", features = ["macros"] }
 
 [profile.dev]
 debug = "line-tables-only"

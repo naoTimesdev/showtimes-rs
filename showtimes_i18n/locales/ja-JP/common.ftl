@@ -1,39 +1,39 @@
 ## Roles translations
 # Series/shows related
-role-tl = Terjemahan
-role-tlc = Cek Terjemahan
-role-enc = Olah Video
-role-ed = Menggubah Skrip
-role-tm = Selaras Waktu
-role-ts = Tata Rias
-role-qc = Tinjauan Akhir
+role-tl = 翻訳
+role-tlc = 翻訳チェック
+role-enc = 符号づけ
+role-ed = 編集
+role-tm = タイミング
+role-ts = 組版
+role-qc = 品証
 
 # Literature addition
-role-pr = Suntingan
+role-pr = 校正
 
 # Manga/comics addition
-role-cl = Pembersihan
-role-rd = Gambar Ulang
+role-cl = クリーニング
+role-rd = 描き直し
 
 # Games addition
-role-prg = Pemrograman
+role-prg = プログラミング
 
 ## Roles translations for actors
 # Series/shows related
-role-actor-tl = Penerjemah
-role-actor-tlc = Pemeriksa Penerjemah
-role-actor-enc = Pengolah Video
-role-actor-ed = Penggubah Skrip
-role-actor-tm = Penata Waktu
-role-actor-ts = Penata Rias
-role-actor-qc = Pemeriksa Akhir
+role-actor-tl = 翻訳者
+role-actor-tlc = 翻訳チェッカー
+role-actor-enc = エンコーダー
+role-actor-ed = 編集者
+role-actor-tm = タイマー
+role-actor-ts = 組版者
+role-actor-qc = 品質チェッカー
 
 # Literature addition
-role-actor-pr = Penyunting
+role-actor-pr = 校正者
 
 # Manga/comics addition
-role-actor-cl = Pembersih
-role-actor-rd = Penggambar Ulang
+role-actor-cl = クリーナー
+role-actor-rd = 描き直し担当
 
 # Games addition
-role-actor-prg = Pemrogram
+role-actor-prg = プログラマー

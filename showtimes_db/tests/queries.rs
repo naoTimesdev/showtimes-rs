@@ -73,7 +73,7 @@ fn an_episode_is_in_progress_once_any_role_is_done() {
 fn default_roles_are_indonesian_and_can_be_localized() {
     let id_roles = ProjectKind::Shows.default_roles();
     assert_eq!(id_roles[0].name(), "Penerjemah");
-    assert_eq!(id_roles[1].name(), "Pemeriksa Terjemahan");
+    assert_eq!(id_roles[1].name(), "Pemeriksa Penerjemah");
     assert_eq!(
         ProjectKind::Shows.default_roles_for("unknown")[0].name(),
         "Penerjemah"
@@ -83,6 +83,9 @@ fn default_roles_are_indonesian_and_can_be_localized() {
     assert_eq!(en_roles[0].name(), "Translator");
     assert_eq!(en_roles[1].name(), "Translation Checker");
     assert_eq!(en_roles.len(), id_roles.len());
+
+    let ja_roles = ProjectKind::Shows.default_roles_for("ja");
+    assert_eq!(ja_roles[0].name(), "翻訳者");
 }
 
 #[test]
@@ -257,6 +260,10 @@ async fn projects_round_trip(db: DatabaseShared) {
     episode.statuses[0].set_finished(true);
     episode.set_finished(true);
     episode.release_url = Some("https://example.com/2".to_string());
+    let mut translations = std::collections::BTreeMap::new();
+    translations.insert("en".to_string(), "Translator".to_string());
+    translations.insert("ja-JP".to_string(), "翻訳者".to_string());
+    original.roles[0].set_translations(translations);
     save(&db, &mut original).await;
 
     let read = reload(&db, original.id).await;
@@ -264,6 +271,9 @@ async fn projects_round_trip(db: DatabaseShared) {
     assert_eq!(read.status, ProjectStatus::Paused);
     assert_eq!(read.aliases, ["Alias"]);
     assert_eq!(read.roles, original.roles);
+    assert_eq!(read.roles[0].name_for("en-US"), "Translator");
+    assert_eq!(read.roles[0].name_for("ja"), "翻訳者");
+    assert_eq!(read.roles[0].name_for("fr"), read.roles[0].name());
     assert_eq!(read.assignees, original.assignees);
     assert_eq!(read.progress, original.progress);
 

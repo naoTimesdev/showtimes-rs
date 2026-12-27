@@ -100,6 +100,31 @@ impl CustomValidator<String> for ValidateRole {
     }
 }
 
+/// A custom localized name for a project role
+#[derive(InputObject)]
+#[graphql(name = "RoleTranslationInputGQL")]
+pub struct RoleTranslationInputGQL {
+    /// Locale tag (e.g. `"id"`, `"en"`, `"ja-JP"`)
+    #[graphql(validator(min_length = 1, chars_max_length = 32))]
+    locale: String,
+    /// Localized role name
+    #[graphql(validator(min_length = 1, chars_max_length = 128))]
+    name: String,
+}
+
+fn collect_role_translations(
+    translations: &[RoleTranslationInputGQL],
+) -> std::collections::BTreeMap<String, String> {
+    translations
+        .iter()
+        .filter_map(|item| {
+            let locale = item.locale.trim();
+            let name = item.name.trim();
+            (!locale.is_empty() && !name.is_empty()).then(|| (locale.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
 /// The input for roles information
 #[derive(InputObject)]
 #[graphql(name = "ProjectRoleInputGQL")]
@@ -107,9 +132,11 @@ pub struct ProjectRoleInputGQL {
     /// The role key
     #[graphql(validator(custom = "ValidateRole"))]
     key: String,
-    /// The role long name
+    /// The role default long name
     #[graphql(validator(min_length = 1))]
     name: String,
+    /// Optional custom translations for this role (empty list clears them on update)
+    translations: Option<Vec<RoleTranslationInputGQL>>,
 }
 
 /// The action for updating a role
@@ -238,6 +265,8 @@ pub struct ProjectCreateInputGQL {
     /// If provided, the aliases from metadata will be ignored
     #[graphql(validator(custom = "super::NonEmptyValidator"))]
     aliases: Option<Vec<String>>,
+    /// Default locale for generated role names when `roles` is omitted (defaults to `"id"`)
+    locale: Option<String>,
     /// Create a role for the project in the linked Discord server
     ///
     /// The project has no `DISCORD_ROLE` integration if that did not work
@@ -998,7 +1027,7 @@ pub async fn mutate_projects_create(
         Some(roles) => {
             let mut roles_list: Vec<showtimes_db::m::Role> = vec![];
             for (idx, role) in roles.iter().enumerate() {
-                let role_map = showtimes_db::m::Role::new(role.key.clone(), role.name.clone())
+                let mut role_map = showtimes_db::m::Role::new(role.key.clone(), role.name.clone())
                     .map_err(|e_root| {
                         GQLError::new(e_root.to_string(), GQLErrorCode::InvalidRequest).extend(
                             |e| {
@@ -1010,6 +1039,9 @@ pub async fn mutate_projects_create(
                             },
                         )
                     })?;
+                if let Some(translations) = &role.translations {
+                    role_map.set_translations(collect_role_translations(translations));
+                }
                 roles_list.push(role_map.with_order(idx as i32));
             }
 
@@ -1017,7 +1049,8 @@ pub async fn mutate_projects_create(
         }
         None => {
             let proj_kind: showtimes_db::m::ProjectKind = metadata.kind.into();
-            proj_kind.default_roles()
+            let locale = input.locale.as_deref().unwrap_or("id");
+            proj_kind.default_roles_for(locale)
         }
     };
 
@@ -1316,6 +1349,9 @@ fn update_single_project(
                     let find_role = project.roles.iter_mut().find(|r| r.key() == role.role.key);
                     if let Some(role_info) = find_role {
                         role_info.set_name(role.role.name.clone());
+                        if let Some(translations) = &role.role.translations {
+                            role_info.set_translations(collect_role_translations(translations));
+                        }
                     }
                 }
                 ProjectRoleUpdateAction::Add
@@ -1335,7 +1371,7 @@ fn update_single_project(
                     }
                 }
                 ProjectRoleUpdateAction::Add => {
-                    let new_role =
+                    let mut new_role =
                         showtimes_db::m::Role::new(role.role.key.clone(), role.role.name.clone())
                             .map_err(|e_root| {
                             GQLError::new(e_root.to_string(), GQLErrorCode::InvalidRequest).extend(
@@ -1348,6 +1384,9 @@ fn update_single_project(
                                 },
                             )
                         })?;
+                    if let Some(translations) = &role.role.translations {
+                        new_role.set_translations(collect_role_translations(translations));
+                    }
                     let mut ordered_roles = project.roles.clone();
                     ordered_roles.sort_by_key(|a| a.order());
                     let last_order = ordered_roles.last().map(|r| r.order()).unwrap_or(0);

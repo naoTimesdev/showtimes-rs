@@ -391,7 +391,7 @@ impl QuerySearchRoot {
     #[graphql(name = "defaultRoles")]
     async fn default_roles(
         &self,
-        #[graphql(desc = "Locale for role names (defaults to `id`, supports `id` and `en`)")]
+        #[graphql(desc = "Locale for role names (defaults to `id`; backed by showtimes_i18n)")]
         locale: Option<String>,
     ) -> Vec<DefaultRolesGQL> {
         let locale = locale.as_deref().unwrap_or("id");

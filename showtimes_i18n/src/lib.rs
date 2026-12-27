@@ -43,6 +43,24 @@ impl Language {
             Language::Su => "su-ID",
         }
     }
+
+    /// Resolve a locale tag (like `"en"`, `"en-US"`, `"ja_JP"`) to a supported language.
+    ///
+    /// Unknown tags fall back to [`Language::Id`].
+    pub fn from_code(code: &str) -> Self {
+        let primary = code.split(['-', '_']).next().unwrap_or(code);
+        if primary.eq_ignore_ascii_case("en") {
+            Language::En
+        } else if primary.eq_ignore_ascii_case("ja") {
+            Language::Ja
+        } else if primary.eq_ignore_ascii_case("jv") {
+            Language::Jv
+        } else if primary.eq_ignore_ascii_case("su") {
+            Language::Su
+        } else {
+            Language::Id
+        }
+    }
 }
 
 static_loader! {

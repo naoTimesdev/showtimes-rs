@@ -1,5 +1,7 @@
 //! Queries for projects, with their roles, integrations, and progress items
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use showtimes_shared::{ulid::Ulid, ulid_to_uuid, uuid_to_ulid};
 use sqlx::{
@@ -15,7 +17,17 @@ use crate::{
 };
 
 const SELECT: &str = "SELECT t.*, coalesce((
-    SELECT jsonb_agg(to_jsonb(r) - 'project_id' ORDER BY r.position, r.key)
+    SELECT jsonb_agg(jsonb_build_object(
+        'key', r.key,
+        'name', r.name,
+        'position', r.position,
+        'assignee_id', r.assignee_id,
+        'translations', coalesce((
+            SELECT jsonb_object_agg(rt.locale, rt.name)
+            FROM project_role_translations rt
+            WHERE rt.project_id = r.project_id AND rt.role_key = r.key
+        ), '{}')
+    ) ORDER BY r.position, r.key)
     FROM project_roles r WHERE r.project_id = t.id
 ), '[]') AS roles, coalesce((
     SELECT jsonb_agg(jsonb_build_object('id', i.external_id, 'kind', i.kind) ORDER BY i.kind, i.external_id)
@@ -45,6 +57,16 @@ struct RoleRow {
     name: String,
     position: i32,
     assignee_id: Option<Uuid>,
+    #[serde(default)]
+    translations: BTreeMap<String, String>,
+}
+
+/// One row of `project_role_translations` when writing
+#[derive(Serialize)]
+struct RoleTranslationRow<'a> {
+    role_key: &'a str,
+    locale: &'a str,
+    name: &'a str,
 }
 
 /// One row of `project_progress` when writing
@@ -84,7 +106,8 @@ impl FromRow<'_, PgRow> for Project {
             roles.push(
                 Role::new(role.key, role.name)
                     .map_err(invalid_role)?
-                    .with_order(role.position),
+                    .with_order(role.position)
+                    .with_translations(role.translations),
             );
         }
 
@@ -382,6 +405,7 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
                 .find(|assignee| assignee.key() == role.key())
                 .and_then(|assignee| assignee.actor())
                 .map(ulid_to_uuid),
+            translations: role.translations().clone(),
         })
         .collect();
     sqlx::query(
@@ -404,6 +428,43 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
     )
     .bind(id)
     .bind(Json(&roles))
+    .execute(&mut *db)
+    .await?;
+
+    let translation_rows: Vec<RoleTranslationRow<'_>> = project
+        .roles
+        .iter()
+        .flat_map(|role| {
+            role.translations()
+                .iter()
+                .map(move |(locale, name)| RoleTranslationRow {
+                    role_key: role.key(),
+                    locale,
+                    name,
+                })
+        })
+        .collect();
+    sqlx::query(
+        "DELETE FROM project_role_translations old WHERE old.project_id = $1
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_to_recordset($2) AS t (role_key text, locale text)
+            WHERE t.role_key = old.role_key AND t.locale = old.locale
+        )",
+    )
+    .bind(id)
+    .bind(Json(&translation_rows))
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO project_role_translations AS old (project_id, role_key, locale, name)
+        SELECT $1, t.role_key, t.locale, t.name
+        FROM jsonb_to_recordset($2) AS t (role_key text, locale text, name text)
+        ON CONFLICT (project_id, role_key, locale) DO UPDATE SET
+            name = excluded.name
+        WHERE old IS DISTINCT FROM excluded",
+    )
+    .bind(id)
+    .bind(Json(&translation_rows))
     .execute(&mut *db)
     .await?;
 

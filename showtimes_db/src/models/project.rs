@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use showtimes_shared::{ulid_opt_serializer, ulid_serializer};
 
@@ -5,47 +7,19 @@ use crate::errors::{SHDbResult, StringValidationError, StringValidationErrorKind
 
 use super::{ImageMetadata, IntegrationId};
 
-type RoleSpec = (&'static str, &'static str, &'static str);
+const DEFAULT_ROLES_SHOWS: &[&str] = &["TL", "TLC", "ENC", "ED", "TM", "TS", "QC"];
+const DEFAULT_ROLES_LITERATURE: &[&str] = &["TL", "TLC", "ED", "PR", "QC"];
+const DEFAULT_ROLES_MANGA: &[&str] = &["TL", "CL", "RD", "PR", "TS", "QC"];
+const DEFAULT_ROLES_GAMES: &[&str] = &["TL", "TLC", "ED", "PRG", "QC"];
+const DEFAULT_ROLES_UNKNOWN: &[&str] = &["TL"];
 
-const DEFAULT_ROLES_SHOWS: &[RoleSpec] = &[
-    ("TL", "Penerjemah", "Translator"),
-    ("TLC", "Pemeriksa Terjemahan", "Translation Checker"),
-    ("ENC", "Pengolah Video", "Encoder"),
-    ("ED", "Penggubah Skrip", "Editor"),
-    ("TM", "Penata Waktu", "Timer"),
-    ("TS", "Penata Rias", "Typesetter"),
-    ("QC", "Pemeriksa Akhir", "Quality Checker"),
-];
-const DEFAULT_ROLES_LITERATURE: &[RoleSpec] = &[
-    ("TL", "Penerjemah", "Translator"),
-    ("TLC", "Pemeriksa Terjemahan", "Translation Checker"),
-    ("ED", "Penggubah Skrip", "Editor"),
-    ("PR", "Pemeriksa Ejaan", "Proofreader"),
-    ("QC", "Pemeriksa Akhir", "Quality Checker"),
-];
-const DEFAULT_ROLES_MANGA: &[RoleSpec] = &[
-    ("TL", "Penerjemah", "Translator"),
-    ("CL", "Pembersih", "Cleaner"),
-    ("RD", "Penggambar Ulang", "Redrawer"),
-    ("PR", "Pemeriksa Ejaan", "Proofreader"),
-    ("TS", "Penata Rias", "Typesetter"),
-    ("QC", "Pemeriksa Akhir", "Quality Checker"),
-];
-const DEFAULT_ROLES_GAMES: &[RoleSpec] = &[
-    ("TL", "Penerjemah", "Translator"),
-    ("TLC", "Pemeriksa Terjemahan", "Translation Checker"),
-    ("ED", "Penggubah Skrip", "Editor"),
-    ("PRG", "Pemrogram", "Programming"),
-    ("QC", "Pemeriksa Akhir", "Quality Checker"),
-];
-const DEFAULT_ROLES_UNKNOWN: &[RoleSpec] = &[("TL", "Penerjemah", "Translator")];
-
-fn build_roles(specs: &[RoleSpec], english: bool) -> Vec<Role> {
-    specs
-        .iter()
+fn build_roles(keys: &[&str], locale: &str) -> Vec<Role> {
+    let language = showtimes_i18n::Language::from_code(locale);
+    keys.iter()
         .enumerate()
-        .map(|(order, &(key, id_name, en_name))| {
-            let name = if english { en_name } else { id_name };
+        .map(|(order, &key)| {
+            let msg_id = format!("role-actor-{}", key.to_ascii_lowercase());
+            let name = showtimes_i18n::t(&msg_id, Some(language));
             Role::new(key, name)
                 .expect("Failed to create default role")
                 .with_order(order as i32)
@@ -80,20 +54,16 @@ impl ProjectKind {
         self.default_roles_for("id")
     }
 
-    /// Default roles for this project kind, localized for `locale` (`"id"` by default, `"en"` for English).
+    /// Default roles for this project kind, localized via `showtimes_i18n` (falls back to `"id"`).
     pub fn default_roles_for(&self, locale: &str) -> Vec<Role> {
-        let specs = match self {
+        let keys = match self {
             ProjectKind::Shows => DEFAULT_ROLES_SHOWS,
             ProjectKind::Literature => DEFAULT_ROLES_LITERATURE,
             ProjectKind::Manga => DEFAULT_ROLES_MANGA,
             ProjectKind::Games => DEFAULT_ROLES_GAMES,
             ProjectKind::Unknown => DEFAULT_ROLES_UNKNOWN,
         };
-        let english = locale
-            .split(['-', '_'])
-            .next()
-            .is_some_and(|lang| lang.eq_ignore_ascii_case("en"));
-        build_roles(specs, english)
+        build_roles(keys, locale)
     }
 }
 
@@ -217,13 +187,18 @@ pub struct Role {
     order: i32,
     /// The key name that will be used to link the role to the assignee and status.
     key: String,
-    /// The name of the role.
+    /// The default name of the role.
     name: String,
+    /// Optional custom translations keyed by locale tag (e.g. `"en"`, `"id"`, `"ja-JP"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    translations: BTreeMap<String, String>,
 }
 
 impl PartialEq for Role {
     fn eq(&self, other: &Self) -> bool {
-        self.key() == other.key() && self.name() == other.name()
+        self.key() == other.key()
+            && self.name() == other.name()
+            && self.translations == other.translations
     }
 }
 
@@ -253,12 +228,19 @@ impl Role {
             order: 0,
             key,
             name,
+            translations: BTreeMap::new(),
         })
     }
 
     /// Create a new role with order
     pub fn with_order(mut self, order: i32) -> Self {
         self.order = order;
+        self
+    }
+
+    /// Attach custom translations to this role
+    pub fn with_translations(mut self, translations: BTreeMap<String, String>) -> Self {
+        self.translations = translations;
         self
     }
 
@@ -272,13 +254,47 @@ impl Role {
         &self.key
     }
 
-    /// Getter for the name
+    /// Getter for the default name
     pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Custom translations keyed by locale tag
+    pub fn translations(&self) -> &BTreeMap<String, String> {
+        &self.translations
+    }
+
+    /// Best matching name for `locale`, checking exact tag, primary subtag, then default `name`.
+    pub fn name_for(&self, locale: &str) -> &str {
+        if let Some(exact) = self.translations.get(locale) {
+            return exact;
+        }
+        let lower = locale.to_ascii_lowercase();
+        if let Some((_, value)) = self
+            .translations
+            .iter()
+            .find(|(k, _)| k.to_ascii_lowercase() == lower)
+        {
+            return value;
+        }
+        let primary = lower.split(['-', '_']).next().unwrap_or(&lower);
+        if let Some((_, value)) = self.translations.iter().find(|(k, _)| {
+            k.to_ascii_lowercase()
+                .split(['-', '_'])
+                .next()
+                .is_some_and(|p| p == primary)
+        }) {
+            return value;
+        }
         &self.name
     }
 
     pub fn set_name(&mut self, name: impl Into<String>) {
         self.name = name.into();
+    }
+
+    pub fn set_translations(&mut self, translations: BTreeMap<String, String>) {
+        self.translations = translations;
     }
 
     pub fn set_order(&mut self, order: i32) {

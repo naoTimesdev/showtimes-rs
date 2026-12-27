@@ -1,39 +1,39 @@
 ## Roles translations
 # Series/shows related
-role-tl = Terjemahan
-role-tlc = Cek Terjemahan
-role-enc = Olah Video
-role-ed = Menggubah Skrip
-role-tm = Selaras Waktu
-role-ts = Tata Rias
-role-qc = Tinjauan Akhir
+role-tl = Translating
+role-tlc = Translation Checking
+role-enc = Encoding
+role-ed = Editing
+role-tm = Timing
+role-ts = Typesetting
+role-qc = Quality Checking
 
 # Literature addition
-role-pr = Suntingan
+role-pr = Proofreading
 
 # Manga/comics addition
-role-cl = Pembersihan
-role-rd = Gambar Ulang
+role-cl = Cleaning
+role-rd = Redrawing
 
 # Games addition
-role-prg = Pemrograman
+role-prg = Programming
 
 ## Roles translations for actors
 # Series/shows related
-role-actor-tl = Penerjemah
-role-actor-tlc = Pemeriksa Penerjemah
-role-actor-enc = Pengolah Video
-role-actor-ed = Penggubah Skrip
-role-actor-tm = Penata Waktu
-role-actor-ts = Penata Rias
-role-actor-qc = Pemeriksa Akhir
+role-actor-tl = Translator
+role-actor-tlc = Translation Checker
+role-actor-enc = Encoder
+role-actor-ed = Editor
+role-actor-tm = Timer
+role-actor-ts = Typesetter
+role-actor-qc = Quality Checker
 
 # Literature addition
-role-actor-pr = Penyunting
+role-actor-pr = Proofreader
 
 # Manga/comics addition
-role-actor-cl = Pembersih
-role-actor-rd = Penggambar Ulang
+role-actor-cl = Cleaner
+role-actor-rd = Redrawer
 
 # Games addition
-role-actor-prg = Pemrogram
+role-actor-prg = Programming

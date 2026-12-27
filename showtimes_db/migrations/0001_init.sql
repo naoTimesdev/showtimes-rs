@@ -180,6 +180,16 @@ CREATE TABLE project_roles (
 );
 CREATE INDEX project_roles_assignee_id_idx ON project_roles (assignee_id);
 
+-- Custom per-locale names for project roles (including custom roles).
+CREATE TABLE project_role_translations (
+    project_id uuid NOT NULL,
+    role_key   text NOT NULL,
+    locale     text NOT NULL CHECK (locale <> ''),
+    name       text NOT NULL CHECK (name <> ''),
+    PRIMARY KEY (project_id, role_key, locale),
+    FOREIGN KEY (project_id, role_key) REFERENCES project_roles (project_id, key) ON DELETE CASCADE
+);
+
 -- Progress items of a project (episodes, chapters, volumes, movies, patches, routes, ...)
 CREATE TABLE project_progress (
     project_id   uuid NOT NULL REFERENCES projects ON DELETE CASCADE,

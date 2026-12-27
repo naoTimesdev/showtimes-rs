@@ -1,6 +1,6 @@
 //! A project models list
 
-use async_graphql::{Enum, Object, SimpleObject, dataloader::DataLoader};
+use async_graphql::{ComplexObject, Enum, Object, SimpleObject, dataloader::DataLoader};
 use errors::GQLError;
 use showtimes_derive::EnumName;
 use showtimes_gql_common::data_loader::{
@@ -80,16 +80,61 @@ pub struct PosterGQL {
     color: Option<u32>,
 }
 
+/// A custom localized name for a role
+#[derive(SimpleObject, Clone)]
+#[graphql(name = "RoleTranslationGQL")]
+pub struct RoleTranslationGQL {
+    /// Locale tag (e.g. `"id"`, `"en"`, `"ja-JP"`)
+    locale: String,
+    /// Localized role name
+    name: String,
+}
+
 /// The role information on the project
 #[derive(SimpleObject, Clone)]
-#[graphql(name = "RoleGQL")]
+#[graphql(name = "RoleGQL", complex)]
 pub struct RoleGQL {
     /// The order of the role, used for sorting
     order: i32,
     /// The role kind, this is always uppercased
     key: String,
-    /// The role actual long name
+    /// The role default name
     name: String,
+    /// Custom per-locale names stored for this role
+    translations: Vec<RoleTranslationGQL>,
+}
+
+#[ComplexObject]
+impl RoleGQL {
+    /// Role name for `locale`, falling back to primary subtag and then the default `name`
+    #[graphql(name = "localizedName")]
+    async fn localized_name(&self, locale: Option<String>) -> String {
+        let Some(locale) = locale.as_deref() else {
+            return self.name.clone();
+        };
+        if let Some(exact) = self.translations.iter().find(|t| t.locale == locale) {
+            return exact.name.clone();
+        }
+        let lower = locale.to_ascii_lowercase();
+        if let Some(found) = self
+            .translations
+            .iter()
+            .find(|t| t.locale.to_ascii_lowercase() == lower)
+        {
+            return found.name.clone();
+        }
+        let primary = lower.split(['-', '_']).next().unwrap_or(&lower);
+        if let Some(found) = self.translations.iter().find(|t| {
+            t.locale
+                .to_ascii_lowercase()
+                .split(['-', '_'])
+                .next()
+                .is_some_and(|p| p == primary)
+        }) {
+            return found.name.clone();
+        }
+        self.name.clone()
+    }
 }
 
 impl PartialEq for RoleGQL {
@@ -430,6 +475,14 @@ impl From<showtimes_db::m::Role> for RoleGQL {
             order: role.order(),
             key: role.key().to_uppercase(),
             name: role.name().to_string(),
+            translations: role
+                .translations()
+                .iter()
+                .map(|(locale, name)| RoleTranslationGQL {
+                    locale: locale.clone(),
+                    name: name.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -468,6 +521,14 @@ impl From<&showtimes_db::m::Role> for RoleGQL {
             order: role.order(),
             key: role.key().to_uppercase(),
             name: role.name().to_string(),
+            translations: role
+                .translations()
+                .iter()
+                .map(|(locale, name)| RoleTranslationGQL {
+                    locale: locale.clone(),
+                    name: name.clone(),
+                })
+                .collect(),
         }
     }
 }

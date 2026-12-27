@@ -14,7 +14,8 @@ The schema is in `showtimes_db/migrations/`, with comments. The server applies m
   (`poster_color` is 24-bit RGB `integer`). **Shared external links** (`integrations`) use a central `integrations` table
   with `metadata jsonb` plus `server_integrations`, `project_integrations`, and `rss_feed_integrations` junction tables.
   **Progress items and role statuses** are normalized into `project_progress` and `project_progress_statuses` (with FKs to
-  both `project_progress` and `project_roles`).
+  both `project_progress` and `project_roles`). Custom per-locale role names live in `project_role_translations` (FK to
+  `project_roles`, `ON DELETE CASCADE`).
 - **Heterogeneous/read-as-a-whole blobs** (`rss_feeds.display`, `rss_entries.entries`, `events.data`) remain `jsonb`.
   `events` also extracts `change_type`, `project_id`, `server_id`, and `batch_id` into nullable indexed columns.
 - **Deletes cascade.** Deleting a server removes its projects, feeds, premiums, invites and collaborations.
