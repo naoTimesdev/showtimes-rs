@@ -69,8 +69,9 @@ The rules are in [09](09-accounts-and-login.md).
 - `ProjectProgressGQL.title` is another name for a progress item. Show the number when it is `null`.
 - `ProjectProgressGQL.releaseUrl` is where a released item can be found, or `null`.
 - `ProjectGQL.predictedRelease(number)` returns `{ p25, p50, p80, source }` for an unreleased item when a prediction
-  model is configured (defaults to the first unreleased item, `null` otherwise, including single-entry projects that
-  only have a global fallback).
+  model is configured (defaults to the first unreleased item, `null` otherwise, including 1-item projects that only
+  have a global fallback).
+- `ProgressCreateInputGQL.title` accepts an optional item title (up to 128 characters) when adding progress items.
 - `ProjectGQL.estimatedRoleDuration(role)` returns `{ p50Hours, p80Hours, source }` for how long a role on the project
   usually takes when a prediction model is configured.
 - `ProjectProgressGQL.scheduledAt` replaces `airDate`.

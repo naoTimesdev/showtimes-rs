@@ -362,6 +362,9 @@ pub struct ProgressCreateInputGQL {
     /// Scheduled release/airing date of the item
     #[graphql(name = "scheduledAt")]
     scheduled_at: Option<DateTimeGQL>,
+    /// Optional title for the item (e.g. "Chapter 1" or "Route A")
+    #[graphql(validator(chars_max_length = 128))]
+    title: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1764,13 +1767,36 @@ pub async fn mutate_projects_progress_add_auto(
 
 fn add_progress(project: &mut showtimes_db::m::Project, items: &[ProgressCreateInputGQL]) {
     for item in items {
+        let title = item
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
         match (project.find_progress_mut(item.number), &item.scheduled_at) {
-            (Some(existing), Some(scheduled_at)) => existing.set_scheduled_at(Some(**scheduled_at)),
-            (Some(_), None) => {}
-            (None, Some(scheduled_at)) => {
-                project.add_progress_with_number_and_date(item.number, **scheduled_at)
+            (Some(existing), Some(scheduled_at)) => {
+                existing.set_scheduled_at(Some(**scheduled_at));
+                if title.is_some() {
+                    existing.title = title;
+                }
             }
-            (None, None) => project.add_progress_with_number(item.number),
+            (Some(existing), None) => {
+                if title.is_some() {
+                    existing.title = title;
+                }
+            }
+            (None, Some(scheduled_at)) => {
+                project.add_progress_with_number_and_date(item.number, **scheduled_at);
+                if let Some(created) = project.find_progress_mut(item.number) {
+                    created.title = title;
+                }
+            }
+            (None, None) => {
+                project.add_progress_with_number(item.number);
+                if let Some(created) = project.find_progress_mut(item.number) {
+                    created.title = title;
+                }
+            }
         }
     }
     project.sort_progress();

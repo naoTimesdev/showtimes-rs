@@ -568,9 +568,7 @@ impl ProjectGQL {
             remaining_roles: &remaining_roles,
         });
 
-        let is_single_entry = showtimes_predictor::is_single_entry_kind(kind)
-            || (kind == "ova" && self.progress.len() <= 1);
-        if is_single_entry && pred.source == "global" {
+        if self.progress.len() <= 1 && pred.source == "global" {
             return Ok(None);
         }
 
