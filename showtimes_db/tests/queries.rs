@@ -70,6 +70,22 @@ fn an_episode_is_in_progress_once_any_role_is_done() {
 }
 
 #[test]
+fn default_roles_are_indonesian_and_can_be_localized() {
+    let id_roles = ProjectKind::Shows.default_roles();
+    assert_eq!(id_roles[0].name(), "Penerjemah");
+    assert_eq!(id_roles[1].name(), "Pemeriksa Terjemahan");
+    assert_eq!(
+        ProjectKind::Shows.default_roles_for("unknown")[0].name(),
+        "Penerjemah"
+    );
+
+    let en_roles = ProjectKind::Shows.default_roles_for("en-US");
+    assert_eq!(en_roles[0].name(), "Translator");
+    assert_eq!(en_roles[1].name(), "Translation Checker");
+    assert_eq!(en_roles.len(), id_roles.len());
+}
+
+#[test]
 fn every_enum_value_survives_storage() {
     macro_rules! check {
         ($($value:expr),+ $(,)?) => {$(

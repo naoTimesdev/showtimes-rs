@@ -150,3 +150,5 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
   (`progress`, `item`/`number`, `scheduled_at`/`scheduledAt`, `releasedItems`, `waitingItems`, `totalCount`).
 - Added built-in `unaccent` (via `immutable_unaccent`) and `pg_trgm` `word_similarity` (`<%`) matching/ranking to
   search (keeping wildcard queries literal and cursor pagination consistent).
+- Default role names are now localized (`ProjectKind::default_roles_for`), defaulting to Indonesian (`"id"`) with `"en"`
+  support via `search { defaultRoles(locale) }`.

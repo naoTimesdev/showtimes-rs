@@ -387,24 +387,31 @@ impl QuerySearchRoot {
         }
     }
 
-    /// Get all the default roles list that can be used
+    /// Get all the default roles list that can be used (Indonesian by default)
     #[graphql(name = "defaultRoles")]
-    async fn default_roles(&self) -> Vec<DefaultRolesGQL> {
+    async fn default_roles(
+        &self,
+        #[graphql(desc = "Locale for role names (defaults to `id`, supports `id` and `en`)")]
+        locale: Option<String>,
+    ) -> Vec<DefaultRolesGQL> {
+        let locale = locale.as_deref().unwrap_or("id");
         let all_results = vec![
             DefaultRolesGQL {
-                roles: into_rolegql(showtimes_db::m::ProjectKind::Shows.default_roles()),
+                roles: into_rolegql(showtimes_db::m::ProjectKind::Shows.default_roles_for(locale)),
                 kind: ProjectKindGQL::Shows,
             },
             DefaultRolesGQL {
-                roles: into_rolegql(showtimes_db::m::ProjectKind::Literature.default_roles()),
+                roles: into_rolegql(
+                    showtimes_db::m::ProjectKind::Literature.default_roles_for(locale),
+                ),
                 kind: ProjectKindGQL::Literature,
             },
             DefaultRolesGQL {
-                roles: into_rolegql(showtimes_db::m::ProjectKind::Games.default_roles()),
+                roles: into_rolegql(showtimes_db::m::ProjectKind::Games.default_roles_for(locale)),
                 kind: ProjectKindGQL::Games,
             },
             DefaultRolesGQL {
-                roles: into_rolegql(showtimes_db::m::ProjectKind::Manga.default_roles()),
+                roles: into_rolegql(showtimes_db::m::ProjectKind::Manga.default_roles_for(locale)),
                 kind: ProjectKindGQL::Manga,
             },
         ];

@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use serde::{Deserialize, Serialize};
 use showtimes_shared::{ulid_opt_serializer, ulid_serializer};
 
@@ -7,85 +5,53 @@ use crate::errors::{SHDbResult, StringValidationError, StringValidationErrorKind
 
 use super::{ImageMetadata, IntegrationId};
 
-static DEFAULT_ROLES_SHOWS: LazyLock<Vec<Role>> = LazyLock::new(|| {
-    vec![
-        Role::new("TL", "Translator").expect("Failed to create role TL"),
-        Role::new("TLC", "Translation Checker")
-            .expect("Failed to create role TLC")
-            .with_order(1),
-        Role::new("ENC", "Encoder")
-            .expect("Failed to create role ENC")
-            .with_order(2),
-        Role::new("ED", "Editor")
-            .expect("Failed to create role ED")
-            .with_order(3),
-        Role::new("TM", "Timer")
-            .expect("Failed to create role TM")
-            .with_order(4),
-        Role::new("TS", "Typesetter")
-            .expect("Failed to create role TS")
-            .with_order(5),
-        Role::new("QC", "Quality Checker")
-            .expect("Failed to create role QC")
-            .with_order(6),
-    ]
-});
-static DEFAULT_ROLES_LITERATURE: LazyLock<Vec<Role>> = LazyLock::new(|| {
-    vec![
-        Role::new("TL", "Translator").expect("Failed to create role TL"),
-        Role::new("TLC", "Translation Checker")
-            .expect("Failed to create role TLC")
-            .with_order(1),
-        Role::new("ED", "Editor")
-            .expect("Failed to create role ED")
-            .with_order(2),
-        Role::new("PR", "Proofreader")
-            .expect("Failed to create role PR")
-            .with_order(3),
-        Role::new("QC", "Quality Checker")
-            .expect("Failed to create role QC")
-            .with_order(4),
-    ]
-});
-static DEFAULT_ROLES_MANGA: LazyLock<Vec<Role>> = LazyLock::new(|| {
-    vec![
-        Role::new("TL", "Translator").expect("Failed to create role TL"),
-        Role::new("CL", "Cleaner")
-            .expect("Failed to create role CL")
-            .with_order(1),
-        Role::new("RD", "Redrawer")
-            .expect("Failed to create role RD")
-            .with_order(2),
-        Role::new("PR", "Proofreader")
-            .expect("Failed to create role PR")
-            .with_order(3),
-        Role::new("TS", "Typesetter")
-            .expect("Failed to create role TS")
-            .with_order(4),
-        Role::new("QC", "Quality Checker")
-            .expect("Failed to create role QC")
-            .with_order(5),
-    ]
-});
-static DEFAULT_ROLES_GAMES: LazyLock<Vec<Role>> = LazyLock::new(|| {
-    vec![
-        Role::new("TL", "Translator").expect("Failed to create role TL"),
-        Role::new("TLC", "Translation Checker")
-            .expect("Failed to create role TLC")
-            .with_order(1),
-        Role::new("ED", "Editor")
-            .expect("Failed to create role ED")
-            .with_order(2),
-        Role::new("PRG", "Programming")
-            .expect("Failed to create role PRG")
-            .with_order(3),
-        Role::new("QC", "Quality Checker")
-            .expect("Failed to create role QC")
-            .with_order(4),
-    ]
-});
-static DEFAULT_ROLES_UNKNOWN: LazyLock<Vec<Role>> =
-    LazyLock::new(|| vec![Role::new("TL", "Translator").expect("Failed to create role TL")]);
+type RoleSpec = (&'static str, &'static str, &'static str);
+
+const DEFAULT_ROLES_SHOWS: &[RoleSpec] = &[
+    ("TL", "Penerjemah", "Translator"),
+    ("TLC", "Pemeriksa Terjemahan", "Translation Checker"),
+    ("ENC", "Pengolah Video", "Encoder"),
+    ("ED", "Penggubah Skrip", "Editor"),
+    ("TM", "Penata Waktu", "Timer"),
+    ("TS", "Penata Rias", "Typesetter"),
+    ("QC", "Pemeriksa Akhir", "Quality Checker"),
+];
+const DEFAULT_ROLES_LITERATURE: &[RoleSpec] = &[
+    ("TL", "Penerjemah", "Translator"),
+    ("TLC", "Pemeriksa Terjemahan", "Translation Checker"),
+    ("ED", "Penggubah Skrip", "Editor"),
+    ("PR", "Pemeriksa Ejaan", "Proofreader"),
+    ("QC", "Pemeriksa Akhir", "Quality Checker"),
+];
+const DEFAULT_ROLES_MANGA: &[RoleSpec] = &[
+    ("TL", "Penerjemah", "Translator"),
+    ("CL", "Pembersih", "Cleaner"),
+    ("RD", "Penggambar Ulang", "Redrawer"),
+    ("PR", "Pemeriksa Ejaan", "Proofreader"),
+    ("TS", "Penata Rias", "Typesetter"),
+    ("QC", "Pemeriksa Akhir", "Quality Checker"),
+];
+const DEFAULT_ROLES_GAMES: &[RoleSpec] = &[
+    ("TL", "Penerjemah", "Translator"),
+    ("TLC", "Pemeriksa Terjemahan", "Translation Checker"),
+    ("ED", "Penggubah Skrip", "Editor"),
+    ("PRG", "Pemrogram", "Programming"),
+    ("QC", "Pemeriksa Akhir", "Quality Checker"),
+];
+const DEFAULT_ROLES_UNKNOWN: &[RoleSpec] = &[("TL", "Penerjemah", "Translator")];
+
+fn build_roles(specs: &[RoleSpec], english: bool) -> Vec<Role> {
+    specs
+        .iter()
+        .enumerate()
+        .map(|(order, &(key, id_name, en_name))| {
+            let name = if english { en_name } else { id_name };
+            Role::new(key, name)
+                .expect("Failed to create default role")
+                .with_order(order as i32)
+        })
+        .collect()
+}
 
 /// The list of enums holding the project kinds.
 #[derive(Debug, Copy, Clone, showtimes_derive::SerdeAutomata)]
@@ -109,14 +75,25 @@ pub enum ProjectKind {
 }
 
 impl ProjectKind {
+    /// Default roles for this project kind, in Indonesian.
     pub fn default_roles(&self) -> Vec<Role> {
-        match self {
-            ProjectKind::Shows => DEFAULT_ROLES_SHOWS.clone(),
-            ProjectKind::Literature => DEFAULT_ROLES_LITERATURE.clone(),
-            ProjectKind::Manga => DEFAULT_ROLES_MANGA.clone(),
-            ProjectKind::Games => DEFAULT_ROLES_GAMES.clone(),
-            ProjectKind::Unknown => DEFAULT_ROLES_UNKNOWN.clone(),
-        }
+        self.default_roles_for("id")
+    }
+
+    /// Default roles for this project kind, localized for `locale` (`"id"` by default, `"en"` for English).
+    pub fn default_roles_for(&self, locale: &str) -> Vec<Role> {
+        let specs = match self {
+            ProjectKind::Shows => DEFAULT_ROLES_SHOWS,
+            ProjectKind::Literature => DEFAULT_ROLES_LITERATURE,
+            ProjectKind::Manga => DEFAULT_ROLES_MANGA,
+            ProjectKind::Games => DEFAULT_ROLES_GAMES,
+            ProjectKind::Unknown => DEFAULT_ROLES_UNKNOWN,
+        };
+        let english = locale
+            .split(['-', '_'])
+            .next()
+            .is_some_and(|lang| lang.eq_ignore_ascii_case("en"));
+        build_roles(specs, english)
     }
 }
 
