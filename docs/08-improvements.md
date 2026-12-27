@@ -4,9 +4,9 @@
   - The old data does not say when an episode was released, only that it was. So this can only learn from events after
     the cut-off, compared with when the item was scheduled.
   - Start with the median time from scheduling to release, of the project if it has a few items and of the server
-    otherwise. PostgreSQL can calculate that: the `progress_release_changed` events have both times. An experimental
-    offline Python prototype (with synthetic data generation and counterfactual extrapolation) lives in
-    `release-predictor-python/`.
+    otherwise. PostgreSQL can calculate that: the `progress_release_changed` events have both times. The offline
+    trainer lives in `release-predictor-python/`, and the pure-Rust `STMP` v2 loader + hot-reload watcher is now
+    integrated via `[predictor]` in `config.toml`.
 - **Give premium time automatically**, like from a payment or donation service. By hand it works, with `/ntpremium` of the
   bot. Give it its own limited key instead of the master key, and save the ID of the payment, so that one that is sent
   twice only counts once.

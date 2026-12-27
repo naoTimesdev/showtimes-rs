@@ -3485,6 +3485,7 @@ dependencies = [
  "showtimes-gql-queries",
  "showtimes-gql-subscriptions",
  "showtimes-metadata",
+ "showtimes-predictor",
  "showtimes-rss",
  "showtimes-session",
  "showtimes-shared",
@@ -3617,6 +3618,7 @@ dependencies = [
  "showtimes-derive",
  "showtimes-gql-common",
  "showtimes-metadata",
+ "showtimes-predictor",
  "showtimes-session",
  "showtimes-shared",
  "tokio",
@@ -3707,6 +3709,10 @@ dependencies = [
  "showtimes-derive",
  "tokio",
 ]
+
+[[package]]
+name = "showtimes-predictor"
+version = "0.1.0"
 
 [[package]]
 name = "showtimes-rss"

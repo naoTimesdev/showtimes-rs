@@ -21,6 +21,7 @@ serde_json.workspace = true
 
 # Showtimes related
 showtimes-shared = { path = "../../showtimes_shared" }
+showtimes-predictor = { path = "../../showtimes_predictor" }
 showtimes-db = { path = "../../showtimes_db" }
 showtimes-metadata = { path = "../../showtimes_metadata" }
 showtimes-derive = { path = "../../showtimes_derive" }

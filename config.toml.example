@@ -73,6 +73,12 @@ premium = 120
 standard_limit = 2
 premium_limit = 5
 
+# Optional release-time and per-role duration predictor (packed STMP v2 binary model).
+# The file is watched for changes and reloaded automatically without restarting the server.
+# [predictor]
+# model_path = "./data/model.stmp"
+# watch_interval = 30
+
 [storages]
 # Disable the proxy that can mirror S3 data, not recommended if you use local
 # disable_proxy = false

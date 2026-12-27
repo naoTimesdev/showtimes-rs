@@ -40,6 +40,7 @@ tracing-error.workspace = true
 
 # Showtimes related
 showtimes-shared = { path = "../showtimes_shared" }
+showtimes-predictor = { path = "../showtimes_predictor" }
 showtimes-db = { path = "../showtimes_db" }
 showtimes-events = { path = "../showtimes_events" }
 showtimes-fs = { path = "../showtimes_fs" }

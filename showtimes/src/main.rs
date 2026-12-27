@@ -218,6 +218,19 @@ async fn main() -> color_eyre::Result<()> {
         .with_bot_token(config.discord.bot_token.clone());
     let discord = Arc::new(discord);
 
+    let predictor: showtimes_predictor::SharedPredictor = Arc::default();
+    let initial_predictor_sig = match &config.predictor {
+        Some(pred) => {
+            let path = std::path::PathBuf::from(&pred.model_path);
+            Some((
+                path.clone(),
+                Duration::from_secs(pred.watch_interval.unwrap_or(30).max(1)),
+                tasks::load_predictor(&predictor, &path).await,
+            ))
+        }
+        None => None,
+    };
+
     let passkeys = showtimes_session::passkey::Passkeys::new(&config.ui_url)
         .map_err(|err| eyre!("ui_url is wrong: {err}"))?;
     let ui_origin = HeaderValue::from_str(passkeys.origin())?;
@@ -228,6 +241,7 @@ async fn main() -> color_eyre::Result<()> {
         .data(config.clone())
         .data(session.clone())
         .data(discord.clone())
+        .data(predictor.clone())
         .data(Arc::new(anilist_provider));
     if let Some(email) = &config.email {
         let mailer = showtimes_session::mail::Mailer::new(email, &config.ui_url)
@@ -316,6 +330,14 @@ async fn main() -> color_eyre::Result<()> {
         let premium = Duration::from_secs(config.rss.premium.unwrap_or(60 * 2).into());
         background.spawn(tasks::run_rss(shared_state.clone(), false, standard));
         background.spawn(tasks::run_rss(shared_state.clone(), true, premium));
+    }
+    if let Some((path, every, last_sig)) = initial_predictor_sig {
+        tracing::info!(
+            "🔮 Watching predictor model `{}` every {}s",
+            path.display(),
+            every.as_secs()
+        );
+        background.spawn(tasks::watch_predictor(predictor, path, every, last_sig));
     }
 
     // Spawn the axum server

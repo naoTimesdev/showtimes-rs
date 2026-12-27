@@ -16,6 +16,7 @@ members = [
     "showtimes_metadata",
     "showtimes_events",
     "showtimes_i18n",
+    "showtimes_predictor",
     "showtimes_rss",
     "showtimes_session",
     "showtimes_shared",
@@ -183,6 +184,11 @@ trim-paths = "object"
 # lto = "off"
 
 # Package specific configuration
+## Showtimes Predictor
+[profile.release.package.showtimes-predictor]
+opt-level = 3
+codegen-units = 1
+
 ## Showtimes Shared
 [profile.release.package.showtimes-shared]
 opt-level = 3

@@ -1,0 +1,772 @@
+//! Pure-Rust loader and evaluator for packed `STMP` v2 release-time and role-duration models.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
+
+const STMP_MAGIC: &[u8; 4] = b"STMP";
+const STMP_VERSION: u16 = 2;
+const HEADER_SIZE: usize = 32;
+const STAT_SIZE: usize = 8;
+const MILLI_SCALE: f64 = 1000.0;
+const MIN_SPREAD: f64 = 0.15;
+const LINEAR_SCALE: f64 = 0.65;
+
+const SHRINK_KIND: f64 = 10.0;
+const SHRINK_SERVER: f64 = 6.0;
+const SHRINK_PROJECT: f64 = 4.0;
+const SHRINK_ROLE_KIND: f64 = 8.0;
+const SHRINK_ROLE_SERVER: f64 = 5.0;
+const SHRINK_ROLE_PROJECT: f64 = 3.0;
+
+/// Errors returned when parsing a packed `.stmp` model buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelError {
+    /// Header magic bytes do not match `STMP`.
+    InvalidMagic,
+    /// Unsupported format version.
+    UnsupportedVersion(u16),
+    /// Buffer ended before a field finished.
+    Truncated(&'static str),
+    /// Invalid UTF-8 in a string dictionary entry.
+    InvalidUtf8,
+    /// A packed row referenced a dictionary index out of bounds.
+    InvalidIndex(&'static str),
+    /// Extra unread bytes remained at the end of the file.
+    TrailingBytes(usize),
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidMagic => write!(f, "invalid STMP magic bytes"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported STMP version {v}"),
+            Self::Truncated(what) => write!(f, "truncated STMP data while reading {what}"),
+            Self::InvalidUtf8 => write!(f, "invalid UTF-8 in STMP string dictionary"),
+            Self::InvalidIndex(what) => write!(f, "out-of-bounds STMP index in {what}"),
+            Self::TrailingBytes(n) => write!(f, "{n} unexpected trailing bytes in STMP file"),
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
+/// Compact summary of a `log1p(hours)` distribution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogStats {
+    /// Median in `log1p(hours)`.
+    pub p50: f64,
+    /// 80th percentile in `log1p(hours)`.
+    pub p80: f64,
+    /// Robust spread (`1.4826 * MAD`) in `log1p(hours)`.
+    pub spread: f64,
+    /// Sample count backing this bucket.
+    pub count: u32,
+}
+
+/// Predicted release lag quantiles (in hours from `scheduled_at`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReleasePrediction {
+    /// 25th percentile lag in hours.
+    pub p25_hours: f64,
+    /// Median (50th percentile) lag in hours.
+    pub p50_hours: f64,
+    /// 80th percentile lag in hours.
+    pub p80_hours: f64,
+    /// Shrinkage tier that supplied the base estimate.
+    pub source: &'static str,
+}
+
+/// Estimated duration quantiles (in hours) for a single role.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoleEstimate {
+    /// Median duration in hours.
+    pub p50_hours: f64,
+    /// 80th percentile duration in hours.
+    pub p80_hours: f64,
+    /// Shrinkage tier that supplied the estimate.
+    pub source: &'static str,
+}
+
+/// Inputs for [`ReleaseModel::predict_release_lag`].
+#[derive(Debug, Clone)]
+pub struct ReleaseFeatures<'a> {
+    /// Project ID (ULID string).
+    pub project_id: &'a str,
+    /// Server ID (ULID string).
+    pub server_id: &'a str,
+    /// Media kind name (`series`, `movies`, `manga`, ...).
+    pub project_kind: &'a str,
+    /// Lag in hours of the immediately preceding released item.
+    pub prev_lag_hours: Option<f64>,
+    /// Rolling median lag in hours of the last 3 released items.
+    pub prev_med_3_hours: Option<f64>,
+    /// Fraction of roles still unfinished (`0.0..=1.0`).
+    pub remaining_ratio: f64,
+    /// Hours since the most recent role completion on this item.
+    pub time_since_last_role_h: Option<f64>,
+    /// Whether a delay reason is currently set on this item.
+    pub has_delay_reason: bool,
+    /// Number of open/unreleased items on the server.
+    pub server_workload: f64,
+    /// Whether the project participates in a collaboration sync.
+    pub is_collab: bool,
+    /// Progress item number (1-indexed).
+    pub number: u64,
+    /// Scheduled weekday (`0` = Monday .. `6` = Sunday, UTC).
+    pub scheduled_dow: u8,
+    /// Scheduled hour (`0..=23`, UTC).
+    pub scheduled_hour: u8,
+    /// Scheduled month (`1..=12`, UTC).
+    pub scheduled_month: u8,
+    /// Scheduled day of month (`1..=31`, UTC).
+    pub scheduled_day: u8,
+    /// Hours elapsed since `scheduled_at` (0 when not yet due).
+    pub elapsed_hours: f64,
+    /// Remaining unfinished roles as `(role_key, optional_user_id)` pairs for the live floor.
+    pub remaining_roles: &'a [(&'a str, Option<&'a str>)],
+}
+
+/// In-memory representation of a packed `STMP` v2 model artifact.
+#[derive(Debug, Clone)]
+pub struct ReleaseModel {
+    weights: Vec<f64>,
+    residual_q25: f64,
+    residual_q50: f64,
+    residual_q80: f64,
+    global_lag: LogStats,
+    kind_lag: HashMap<String, LogStats>,
+    server_lag: HashMap<String, LogStats>,
+    project_lag: HashMap<String, LogStats>,
+    global_role: HashMap<String, LogStats>,
+    kind_role: HashMap<(String, String), LogStats>,
+    server_role: HashMap<(String, String), LogStats>,
+    project_role: HashMap<(String, String), LogStats>,
+    user_role_offset: HashMap<(String, String), f64>,
+}
+
+struct Cursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn take(&mut self, n: usize, what: &'static str) -> Result<&'a [u8], ModelError> {
+        let end = self.pos.checked_add(n).ok_or(ModelError::Truncated(what))?;
+        let slice = self
+            .buf
+            .get(self.pos..end)
+            .ok_or(ModelError::Truncated(what))?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn read_u8(&mut self, what: &'static str) -> Result<u8, ModelError> {
+        Ok(self.take(1, what)?[0])
+    }
+
+    fn read_u16(&mut self, what: &'static str) -> Result<u16, ModelError> {
+        let b: [u8; 2] = self.take(2, what)?.try_into().unwrap();
+        Ok(u16::from_le_bytes(b))
+    }
+
+    fn read_i16(&mut self, what: &'static str) -> Result<i16, ModelError> {
+        let b: [u8; 2] = self.take(2, what)?.try_into().unwrap();
+        Ok(i16::from_le_bytes(b))
+    }
+
+    fn read_u32(&mut self, what: &'static str) -> Result<u32, ModelError> {
+        let b: [u8; 4] = self.take(4, what)?.try_into().unwrap();
+        Ok(u32::from_le_bytes(b))
+    }
+
+    fn read_f32(&mut self, what: &'static str) -> Result<f64, ModelError> {
+        let b: [u8; 4] = self.take(4, what)?.try_into().unwrap();
+        Ok(f64::from(f32::from_le_bytes(b)))
+    }
+
+    fn read_stat(&mut self) -> Result<Option<LogStats>, ModelError> {
+        let _ = STAT_SIZE;
+        let p50_m = self.read_u16("stat.p50")?;
+        let p80_m = self.read_u16("stat.p80")?;
+        let spread_m = self.read_u16("stat.spread")?;
+        let count = self.read_u16("stat.count")?;
+        if count == 0 {
+            return Ok(None);
+        }
+        Ok(Some(LogStats {
+            p50: f64::from(p50_m) / MILLI_SCALE,
+            p80: f64::from(p80_m) / MILLI_SCALE,
+            spread: f64::from(spread_m) / MILLI_SCALE,
+            count: u32::from(count),
+        }))
+    }
+
+    fn read_str_table(
+        &mut self,
+        count: usize,
+        what: &'static str,
+    ) -> Result<Vec<String>, ModelError> {
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            let len = usize::from(self.read_u8(what)?);
+            let bytes = self.take(len, what)?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| ModelError::InvalidUtf8)?
+                .to_string();
+            out.push(text);
+        }
+        Ok(out)
+    }
+
+    fn read_dense(&mut self, keys: &[String]) -> Result<HashMap<String, LogStats>, ModelError> {
+        let mut map = HashMap::with_capacity(keys.len());
+        for key in keys {
+            if let Some(stat) = self.read_stat()? {
+                map.insert(key.clone(), stat);
+            }
+        }
+        Ok(map)
+    }
+}
+
+fn shrink_val(prior: f64, value: f64, count: u32, strength: f64) -> f64 {
+    let n = f64::from(count);
+    let weight = n / (n + strength);
+    weight * value + (1.0 - weight) * prior
+}
+
+impl ReleaseModel {
+    /// Parse a packed `STMP` v2 binary buffer into memory.
+    pub fn from_stmp(bytes: &[u8]) -> Result<Self, ModelError> {
+        if bytes.len() < HEADER_SIZE {
+            return Err(ModelError::Truncated("header"));
+        }
+        let mut cur = Cursor::new(bytes);
+        let magic = cur.take(4, "magic")?;
+        if magic != STMP_MAGIC {
+            return Err(ModelError::InvalidMagic);
+        }
+        let version = cur.read_u16("version")?;
+        if version != STMP_VERSION {
+            return Err(ModelError::UnsupportedVersion(version));
+        }
+        let _flags = cur.read_u16("flags")?;
+        let n_weights = usize::from(cur.read_u16("n_weights")?);
+        let n_kinds = usize::from(cur.read_u16("n_kinds")?);
+        let n_roles = usize::from(cur.read_u16("n_roles")?);
+        let _reserved = cur.read_u16("reserved")?;
+        let n_servers = cur.read_u32("n_servers")? as usize;
+        let n_projects = cur.read_u32("n_projects")? as usize;
+        let n_users = cur.read_u32("n_users")? as usize;
+        let global_count = cur.read_u32("global_count")?;
+
+        let global_p50 = cur.read_f32("global_p50")?;
+        let global_p80 = cur.read_f32("global_p80")?;
+        let global_spread = cur.read_f32("global_spread")?;
+        let residual_q25 = cur.read_f32("residual_q25")?;
+        let residual_q50 = cur.read_f32("residual_q50")?;
+        let residual_q80 = cur.read_f32("residual_q80")?;
+        let mut weights = Vec::with_capacity(n_weights);
+        for _ in 0..n_weights {
+            weights.push(cur.read_f32("weight")?);
+        }
+
+        let kinds = cur.read_str_table(n_kinds, "kinds")?;
+        let roles = cur.read_str_table(n_roles, "roles")?;
+        let servers = cur.read_str_table(n_servers, "servers")?;
+        let projects = cur.read_str_table(n_projects, "projects")?;
+        let users = cur.read_str_table(n_users, "users")?;
+
+        let kind_lag = cur.read_dense(&kinds)?;
+        let server_lag = cur.read_dense(&servers)?;
+        let project_lag = cur.read_dense(&projects)?;
+        let global_role = cur.read_dense(&roles)?;
+
+        let n_kind_role = cur.read_u32("kind_role_count")? as usize;
+        let mut kind_role = HashMap::with_capacity(n_kind_role);
+        for _ in 0..n_kind_role {
+            let k_id = usize::from(cur.read_u16("kind_role.kind_id")?);
+            let r_id = usize::from(cur.read_u16("kind_role.role_id")?);
+            let stat = cur.read_stat()?;
+            let k = kinds
+                .get(k_id)
+                .ok_or(ModelError::InvalidIndex("kind_role.kind_id"))?;
+            let r = roles
+                .get(r_id)
+                .ok_or(ModelError::InvalidIndex("kind_role.role_id"))?;
+            if let Some(stat) = stat {
+                kind_role.insert((k.clone(), r.clone()), stat);
+            }
+        }
+
+        let n_server_role = cur.read_u32("server_role_count")? as usize;
+        let mut server_role = HashMap::with_capacity(n_server_role);
+        for _ in 0..n_server_role {
+            let s_id = cur.read_u32("server_role.server_id")? as usize;
+            let r_id = usize::from(cur.read_u16("server_role.role_id")?);
+            let stat = cur.read_stat()?;
+            let s = servers
+                .get(s_id)
+                .ok_or(ModelError::InvalidIndex("server_role.server_id"))?;
+            let r = roles
+                .get(r_id)
+                .ok_or(ModelError::InvalidIndex("server_role.role_id"))?;
+            if let Some(stat) = stat {
+                server_role.insert((s.clone(), r.clone()), stat);
+            }
+        }
+
+        let n_project_role = cur.read_u32("project_role_count")? as usize;
+        let mut project_role = HashMap::with_capacity(n_project_role);
+        for _ in 0..n_project_role {
+            let p_id = cur.read_u32("project_role.project_id")? as usize;
+            let r_id = usize::from(cur.read_u16("project_role.role_id")?);
+            let stat = cur.read_stat()?;
+            let p = projects
+                .get(p_id)
+                .ok_or(ModelError::InvalidIndex("project_role.project_id"))?;
+            let r = roles
+                .get(r_id)
+                .ok_or(ModelError::InvalidIndex("project_role.role_id"))?;
+            if let Some(stat) = stat {
+                project_role.insert((p.clone(), r.clone()), stat);
+            }
+        }
+
+        let n_user_offset = cur.read_u32("user_role_offset_count")? as usize;
+        let mut user_role_offset = HashMap::with_capacity(n_user_offset);
+        for _ in 0..n_user_offset {
+            let u_id = cur.read_u32("user_role_offset.user_id")? as usize;
+            let r_id = usize::from(cur.read_u16("user_role_offset.role_id")?);
+            let off_m = cur.read_i16("user_role_offset.offset")?;
+            let u = users
+                .get(u_id)
+                .ok_or(ModelError::InvalidIndex("user_role_offset.user_id"))?;
+            let r = roles
+                .get(r_id)
+                .ok_or(ModelError::InvalidIndex("user_role_offset.role_id"))?;
+            user_role_offset.insert((u.clone(), r.clone()), f64::from(off_m) / MILLI_SCALE);
+        }
+
+        if cur.pos != bytes.len() {
+            return Err(ModelError::TrailingBytes(bytes.len() - cur.pos));
+        }
+
+        Ok(Self {
+            weights,
+            residual_q25,
+            residual_q50,
+            residual_q80,
+            global_lag: LogStats {
+                p50: global_p50,
+                p80: global_p80,
+                spread: global_spread,
+                count: global_count,
+            },
+            kind_lag,
+            server_lag,
+            project_lag,
+            global_role,
+            kind_role,
+            server_role,
+            project_role,
+            user_role_offset,
+        })
+    }
+
+    /// Number of projects stored in the model.
+    pub fn project_count(&self) -> usize {
+        self.project_lag.len()
+    }
+
+    /// Number of training release samples represented by the global bucket.
+    pub fn sample_count(&self) -> u32 {
+        self.global_lag.count
+    }
+
+    fn base_log_lag(
+        &self,
+        project_id: &str,
+        server_id: &str,
+        kind: &str,
+    ) -> (f64, f64, &'static str) {
+        let mut est = self.global_lag.p50;
+        let mut spread = self.global_lag.spread.max(MIN_SPREAD);
+        let mut source = "global";
+
+        if let Some(stat) = self.kind_lag.get(kind) {
+            est = shrink_val(est, stat.p50, stat.count, SHRINK_KIND);
+            spread = shrink_val(spread, stat.spread, stat.count, SHRINK_KIND);
+            if stat.count >= 3 {
+                source = "kind";
+            }
+        }
+        if let Some(stat) = self.server_lag.get(server_id) {
+            est = shrink_val(est, stat.p50, stat.count, SHRINK_SERVER);
+            spread = shrink_val(spread, stat.spread, stat.count, SHRINK_SERVER);
+            if stat.count >= 3 {
+                source = "server";
+            }
+        }
+        if let Some(stat) = self.project_lag.get(project_id) {
+            est = shrink_val(est, stat.p50, stat.count, SHRINK_PROJECT);
+            spread = shrink_val(spread, stat.spread, stat.count, SHRINK_PROJECT);
+            if stat.count >= 3 {
+                source = "project";
+            }
+        }
+        (est, spread.max(MIN_SPREAD), source)
+    }
+
+    /// Estimate how long a single role typically takes (in hours).
+    pub fn predict_role_duration(
+        &self,
+        role: &str,
+        project_id: &str,
+        server_id: &str,
+        project_kind: &str,
+        user_id: Option<&str>,
+    ) -> RoleEstimate {
+        let mut p50 = self.global_lag.p50 - 1.5;
+        let mut p80 = self.global_lag.p80 - 1.3;
+        let mut source = "fallback";
+
+        if let Some(stat) = self.global_role.get(role) {
+            p50 = stat.p50;
+            p80 = stat.p80;
+            source = "global";
+        }
+        if let Some(stat) = self
+            .kind_role
+            .get(&(project_kind.to_string(), role.to_string()))
+        {
+            p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_KIND);
+            p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_KIND);
+            if stat.count >= 3 {
+                source = "kind";
+            }
+        }
+        if let Some(stat) = self
+            .server_role
+            .get(&(server_id.to_string(), role.to_string()))
+        {
+            p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_SERVER);
+            p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_SERVER);
+            if stat.count >= 3 {
+                source = "server";
+            }
+        }
+        if let Some(stat) = self
+            .project_role
+            .get(&(project_id.to_string(), role.to_string()))
+        {
+            p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_PROJECT);
+            p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_PROJECT);
+            if stat.count >= 3 {
+                source = "project";
+            }
+        }
+        if let Some(uid) = user_id
+            && let Some(offset) = self
+                .user_role_offset
+                .get(&(uid.to_string(), role.to_string()))
+        {
+            p50 += offset;
+            p80 += offset;
+        }
+
+        let p50_hours = p50.max(0.0).exp_m1().max(0.05);
+        let p80_hours = p80.max(0.0).exp_m1().max(p50_hours);
+        RoleEstimate {
+            p50_hours,
+            p80_hours,
+            source,
+        }
+    }
+
+    /// Predict release lag quantiles (`p25`, `p50`, `p80` in hours from `scheduled_at`).
+    pub fn predict_release_lag(&self, f: &ReleaseFeatures<'_>) -> ReleasePrediction {
+        let (base, spread, source) = self.base_log_lag(f.project_id, f.server_id, f.project_kind);
+
+        let has_prev = f.prev_lag_hours.is_some_and(|v| v.is_finite() && v >= 0.0);
+        let prev_log = if has_prev {
+            f.prev_lag_hours.unwrap().ln_1p()
+        } else {
+            0.0
+        };
+        let has_med3 = f
+            .prev_med_3_hours
+            .is_some_and(|v| v.is_finite() && v >= 0.0);
+        let med3_log = if has_med3 {
+            f.prev_med_3_hours.unwrap().ln_1p()
+        } else {
+            prev_log
+        };
+        let trend = if has_prev && has_med3 {
+            (prev_log - med3_log).clamp(-2.0, 2.0)
+        } else {
+            0.0
+        };
+
+        let has_since = f
+            .time_since_last_role_h
+            .is_some_and(|v| v.is_finite() && v >= 0.0);
+        let log_since = if has_since {
+            f.time_since_last_role_h.unwrap().ln_1p()
+        } else {
+            0.0
+        };
+
+        let is_season_start =
+            f64::from(matches!(f.scheduled_month, 1 | 4 | 7 | 10) && f.scheduled_day <= 21);
+        let dow_angle = std::f64::consts::TAU * f64::from(f.scheduled_dow % 7) / 7.0;
+        let hour_angle = std::f64::consts::TAU * f64::from(f.scheduled_hour % 24) / 24.0;
+
+        let features = [
+            1.0,
+            f64::from(has_prev),
+            prev_log,
+            med3_log,
+            trend,
+            f.remaining_ratio.clamp(0.0, 1.0),
+            f64::from(has_since),
+            log_since,
+            f64::from(f.has_delay_reason),
+            f.server_workload.max(0.0).ln_1p(),
+            f64::from(f.is_collab),
+            f64::from(f.number == 1),
+            is_season_start,
+            dow_angle.sin(),
+            dow_angle.cos(),
+            hour_angle.sin(),
+            hour_angle.cos(),
+        ];
+
+        let lin: f64 = self.weights.iter().zip(features).map(|(w, x)| w * x).sum();
+        let center = base + LINEAR_SCALE * lin;
+
+        let mut p25 = (center + spread * self.residual_q25).max(0.0).exp_m1();
+        let mut p50 = (center + spread * self.residual_q50).max(0.0).exp_m1();
+        let mut p80 = (center + spread * self.residual_q80).max(0.0).exp_m1();
+
+        if !f.remaining_roles.is_empty() && f.elapsed_hours > 0.0 {
+            let mut rem_50 = 0.0;
+            let mut rem_80 = 0.0;
+            for &(role_key, uid) in f.remaining_roles {
+                let est = self.predict_role_duration(
+                    role_key,
+                    f.project_id,
+                    f.server_id,
+                    f.project_kind,
+                    uid,
+                );
+                rem_50 += est.p50_hours;
+                rem_80 += est.p80_hours;
+            }
+            p25 = p25.max(f.elapsed_hours + rem_50 * 0.65);
+            p50 = p50.max(f.elapsed_hours + rem_50);
+            p80 = p80.max(f.elapsed_hours + rem_80);
+        }
+
+        p25 = p25.min(p50);
+        p80 = p80.max(p50);
+        ReleasePrediction {
+            p25_hours: p25,
+            p50_hours: p50,
+            p80_hours: p80,
+            source,
+        }
+    }
+}
+
+/// Thread-safe, hot-reloadable container for the active [`ReleaseModel`].
+#[derive(Debug, Default)]
+pub struct PredictorHolder {
+    inner: RwLock<Option<Arc<ReleaseModel>>>,
+}
+
+impl PredictorHolder {
+    /// Get a cheap snapshot of the currently loaded model, if any.
+    pub fn get(&self) -> Option<Arc<ReleaseModel>> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Atomically replace (or clear) the active model.
+    pub fn set(&self, model: Option<ReleaseModel>) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        *guard = model.map(Arc::new);
+    }
+}
+
+/// Shared handle placed in GraphQL context and passed to the file watcher task.
+pub type SharedPredictor = Arc<PredictorHolder>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_minimal_stmp() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(STMP_MAGIC);
+        out.extend_from_slice(&STMP_VERSION.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&17u16.to_le_bytes()); // n_weights
+        out.extend_from_slice(&1u16.to_le_bytes()); // n_kinds
+        out.extend_from_slice(&1u16.to_le_bytes()); // n_roles
+        out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        out.extend_from_slice(&0u32.to_le_bytes()); // n_servers
+        out.extend_from_slice(&0u32.to_le_bytes()); // n_projects
+        out.extend_from_slice(&0u32.to_le_bytes()); // n_users
+        out.extend_from_slice(&50u32.to_le_bytes()); // global_count
+
+        // global_p50=3.0, global_p80=3.8, global_spread=0.5, q25=-0.5, q50=0.0, q80=0.7
+        for v in [3.0f32, 3.8, 0.5, -0.5, 0.0, 0.7] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        // 17 weights (only has_delay_reason at idx 8 = 0.5)
+        for i in 0..17 {
+            let w: f32 = if i == 8 { 0.5 } else { 0.0 };
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+
+        // String dicts: kinds=["series"], roles=["QC"]
+        out.push(6);
+        out.extend_from_slice(b"series");
+        out.push(2);
+        out.extend_from_slice(b"QC");
+
+        // Dense kind_lag["series"] = (3000, 3800, 500, 50)
+        for v in [3000u16, 3800, 500, 50] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        // Dense global_role["QC"] = (1500, 2000, 300, 40)
+        for v in [1500u16, 2000, 300, 40] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+
+        // 4 sparse tables, all empty
+        for _ in 0..4 {
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn parses_stmp_v2_and_predicts_with_live_floor() {
+        let model = ReleaseModel::from_stmp(&build_minimal_stmp()).unwrap();
+        assert_eq!(model.sample_count(), 50);
+
+        let role = model.predict_role_duration("QC", "p", "s", "series", None);
+        assert_eq!(role.source, "global");
+        assert!((role.p50_hours - 1.5f64.exp_m1()).abs() < 0.01);
+
+        let base = model.predict_release_lag(&ReleaseFeatures {
+            project_id: "p",
+            server_id: "s",
+            project_kind: "series",
+            prev_lag_hours: None,
+            prev_med_3_hours: None,
+            remaining_ratio: 1.0,
+            time_since_last_role_h: None,
+            has_delay_reason: false,
+            server_workload: 1.0,
+            is_collab: false,
+            number: 2,
+            scheduled_dow: 0,
+            scheduled_hour: 12,
+            scheduled_month: 2,
+            scheduled_day: 10,
+            elapsed_hours: 0.0,
+            remaining_roles: &[],
+        });
+        assert_eq!(base.source, "kind");
+        assert!(base.p25_hours <= base.p50_hours && base.p50_hours <= base.p80_hours);
+
+        let delayed = model.predict_release_lag(&ReleaseFeatures {
+            project_id: "p",
+            server_id: "s",
+            project_kind: "series",
+            prev_lag_hours: None,
+            prev_med_3_hours: None,
+            remaining_ratio: 1.0,
+            time_since_last_role_h: None,
+            has_delay_reason: true,
+            server_workload: 1.0,
+            is_collab: false,
+            number: 2,
+            scheduled_dow: 0,
+            scheduled_hour: 12,
+            scheduled_month: 2,
+            scheduled_day: 10,
+            elapsed_hours: 0.0,
+            remaining_roles: &[],
+        });
+        assert!(delayed.p50_hours > base.p50_hours);
+
+        // Live floor pushes predictions above elapsed + remaining QC duration
+        let live = model.predict_release_lag(&ReleaseFeatures {
+            project_id: "p",
+            server_id: "s",
+            project_kind: "series",
+            prev_lag_hours: None,
+            prev_med_3_hours: None,
+            remaining_ratio: 1.0 / 7.0,
+            time_since_last_role_h: None,
+            has_delay_reason: false,
+            server_workload: 1.0,
+            is_collab: false,
+            number: 2,
+            scheduled_dow: 0,
+            scheduled_hour: 12,
+            scheduled_month: 2,
+            scheduled_day: 10,
+            elapsed_hours: 100.0,
+            remaining_roles: &[("QC", None)],
+        });
+        assert!(live.p50_hours >= 100.0 + role.p50_hours - 0.001);
+        assert!(live.p80_hours >= 100.0 + role.p80_hours - 0.001);
+    }
+
+    #[test]
+    fn rejects_bad_stmp_buffers() {
+        assert_eq!(
+            ReleaseModel::from_stmp(b"tiny").unwrap_err(),
+            ModelError::Truncated("header")
+        );
+        let mut bad = build_minimal_stmp();
+        bad[0] = b'X';
+        assert_eq!(
+            ReleaseModel::from_stmp(&bad).unwrap_err(),
+            ModelError::InvalidMagic
+        );
+        let mut bad_ver = build_minimal_stmp();
+        bad_ver[4] = 99;
+        assert_eq!(
+            ReleaseModel::from_stmp(&bad_ver).unwrap_err(),
+            ModelError::UnsupportedVersion(99)
+        );
+        let mut extra = build_minimal_stmp();
+        extra.push(0);
+        assert_eq!(
+            ReleaseModel::from_stmp(&extra).unwrap_err(),
+            ModelError::TrailingBytes(1)
+        );
+    }
+
+    #[test]
+    fn holder_swaps_atomically() {
+        let holder = PredictorHolder::default();
+        assert!(holder.get().is_none());
+        let model = ReleaseModel::from_stmp(&build_minimal_stmp()).unwrap();
+        holder.set(Some(model));
+        assert_eq!(holder.get().unwrap().sample_count(), 50);
+        holder.set(None);
+        assert!(holder.get().is_none());
+    }
+}

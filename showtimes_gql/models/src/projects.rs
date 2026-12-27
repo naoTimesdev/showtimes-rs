@@ -70,6 +70,32 @@ pub enum ProjectStatusGQL {
     Archived,
 }
 
+/// Predicted release time range for an unreleased progress item
+#[derive(SimpleObject, Clone)]
+#[graphql(name = "ReleasePredictionGQL", rename_fields = "camelCase")]
+pub struct ReleasePredictionGQL {
+    /// Optimistic predicted release time (25th percentile)
+    pub p25: DateTimeGQL,
+    /// Median predicted release time (50th percentile)
+    pub p50: DateTimeGQL,
+    /// Conservative predicted release time (80th percentile)
+    pub p80: DateTimeGQL,
+    /// Estimate scope that backed this prediction (`project`, `server`, `kind`, or `global`)
+    pub source: String,
+}
+
+/// Estimated time a single role usually takes (in hours)
+#[derive(SimpleObject, Clone)]
+#[graphql(name = "RoleDurationEstimateGQL", rename_fields = "camelCase")]
+pub struct RoleDurationEstimateGQL {
+    /// Median duration in hours
+    pub p50_hours: f64,
+    /// Conservative duration in hours (80th percentile)
+    pub p80_hours: f64,
+    /// Estimate scope that backed this estimate (`project`, `server`, `kind`, `global`, or `fallback`)
+    pub source: String,
+}
+
 /// The project poster information
 #[derive(SimpleObject)]
 #[graphql(name = "PosterGQL")]
@@ -458,6 +484,145 @@ impl ProjectGQL {
         }
     }
 
+    /// Predicted release time range for an unreleased progress item
+    ///
+    /// Returns `null` when no prediction model is configured, the item is already released,
+    /// or the item has no scheduled time.
+    #[graphql(name = "predictedRelease")]
+    async fn predicted_release(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        #[graphql(desc = "Progress item number (defaults to the first unreleased item)")]
+        number: Option<u64>,
+    ) -> async_graphql::Result<Option<ReleasePredictionGQL>> {
+        let Some(model) = ctx
+            .data_opt::<showtimes_predictor::SharedPredictor>()
+            .and_then(|h| h.get())
+        else {
+            return Ok(None);
+        };
+
+        let mut sorted: Vec<&showtimes_db::m::ProjectProgress> = self.progress.iter().collect();
+        sorted.sort_by_key(|p| p.number);
+        let item = match number {
+            Some(num) => sorted.iter().copied().find(|p| p.number == num),
+            None => sorted.iter().copied().find(|p| !p.finished),
+        };
+        let Some(item) = item.filter(|p| !p.finished) else {
+            return Ok(None);
+        };
+        let Some(scheduled_at) = item.scheduled_at else {
+            return Ok(None);
+        };
+
+        let project_id = self.id.to_string();
+        let server_id = self.creator.to_string();
+        let kind = project_type_key(self.kind);
+
+        let user_by_role: std::collections::HashMap<&str, String> = self
+            .assignees
+            .iter()
+            .filter_map(|a| Some((a.key(), a.actor()?.to_string())))
+            .collect();
+        let remaining_roles: Vec<(&str, Option<&str>)> = item
+            .statuses
+            .iter()
+            .filter(|s| !s.finished())
+            .map(|s| {
+                let uid = user_by_role.get(s.key()).map(String::as_str);
+                (s.key(), uid)
+            })
+            .collect();
+        let total_roles = item.statuses.len().max(1);
+        let remaining_ratio = remaining_roles.len() as f64 / total_roles as f64;
+
+        let is_collab = if let Ok(loader) = ctx.data::<DataLoader<ServerSyncLoader>>() {
+            loader
+                .load_one(ServerSyncIds::new(self.creator, self.id))
+                .await?
+                .is_some()
+        } else {
+            false
+        };
+
+        let now = jiff::Timestamp::now();
+        let elapsed_hours = ((now.as_second() - scheduled_at.as_second()).max(0) as f64) / 3600.0;
+        let dt = jiff::tz::TimeZone::UTC.to_datetime(scheduled_at);
+        let pred = model.predict_release_lag(&showtimes_predictor::ReleaseFeatures {
+            project_id: &project_id,
+            server_id: &server_id,
+            project_kind: kind,
+            prev_lag_hours: None,
+            prev_med_3_hours: None,
+            remaining_ratio,
+            time_since_last_role_h: None,
+            has_delay_reason: item.delay_reason.is_some(),
+            server_workload: 1.0,
+            is_collab,
+            number: item.number,
+            scheduled_dow: dt.weekday().to_monday_zero_offset() as u8,
+            scheduled_hour: dt.hour() as u8,
+            scheduled_month: dt.month() as u8,
+            scheduled_day: dt.day() as u8,
+            elapsed_hours,
+            remaining_roles: &remaining_roles,
+        });
+
+        let add_hours = |h: f64| {
+            let secs = (h * 3600.0).round() as i64;
+            let ts = scheduled_at
+                .checked_add(jiff::SignedDuration::from_secs(secs))
+                .unwrap_or(scheduled_at);
+            DateTimeGQL::from(ts)
+        };
+        Ok(Some(ReleasePredictionGQL {
+            p25: add_hours(pred.p25_hours),
+            p50: add_hours(pred.p50_hours),
+            p80: add_hours(pred.p80_hours),
+            source: pred.source.to_string(),
+        }))
+    }
+
+    /// Estimated time a single role on this project usually takes
+    ///
+    /// Returns `null` when no prediction model is configured or the role is not on this project.
+    #[graphql(name = "estimatedRoleDuration")]
+    async fn estimated_role_duration(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        #[graphql(desc = "Role key (e.g. `TL`, `TLC`, `QC`)")] role: String,
+    ) -> Option<RoleDurationEstimateGQL> {
+        let model = ctx
+            .data_opt::<showtimes_predictor::SharedPredictor>()
+            .and_then(|h| h.get())?;
+        let key = role.trim().to_ascii_uppercase();
+        if !self
+            .roles
+            .iter()
+            .any(|r| r.key().eq_ignore_ascii_case(&key))
+        {
+            return None;
+        }
+        let user_id = self
+            .assignees
+            .iter()
+            .find(|a| a.key().eq_ignore_ascii_case(&key))
+            .and_then(|a| a.actor())
+            .map(|id| id.to_string());
+        let est = model.predict_role_duration(
+            &key,
+            &self.id.to_string(),
+            &self.creator.to_string(),
+            project_type_key(self.kind),
+            user_id.as_deref(),
+        );
+        Some(RoleDurationEstimateGQL {
+            p50_hours: est.p50_hours,
+            p80_hours: est.p80_hours,
+            source: est.source.to_string(),
+        })
+    }
+
     /// The project creation date
     async fn created(&self) -> DateTimeGQL {
         self.created.into()
@@ -606,6 +771,21 @@ impl ProjectGQL {
     pub fn with_disable_collaboration_fetch(mut self) -> Self {
         self.disable_collaboration_fetch = true;
         self
+    }
+}
+
+fn project_type_key(kind: showtimes_db::m::ProjectType) -> &'static str {
+    use showtimes_db::m::ProjectType;
+    match kind {
+        ProjectType::Movies => "movies",
+        ProjectType::Series => "series",
+        ProjectType::OVAs => "ova",
+        ProjectType::Books => "books",
+        ProjectType::Manga => "manga",
+        ProjectType::LightNovel => "light_novel",
+        ProjectType::Games => "games",
+        ProjectType::VisualNovel => "visual_novel",
+        ProjectType::Unknown => "unknown",
     }
 }
 

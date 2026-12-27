@@ -208,6 +208,16 @@ pub struct RSS {
     pub premium_limit: Option<u32>,
 }
 
+/// Release-time and per-role duration predictor configuration
+#[derive(Debug, Clone, Deserialize)]
+pub struct Predictor {
+    /// Path to a packed model file, watched for changes and reloaded automatically
+    pub model_path: String,
+    /// How often to check the model file for changes, in seconds (default: 30)
+    #[serde(default)]
+    pub watch_interval: Option<u64>,
+}
+
 /// The full configuration for Showtimes
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -255,6 +265,9 @@ pub struct Config {
     pub jwt: JwtSession,
     /// RSS configuration
     pub rss: RSS,
+    /// Optional release-time predictor configuration
+    #[serde(default)]
+    pub predictor: Option<Predictor>,
 }
 
 /// This macro wraps [`ConfigVerifyError`] and the error item &str into a String
@@ -496,6 +509,21 @@ impl Config {
                 return Err(
                     ConfigVerifyError::MinimumAmount("Premium RSS limit".to_string(), 1).into(),
                 );
+            }
+        }
+
+        if let Some(predictor) = &self.predictor {
+            if predictor.model_path.trim().is_empty() {
+                bail_verify!(Required, "Predictor model_path");
+            }
+            if let Some(interval) = predictor.watch_interval
+                && interval < 1
+            {
+                return Err(ConfigVerifyError::MinimumAmount(
+                    "Predictor watch_interval".to_string(),
+                    1,
+                )
+                .into());
             }
         }
 
