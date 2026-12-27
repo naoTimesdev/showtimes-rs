@@ -877,33 +877,38 @@ async fn a_placeholder_is_merged_right_away(db: DatabaseShared) {
     api.save(&mut placeholder).await;
 
     // Both are in the first server, only the placeholder is in the second
-    let [first_project, second_project] =
-        [1, 2].map(|_| showtimes_shared::ulid_serializer::default());
-    let member = |id, privilege, extras: &[Ulid]| {
-        let mut member = ServerUser::new(id, privilege);
-        member.extras = extras.to_vec();
-        member
-    };
     let both = api
         .server(vec![
-            member(id, UserPrivilege::ProjectManager, &[first_project]),
-            member(
-                placeholder.id,
-                UserPrivilege::Admin,
-                &[first_project, second_project],
-            ),
+            ServerUser::new(id, UserPrivilege::ProjectManager),
+            ServerUser::new(placeholder.id, UserPrivilege::Admin),
         ])
         .await;
     let only = api
-        .server(vec![member(placeholder.id, UserPrivilege::Owner, &[])])
+        .server(vec![ServerUser::new(placeholder.id, UserPrivilege::Owner)])
         .await;
+    let make_project = async |server_id, title: &str| {
+        let kind = ProjectType::Series;
+        let roles = kind.kind().default_roles();
+        let mut p =
+            Project::new_with_poster_roles(title, kind, server_id, Poster::default(), roles)
+                .unwrap();
+        let mut conn = api.db.acquire().await.unwrap();
+        projects::save(&mut conn, &mut p).await.unwrap();
+        p
+    };
+    let first_project = make_project(both.id, "First").await.id;
+    let second_project = make_project(both.id, "Second").await.id;
+    let mut both = both;
+    both.owners[0].extras = vec![first_project];
+    both.owners[1].extras = vec![first_project, second_project];
+    let mut conn = api.db.acquire().await.unwrap();
+    servers::save(&mut conn, &mut both).await.unwrap();
     let kind = ProjectType::Series;
     let roles = kind.kind().default_roles();
     let mut project =
         Project::new_with_poster_roles("A project", kind, only.id, Poster::default(), roles)
             .unwrap();
     project.assignees[0].set_actor(Some(placeholder.id));
-    let mut conn = api.db.acquire().await.unwrap();
     projects::save(&mut conn, &mut project).await.unwrap();
     drop(conn);
 
@@ -1033,6 +1038,50 @@ async fn log_in_with_a_passkey(db: DatabaseShared) {
     assert_eq!(api.run(Some(&other), &remove).await, Err(1026));
     api.run(Some(&session), &remove).await.unwrap();
     assert_eq!(api.login_passkey(&mut device).await, Err(1026));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn passkey_only_signup_works_and_prevents_lockout(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let mut device = Device::new();
+
+    let start = r#"mutation { startPasskeySignup(input: { username: "passkey-user", email: "pk@example.com", locale: "en" }) { token options } }"#;
+    let started = api.run(None, start).await.unwrap();
+    let answer = device.create(&started["options"]);
+    let finish = "mutation($token: String!, $credential: JSON!) {
+        finishPasskeySignup(token: $token, credential: $credential, name: \"Laptop\") {
+            token user { id username email hasPassword passkeys { id name } }
+        }
+    }";
+    let created = api
+        .run_with(
+            None,
+            finish,
+            json!({ "token": started["token"], "credential": answer }),
+        )
+        .await
+        .unwrap();
+    let (user_id, session) = login_result(created.clone());
+    assert_eq!(created["user"]["username"], json!("passkey-user"));
+    assert_eq!(created["user"]["email"], json!("pk@example.com"));
+    assert_eq!(created["user"]["hasPassword"], json!(false));
+    let passkey_id = created["user"]["passkeys"][0]["id"].as_str().unwrap();
+
+    // Can log in with the new passkey
+    assert_eq!(api.login_passkey(&mut device).await.unwrap().0, user_id);
+
+    // Cannot remove the last passkey when there is no password or Discord
+    let remove = format!(r#"mutation {{ removePasskey(id: "{passkey_id}") {{ success }} }}"#);
+    assert_eq!(api.run(Some(&session), &remove).await, Err(103));
+
+    // Adding a second passkey lets the first one be removed
+    let mut second_device = Device::new();
+    let second = api.add_passkey(&session, &mut second_device).await;
+    assert_ne!(second["id"], json!(passkey_id));
+    api.run(Some(&session), &remove).await.unwrap();
+
+    // Duplicate email is refused when starting passkey signup
+    assert_eq!(api.run(None, start).await, Err(1002));
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

@@ -832,7 +832,7 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
         poster_color: None,
         status: None,
         sync_metadata: false,
-        progress: Some(episodes),
+        progress: Some(items),
     } = input
     else {
         return false;
@@ -842,7 +842,7 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
         assignees.any(|assignee| assignee.key() == key && assignee.actor() == Some(user))
     };
 
-    episodes.iter().all(|episode| {
+    items.iter().all(|item| {
         let ProjectProgressUpdateInputGQL {
             number: _,
             finished,
@@ -853,7 +853,7 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
             release_url,
             statuses,
             silent: _,
-        } = episode
+        } = item
         else {
             return false;
         };
@@ -1669,12 +1669,12 @@ pub async fn mutate_projects_update(
 
     let mut events = events_by(user);
     let batch = ulid_serializer::default();
-    let silent_episodes: Vec<u64> = input
+    let silent_items: Vec<u64> = input
         .progress
         .iter()
         .flatten()
-        .filter(|episode| episode.silent)
-        .map(|episode| episode.number)
+        .filter(|item| item.silent)
+        .map(|item| item.number)
         .collect();
     for project in &mut locked {
         let is_main = project.id == *id;
@@ -1692,7 +1692,7 @@ pub async fn mutate_projects_update(
         let silent = !is_main && project.status == ProjectStatus::Archived;
         save_changes(&mut tx, &mut events, batch, &old, project, |change| {
             let number = change.number();
-            silent || number.is_some_and(|number| silent_episodes.contains(&number))
+            silent || number.is_some_and(|number| silent_items.contains(&number))
         })
         .await?;
         if is_main && (poster.is_some() || old.poster.color != project.poster.color) {

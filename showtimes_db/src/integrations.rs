@@ -4,7 +4,10 @@ use showtimes_shared::ulid_to_uuid;
 use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
 
-use crate::{convert::enum_text, m::IntegrationId};
+use crate::{
+    convert::enum_text,
+    m::{IntegrationId, IntegrationType},
+};
 
 /// Which table owns a link to `integrations`
 #[derive(Debug, Clone, Copy)]
@@ -110,6 +113,58 @@ pub async fn delete_lonely(db: impl PgExecutor<'_>) -> sqlx::Result<()> {
           AND NOT EXISTS (SELECT 1 FROM project_integrations p WHERE p.integration_id = i.id)
           AND NOT EXISTS (SELECT 1 FROM rss_feed_integrations r WHERE r.integration_id = i.id)",
     )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Return cached non-secret metadata for an integration if it is present and newer than `max_age`
+pub async fn get_cached_metadata(
+    db: impl PgExecutor<'_>,
+    kind: IntegrationType,
+    external_id: &str,
+    max_age: jiff::SignedDuration,
+) -> sqlx::Result<Option<serde_json::Value>> {
+    let cutoff = jiff_sqlx::Timestamp::from(
+        jiff::Timestamp::now()
+            .checked_sub(max_age)
+            .unwrap_or(jiff::Timestamp::MIN),
+    );
+    let metadata: Option<sqlx::types::Json<serde_json::Value>> = sqlx::query_scalar(
+        "SELECT metadata FROM integrations
+        WHERE kind = $1 AND external_id = $2
+          AND metadata <> '{}'::jsonb
+          AND updated >= $3",
+    )
+    .bind(enum_text(&kind)?)
+    .bind(external_id)
+    .bind(cutoff)
+    .fetch_optional(db)
+    .await?;
+    Ok(metadata.map(|json| json.0))
+}
+
+/// Store shared non-secret metadata for an integration and refresh its cache timestamp
+pub async fn set_metadata(
+    db: impl PgExecutor<'_>,
+    kind: IntegrationType,
+    external_id: &str,
+    metadata: &serde_json::Value,
+) -> sqlx::Result<()> {
+    let now = jiff_sqlx::Timestamp::from(jiff::Timestamp::now());
+    let id = ulid_to_uuid(showtimes_shared::ulid_serializer::default());
+    sqlx::query(
+        "INSERT INTO integrations (id, kind, external_id, metadata, created, updated)
+        VALUES ($1, $2, $3, $4, $5, $5)
+        ON CONFLICT (kind, external_id) DO UPDATE SET
+            metadata = excluded.metadata,
+            updated = excluded.updated",
+    )
+    .bind(id)
+    .bind(enum_text(&kind)?)
+    .bind(external_id)
+    .bind(sqlx::types::Json(metadata))
+    .bind(now)
     .execute(db)
     .await?;
     Ok(())

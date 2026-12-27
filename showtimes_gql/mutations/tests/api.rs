@@ -167,9 +167,9 @@ impl Api {
     }
 }
 
-fn set_progress(project: &Project, episode: &str) -> String {
+fn set_progress(project: &Project, item: &str) -> String {
     format!(
-        r#"mutation {{ updateProject(id: "{}", input: {{ progress: [{{ {episode} }}] }}) {{ id }} }}"#,
+        r#"mutation {{ updateProject(id: "{}", input: {{ progress: [{{ {item} }}] }}) {{ id }} }}"#,
         project.id
     )
 }
@@ -471,15 +471,15 @@ async fn each_change_is_its_own_event(db: DatabaseShared) {
     );
     api.run(&owner, &staff).await.unwrap();
     // A role that was just added can be marked too
-    let episode = set_progress(
+    let item = set_progress(
         &project,
         r#"number: 1, silent: true, finished: true, delayReason: "Busy",
         scheduledAt: "1970-01-02T00:00:00Z",
         statuses: [{ role: "TL", finished: true }, { role: "NEW", finished: true }]"#,
     );
-    api.run(&owner, &episode).await.unwrap();
+    api.run(&owner, &item).await.unwrap();
     // Nothing is different the second time
-    api.run(&owner, &episode).await.unwrap();
+    api.run(&owner, &item).await.unwrap();
     for query in [
         set_progress(&project, "number: 1, unsetDelay: true"),
         format!(
@@ -599,7 +599,7 @@ async fn shared_changes_are_one_batch_and_quiet_in_an_archive(db: DatabaseShared
 async fn a_release_can_have_a_link(db: DatabaseShared) {
     let api = Api::new(db);
     let [(owner, project), (_, other)] = api.collaboration().await;
-    let run = async |episode: &str| api.run(&owner, &set_progress(&project, episode)).await;
+    let run = async |item: &str| api.run(&owner, &set_progress(&project, item)).await;
     let link = async |project| api.reload(project).await.progress[0].release_url.clone();
 
     // Nothing to find yet
@@ -870,7 +870,7 @@ async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
         .await
         .unwrap();
 
-    for (user, episode) in [
+    for (user, item) in [
         // Not their role, also not hidden next to their own
         (&translator, checked),
         (&translator, "number: 1, finished: false"),
@@ -892,8 +892,8 @@ async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
         ),
         (&checker, r#"number: 1, title: "Mine""#),
     ] {
-        let query = set_progress(&project, episode);
-        assert_eq!(api.run(user, &query).await, Err(1005), "{episode}");
+        let query = set_progress(&project, item);
+        assert_eq!(api.run(user, &query).await, Err(1005), "{item}");
     }
     // Nothing else of the project, and no other project
     let query = format!(
@@ -1223,7 +1223,7 @@ async fn a_ghost_can_mark_their_part_as_done(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
-async fn an_episode_can_have_a_title(db: DatabaseShared) {
+async fn a_progress_item_can_have_a_title(db: DatabaseShared) {
     let api = Api::new(db);
     let owner = api.user("owner").await;
     let server = api.server(&owner).await;

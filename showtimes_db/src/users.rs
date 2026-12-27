@@ -349,15 +349,23 @@ pub async fn merge(db: &mut PgConnection, keep: Ulid, gone: Ulid) -> sqlx::Resul
 
     // In both: the higher privilege, and the projects of both
     sqlx::query(
-        "INSERT INTO server_members AS m (server_id, user_id, privilege, extras, position)
-        SELECT server_id, $1, privilege, extras, position FROM server_members WHERE user_id = $2
+        "INSERT INTO server_members AS m (server_id, user_id, privilege, position)
+        SELECT server_id, $1, privilege, position FROM server_members WHERE user_id = $2
         ON CONFLICT (server_id, user_id) DO UPDATE SET
             privilege = (
                 SELECT p FROM unnest(ARRAY['owner', 'admin', 'manager', 'project_manager'])
                     WITH ORDINALITY AS ranked (p, rank)
                 WHERE p IN (m.privilege, excluded.privilege) ORDER BY rank LIMIT 1
-            ),
-            extras = ARRAY(SELECT unnest(m.extras) UNION SELECT unnest(excluded.extras))",
+            )",
+    )
+    .bind(keep)
+    .bind(gone)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO server_member_projects (server_id, user_id, project_id)
+        SELECT server_id, $1, project_id FROM server_member_projects WHERE user_id = $2
+        ON CONFLICT DO NOTHING",
     )
     .bind(keep)
     .bind(gone)

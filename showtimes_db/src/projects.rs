@@ -203,7 +203,7 @@ impl ProjectFilter {
         }
         if let Some(member) = self.member {
             query
-                .push(" AND (EXISTS (SELECT 1 FROM server_members s WHERE s.server_id = t.server_id AND (s.privilege <> 'project_manager' OR t.id = ANY(s.extras)) AND s.user_id = ")
+                .push(" AND (EXISTS (SELECT 1 FROM server_members s WHERE s.server_id = t.server_id AND (s.privilege <> 'project_manager' OR EXISTS (SELECT 1 FROM server_member_projects smp WHERE smp.server_id = s.server_id AND smp.user_id = s.user_id AND smp.project_id = t.id)) AND s.user_id = ")
                 .push_bind(ulid_to_uuid(member))
                 .push(") OR EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = ")
                 .push_bind(ulid_to_uuid(member))
@@ -555,16 +555,6 @@ pub async fn delete(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Result<u64> {
         .bind(&ids)
         .execute(&mut *db)
         .await?;
-    // Project managers keep a list of their projects
-    sqlx::query(
-        "UPDATE server_members SET extras = ARRAY(
-            SELECT extra FROM unnest(extras) WITH ORDINALITY AS e (extra, position)
-            WHERE extra <> ALL($1) ORDER BY position
-        ) WHERE extras && $1",
-    )
-    .bind(&ids)
-    .execute(&mut *db)
-    .await?;
     crate::collabs::delete_lonely_syncs(&mut *db).await?;
     crate::integrations::delete_lonely(db).await?;
     Ok(result.rows_affected())

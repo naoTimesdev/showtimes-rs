@@ -166,7 +166,7 @@ async fn legacy_data(db: DatabaseShared) {
         "Fansub A: member \"100000000000000001\" is there twice",
         "Fansub C has no owner",
         "QC is left empty, there is no Discord ID for \"Someone\"",
-        "episode 2 is there twice, the first one is used",
+        "item 2 is there twice, the first one is used",
         "1 roles have an ID that is not from Discord",
         "Server 200000000000000300 is there twice, an empty one is left out",
         "server 200000000000000129 is not shared with server 200000000000000300 anymore",

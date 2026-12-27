@@ -160,3 +160,9 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
 - Added optional `order` to `ProjectRoleInputGQL` so roles can be reordered via `createProject` and `updateProject`.
 - Added `showtimes set-kind <ulid|email|discord-id> <user|admin|owner>` CLI subcommand to promote or demote accounts
   and emit a `user_updated` event transactionally.
+- Normalized `server_members.extras uuid[]` into `server_member_projects` with foreign keys and `ON DELETE CASCADE`
+  (`0002_server_member_projects.sql`), and cleaned up orphaned integrations when deleting RSS feeds.
+- Added `integrations::get_cached_metadata` and `integrations::set_metadata` helpers for caching shared non-secret
+  external metadata with a freshness cutoff.
+- Localized verification and password-reset emails in `showtimes_session::mail` (Indonesian by default, English when
+  requested) and added passkey-only signup (`startPasskeySignup` / `finishPasskeySignup`) with lockout protection.

@@ -400,7 +400,7 @@ pub fn convert(dump: &Dump, notes: &mut Vec<String>) -> color_eyre::Result<Data>
             count("Servers", "servers", counts.servers),
             count("Server members", "server_members", counts.members),
             count("Projects", "projects", (new_projects.len(), 0)),
-            count("Progress items", "project_progress", counts.episodes),
+            count("Progress items", "project_progress", counts.progress),
             count(
                 "People on roles",
                 "project_roles WHERE assignee_id IS NOT NULL",
@@ -426,7 +426,7 @@ pub fn convert(dump: &Dump, notes: &mut Vec<String>) -> color_eyre::Result<Data>
 struct Counts {
     servers: (usize, usize),
     members: (usize, usize),
-    episodes: (usize, usize),
+    progress: (usize, usize),
     assignees: (usize, usize),
     collabs: (usize, usize),
     invites: (usize, usize),
@@ -556,7 +556,7 @@ fn convert_project(
 
     let mut progress = BTreeMap::new();
     for episode in &old.status {
-        counts.episodes.0 += 1;
+        counts.progress.0 += 1;
         let mut new = ProjectProgress::new(episode.episode, episode.is_done);
         for (old_key, role) in &roles {
             let custom = &episode.progress.custom;
@@ -576,9 +576,9 @@ fn convert_project(
             entry.insert(new);
         } else {
             // Like the old bot does it
-            counts.episodes.1 += 1;
+            counts.progress.1 += 1;
             notes.push(format!(
-                "{name}: episode {} is there twice, the first one is used",
+                "{name}: item {} is there twice, the first one is used",
                 episode.episode
             ));
         }

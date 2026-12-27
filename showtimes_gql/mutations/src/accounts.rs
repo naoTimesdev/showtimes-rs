@@ -50,6 +50,32 @@ pub struct UserRegisterInputGQL {
     /// The password, at least 10 characters
     #[graphql(validator(chars_min_length = 10, chars_max_length = 128))]
     password: String,
+    /// Optional locale for account emails (defaults to Indonesian)
+    #[graphql(validator(max_length = 32))]
+    locale: Option<String>,
+}
+
+/// The input to start creating an account with a passkey only
+#[derive(InputObject)]
+#[graphql(name = "PasskeySignupInputGQL")]
+pub struct PasskeySignupInputGQL {
+    /// The name that others see
+    #[graphql(validator(min_length = 3, max_length = 128))]
+    username: String,
+    /// Optional email address for account recovery and notifications
+    #[graphql(validator(max_length = 254))]
+    email: Option<String>,
+    /// Optional locale for account emails (defaults to Indonesian)
+    #[graphql(validator(max_length = 32))]
+    locale: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingPasskeySignup {
+    username: String,
+    email: Option<String>,
+    locale: Option<String>,
+    challenge: String,
 }
 
 fn sessions<'a>(ctx: &Context<'a>) -> &'a SharedSessionManager {
@@ -123,7 +149,7 @@ async fn save_email(
 }
 
 /// Send an email while the request goes on, so it takes the same time with and without one
-fn send_verification(ctx: &Context<'_>, user: &User) {
+fn send_verification(ctx: &Context<'_>, user: &User, locale: Option<String>) {
     let (Some(mailer), Some(email)) = (ctx.data_opt::<Mailer>().cloned(), user.email.clone())
     else {
         return;
@@ -134,7 +160,9 @@ fn send_verification(ctx: &Context<'_>, user: &User) {
             let token = sessions
                 .create_token(TokenKind::VerifyEmail, id, &email)
                 .await?;
-            mailer.send_verification(&email, &token).await
+            mailer
+                .send_verification(&email, &token, locale.as_deref())
+                .await
         };
         if let Err(err) = sending.await {
             tracing::error!("Failed to send the verification email of user {id}: {err}");
@@ -220,7 +248,7 @@ pub async fn register(
         .await
         .db_error(GQLErrorCode::UserCreateError)?;
 
-    send_verification(ctx, &user);
+    send_verification(ctx, &user, input.locale);
     start_session(ctx, &user).await
 }
 
@@ -295,7 +323,7 @@ pub async fn set_password(
     tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
 
     if is_new_email {
-        send_verification(ctx, &user);
+        send_verification(ctx, &user, None);
     }
     restart_session(ctx, &user).await
 }
@@ -331,11 +359,12 @@ fn invalid_token() -> GQLError {
 pub async fn request_verification(
     ctx: &Context<'_>,
     user: &User,
+    locale: Option<String>,
 ) -> async_graphql::Result<OkResponse> {
     need_mailer(ctx)?;
     limit(ctx, "verify-email", &user.id.to_string(), 5, HOUR).await?;
     if user.email_verified_at.is_none() {
-        send_verification(ctx, user);
+        send_verification(ctx, user, locale);
     }
     Ok(OkResponse::ok("The email is on its way"))
 }
@@ -377,6 +406,7 @@ async fn can_reset_password(
 pub async fn request_password_reset(
     ctx: &Context<'_>,
     email: String,
+    locale: Option<String>,
 ) -> async_graphql::Result<OkResponse> {
     let mailer = need_mailer(ctx)?.clone();
     let email = check_email(&email)?;
@@ -396,7 +426,9 @@ pub async fn request_password_reset(
                 let token = sessions
                     .create_token(TokenKind::ResetPassword, user.id, email)
                     .await?;
-                mailer.send_password_reset(email, &token).await?;
+                mailer
+                    .send_password_reset(email, &token, locale.as_deref())
+                    .await?;
             }
             Ok::<_, showtimes_session::mail::MailError>(())
         };
@@ -786,9 +818,13 @@ pub async fn disconnect_discord(
 ) -> async_graphql::Result<UserGQL> {
     let mut tx = begin(ctx).await?;
     let mut user = lock_user(&mut tx, requester.id).await?;
-    if user.password_hash.is_none() {
+    let has_passkey = !passkeys::find_by_user(&mut *tx, requester.id)
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?
+        .is_empty();
+    if user.password_hash.is_none() && !has_passkey {
         return GQLError::new(
-            "Set an email address and a password first, there is no other way to log in",
+            "Set an email address and a password, or add a passkey first, there is no other way to log in",
             GQLErrorCode::MissingRequiredField,
         )
         .into();
@@ -1033,19 +1069,119 @@ pub async fn login_passkey(
     start_session(ctx, &user).await
 }
 
+pub async fn start_passkey_signup(
+    ctx: &Context<'_>,
+    input: PasskeySignupInputGQL,
+) -> async_graphql::Result<PasskeyChallengeGQL> {
+    let checker = need_passkeys(ctx)?;
+    limit_ip(ctx, "register", 10).await?;
+
+    let email = input.email.as_deref().map(check_email).transpose()?;
+    if let Some(email) = &email {
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        if users::find_by_email(db, email)
+            .await
+            .db_error(GQLErrorCode::UserRequestFails)?
+            .is_some()
+        {
+            return email_taken().into();
+        }
+    }
+
+    let user_id = ulid_serializer::default();
+    let (options, challenge) = checker
+        .start_registration(ulid_to_uuid(user_id).as_bytes(), &input.username, &[])
+        .map_err(|err| GQLError::new(err.to_string(), GQLErrorCode::InternalServerError))?;
+    let pending = PendingPasskeySignup {
+        username: input.username,
+        email,
+        locale: input.locale,
+        challenge,
+    };
+    let token = sessions(ctx)
+        .create_token(TokenKind::SignupPasskey, user_id, &pending)
+        .await
+        .extend_error(GQLErrorCode::SessionError, |_| {})?;
+    Ok(PasskeyChallengeGQL {
+        token,
+        options: Json(options),
+    })
+}
+
+pub async fn finish_passkey_signup(
+    ctx: &Context<'_>,
+    token: String,
+    credential: serde_json::Value,
+    name: String,
+) -> async_graphql::Result<UserSessionGQL> {
+    let checker = need_passkeys(ctx)?;
+    limit_ip(ctx, "register", 10).await?;
+    let (id, pending) =
+        take_token::<PendingPasskeySignup>(ctx, TokenKind::SignupPasskey, &token).await?;
+    let new = checker
+        .finish_registration(&credential, &pending.challenge)
+        .map_err(|err| {
+            tracing::warn!("New passkey signup for user {id} was refused: {err}");
+            passkey_refused()
+        })?;
+
+    let mut user = User::new(pending.username, None);
+    user.id = id;
+    user.email = pending.email;
+    let passkey = Passkey {
+        id: ulid_serializer::default(),
+        user: id,
+        name,
+        credential_id: new.credential_id,
+        public_key: new.public_key,
+        counter: new.counter,
+        created: jiff::Timestamp::now(),
+        last_used: None,
+    };
+
+    let mut tx = begin(ctx).await?;
+    save_email(&mut tx, &mut user).await?;
+    passkeys::save(&mut *tx, &passkey)
+        .await
+        .db_error(GQLErrorCode::UserCreateError)?;
+    let mut events = events_by(&user);
+    events.push(EventKind::UserCreated, UserCreatedEvent::from(&user));
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserCreateError)?;
+
+    send_verification(ctx, &user, pending.locale);
+    start_session(ctx, &user).await
+}
+
 pub async fn remove_passkey(
     ctx: &Context<'_>,
     requester: &User,
     id: Ulid,
 ) -> async_graphql::Result<OkResponse> {
-    // There is always another way to log in: accounts start with a password or Discord, and
-    // Discord can only be disconnected when there is a password
-    let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
-    let removed = passkeys::delete(db, requester.id, id)
+    let mut tx = begin(ctx).await?;
+    let user = lock_user(&mut tx, requester.id).await?;
+    let known = passkeys::find_by_user(&mut *tx, user.id)
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?;
+    if user.password_hash.is_none()
+        && user.discord_meta.is_none()
+        && known.len() <= 1
+        && known.iter().any(|p| p.id == id)
+    {
+        return GQLError::new(
+            "Add a password, connect Discord, or add another passkey first, there is no other way to log in",
+            GQLErrorCode::MissingRequiredField,
+        )
+        .into();
+    }
+    let removed = passkeys::delete(&mut *tx, requester.id, id)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
     if !removed {
         return Err(passkey_refused().into());
     }
+    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
     Ok(OkResponse::ok("The passkey is removed"))
 }

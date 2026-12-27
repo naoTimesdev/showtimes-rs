@@ -13,7 +13,15 @@ use crate::{
 };
 
 const SELECT: &str = "SELECT t.*, coalesce((
-    SELECT jsonb_agg(jsonb_build_object('id', s.user_id, 'privilege', s.privilege, 'extras', to_jsonb(s.extras)) ORDER BY s.position)
+    SELECT jsonb_agg(jsonb_build_object(
+        'id', s.user_id,
+        'privilege', s.privilege,
+        'extras', coalesce((
+            SELECT jsonb_agg(smp.project_id ORDER BY smp.project_id)
+            FROM server_member_projects smp
+            WHERE smp.server_id = s.server_id AND smp.user_id = s.user_id
+        ), '[]')
+    ) ORDER BY s.position)
     FROM server_members s WHERE s.server_id = t.id
 ), '[]') AS members, coalesce((
     SELECT jsonb_agg(jsonb_build_object('id', i.external_id, 'kind', i.kind) ORDER BY i.kind, i.external_id)
@@ -205,17 +213,29 @@ pub async fn save(db: &mut PgConnection, server: &mut Server) -> sqlx::Result<()
         .execute(&mut *db)
         .await?;
     for (position, member) in server.owners.iter().enumerate() {
+        let user_id = ulid_to_uuid(member.id);
         sqlx::query(
-            "INSERT INTO server_members (server_id, user_id, privilege, extras, position)
-            VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO server_members (server_id, user_id, privilege, position)
+            VALUES ($1, $2, $3, $4)",
         )
         .bind(id)
-        .bind(ulid_to_uuid(member.id))
+        .bind(user_id)
         .bind(enum_text(&member.privilege)?)
-        .bind(to_uuids(&member.extras))
         .bind(position as i32)
         .execute(&mut *db)
         .await?;
+        if !member.extras.is_empty() {
+            sqlx::query(
+                "INSERT INTO server_member_projects (server_id, user_id, project_id)
+                SELECT $1, $2, unnest($3::uuid[])
+                ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(user_id)
+            .bind(to_uuids(&member.extras))
+            .execute(&mut *db)
+            .await?;
+        }
     }
 
     Ok(())

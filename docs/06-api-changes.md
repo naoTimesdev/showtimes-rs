@@ -33,8 +33,9 @@ The rules are in [09](09-accounts-and-login.md).
 | `disconnectDiscord` | Needs a password |
 | `deleteUser` | Deletes the own account, with `currentPassword` if it has one. Admins can delete others by `id` |
 | `startPasskeyRegistration`, `finishPasskeyRegistration` | Add a passkey |
+| `startPasskeySignup`, `finishPasskeySignup` | Create an account with a passkey only (optional `email` and `locale`) |
 | `startPasskeyLogin`, `loginWithPasskey` | Log in with a passkey, without asking for a name |
-| `removePasskey` | Removes one of `User.passkeys` |
+| `removePasskey` | Removes one of `User.passkeys` (refuses removing the last way to log in) |
 
 - Passkeys in the browser: give `options` to `PublicKeyCredential.parseCreationOptionsFromJSON` (or
   `parseRequestOptionsFromJSON` for a login), and send `credential.toJSON()` back with `token`.

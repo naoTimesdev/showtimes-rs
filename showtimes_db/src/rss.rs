@@ -131,10 +131,11 @@ pub async fn set_fetched(
     Ok(())
 }
 
-pub async fn delete(db: impl PgExecutor<'_>, id: Ulid) -> sqlx::Result<()> {
+pub async fn delete(db: &mut PgConnection, id: Ulid) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM rss_feeds WHERE id = $1")
         .bind(ulid_to_uuid(id))
-        .execute(db)
+        .execute(&mut *db)
         .await?;
+    crate::integrations::delete_lonely(db).await?;
     Ok(())
 }

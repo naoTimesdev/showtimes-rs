@@ -49,9 +49,11 @@ the old ID, and a `UserMerged` event records the mapping.
 
 - Anyone who can log in can add passkeys, up to 20. If the account has a password, adding one asks for it, so that someone
   who only took over a session cannot stay.
+- New accounts can also be created directly with a passkey (`startPasskeySignup` / `finishPasskeySignup`), with an
+  optional email address and locale.
 - Logging in needs no name or email: the device knows which account it is for.
-- They are an extra way to log in, not the only one. An account starts with a password or Discord, so removing a passkey or
-  losing the device never locks anyone out.
+- Removing the last passkey is refused when the account has neither a password nor Discord connected, so nobody gets
+  locked out by accident.
 - They only work on the domain of `ui_url`. **Decide on the final domain before people add passkeys**: changing it makes
   all of them useless. Staging has its own domain, so passkeys from there do not work in production.
 - Every kind of passkey is allowed: the device itself, a phone through a QR code, a password manager or a security key.
@@ -80,7 +82,7 @@ the old ID, and a `UserMerged` event records the mapping.
 ## Rules
 
 - The OAuth `state` is tied to the signed-in user, so nobody can attach their Discord to another person's account.
-- Discord can be disconnected only once an email and password are set.
+- Discord can be disconnected only once an email and password are set, or a passkey is added.
 - Passwords: Argon2id, 10 to 128 characters. An unknown email and a wrong password give the same error and take the same
   time. Attempts are limited per IP and per email. Changing or resetting a password ends the other sessions.
 - Attempts within 15 minutes: 10 for each email and 50 for each IP to log in, 10 registrations for each IP. **Behind a

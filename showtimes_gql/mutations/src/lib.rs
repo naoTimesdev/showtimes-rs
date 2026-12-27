@@ -112,10 +112,15 @@ impl MutationRoot {
     async fn request_email_verification(
         &self,
         ctx: &Context<'_>,
+        #[graphql(
+            desc = "Optional locale for the email (defaults to Indonesian)",
+            validator(max_length = 32)
+        )]
+        locale: Option<String>,
     ) -> async_graphql::Result<OkResponse> {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
-        accounts::request_verification(ctx, user).await
+        accounts::request_verification(ctx, user, locale).await
     }
 
     /// Verify an email address with the token from the email
@@ -137,8 +142,13 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The email address of the account", validator(max_length = 254))]
         email: String,
+        #[graphql(
+            desc = "Optional locale for the email (defaults to Indonesian)",
+            validator(max_length = 32)
+        )]
+        locale: Option<String>,
     ) -> async_graphql::Result<OkResponse> {
-        accounts::request_password_reset(ctx, email).await
+        accounts::request_password_reset(ctx, email, locale).await
     }
 
     /// Choose a new password with the token from the email, and log in
@@ -213,6 +223,33 @@ impl MutationRoot {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
         accounts::remove_passkey(ctx, user, *id).await
+    }
+
+    /// Start creating an account with a passkey only
+    #[graphql(name = "startPasskeySignup")]
+    async fn start_passkey_signup(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The account to create")] input: accounts::PasskeySignupInputGQL,
+    ) -> async_graphql::Result<PasskeyChallengeGQL> {
+        accounts::start_passkey_signup(ctx, input).await
+    }
+
+    /// Finish creating an account with the passkey that the browser created, and log in
+    #[graphql(name = "finishPasskeySignup")]
+    async fn finish_passkey_signup(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The token from `startPasskeySignup`")] token: String,
+        #[graphql(desc = "The answer of the browser, from `credential.toJSON()`")]
+        credential: async_graphql::Json<serde_json::Value>,
+        #[graphql(
+            desc = "A name to recognize it later",
+            validator(min_length = 1, chars_max_length = 64)
+        )]
+        name: String,
+    ) -> async_graphql::Result<UserSessionGQL> {
+        accounts::finish_passkey_signup(ctx, token, credential.0, name).await
     }
 
     /// Start to log in with a passkey, there is no need to ask who it is

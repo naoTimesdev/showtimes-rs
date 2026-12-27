@@ -4,6 +4,7 @@ use jiff::ToSpan;
 use showtimes_db::{
     DatabaseShared, MIGRATOR, collabs,
     encryption::{Cipher, Secret, encrypt_old},
+    integrations,
     m::*,
     news,
     page::{Page, SortBy},
@@ -28,12 +29,12 @@ async fn server(db: &DatabaseShared, name: &str, members: Vec<ServerUser>) -> Se
     server
 }
 
-async fn project(db: &DatabaseShared, server: &Server, title: &str, episodes: u64) -> Project {
+async fn project(db: &DatabaseShared, server: &Server, title: &str, items: u64) -> Project {
     let kind = ProjectType::Series;
     let roles = kind.kind().default_roles();
     let mut project =
         Project::new_with_poster_roles(title, kind, server.id, Poster::default(), roles).unwrap();
-    for number in 1..=episodes {
+    for number in 1..=items {
         project.add_progress_with_number(number);
     }
     save(db, &mut project).await;
@@ -54,18 +55,18 @@ async fn reload(db: &DatabaseShared, id: Ulid) -> Project {
 }
 
 #[test]
-fn an_episode_is_in_progress_once_any_role_is_done() {
+fn a_progress_item_is_in_progress_once_any_role_is_done() {
     let mut roles = ProjectType::Series.kind().default_roles();
-    let mut episode = ProjectProgress::new_with_roles(1, false, &roles);
-    assert!(!episode.is_progressing());
-    episode.statuses[0].set_finished(true);
-    assert!(episode.is_progressing());
+    let mut item = ProjectProgress::new_with_roles(1, false, &roles);
+    assert!(!item.is_progressing());
+    item.statuses[0].set_finished(true);
+    assert!(item.is_progressing());
 
     // A new role starts as not done, and the others stay as they are
     roles.push(Role::new("NEW", "New").unwrap());
-    episode.propagate_roles(&roles);
-    assert_eq!(episode.statuses.len(), roles.len());
-    let done = episode.statuses.iter().filter(|s| s.finished());
+    item.propagate_roles(&roles);
+    assert_eq!(item.statuses.len(), roles.len());
+    let done = item.statuses.iter().filter(|s| s.finished());
     assert_eq!(done.count(), 1);
 }
 
@@ -201,12 +202,16 @@ async fn one_discord_account_cannot_belong_to_two_users(db: DatabaseShared) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn servers_round_trip_with_every_member(db: DatabaseShared) {
     let (alice, bob) = (user(&db, "alice").await, user(&db, "bob").await);
-    let managed = showtimes_shared::ulid_serializer::default();
-    let mut manager = ServerUser::new(bob.id, UserPrivilege::ProjectManager);
-    manager.extras.push(managed);
-    let members = vec![ServerUser::new(alice.id, UserPrivilege::Owner), manager];
-    let first = server(&db, "first", members.clone()).await;
+    let members = vec![
+        ServerUser::new(alice.id, UserPrivilege::Owner),
+        ServerUser::new(bob.id, UserPrivilege::ProjectManager),
+    ];
+    let mut first = server(&db, "first", members.clone()).await;
     let second = server(&db, "second", members).await;
+    let managed = project(&db, &first, "Managed", 1).await.id;
+    first.owners[1].extras.push(managed);
+    let mut conn = db.acquire().await.unwrap();
+    servers::save(&mut conn, &mut first).await.unwrap();
 
     // Used to return a single server for users that have several
     let found = servers::find_by_members(&db, &[alice.id]).await.unwrap();
@@ -254,12 +259,12 @@ async fn projects_round_trip(db: DatabaseShared) {
     original.assignees[1].set_actor(Some(alice.id));
     original.aliases.push("Alias".to_string());
     original.status = ProjectStatus::Paused;
-    let episode = original.find_progress_mut(2).unwrap();
-    episode.set_scheduled_at_from_unix(1_700_000_000).unwrap();
-    episode.set_delay_reason("sick");
-    episode.statuses[0].set_finished(true);
-    episode.set_finished(true);
-    episode.release_url = Some("https://example.com/2".to_string());
+    let item = original.find_progress_mut(2).unwrap();
+    item.set_scheduled_at_from_unix(1_700_000_000).unwrap();
+    item.set_delay_reason("sick");
+    item.statuses[0].set_finished(true);
+    item.set_finished(true);
+    item.release_url = Some("https://example.com/2".to_string());
     let mut translations = std::collections::BTreeMap::new();
     translations.insert("en".to_string(), "Translator".to_string());
     translations.insert("ja-JP".to_string(), "翻訳者".to_string());
@@ -277,7 +282,7 @@ async fn projects_round_trip(db: DatabaseShared) {
     assert_eq!(read.assignees, original.assignees);
     assert_eq!(read.progress, original.progress);
 
-    // Removed roles and episodes are gone, the rest stays
+    // Removed roles and progress items are gone, the rest stays
     let mut read = read;
     let removed = read.roles.remove(0);
     read.propagate_roles();
@@ -291,7 +296,7 @@ async fn projects_round_trip(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
-async fn saving_a_project_only_writes_changed_episodes(db: DatabaseShared) {
+async fn saving_a_project_only_writes_changed_progress_items(db: DatabaseShared) {
     async fn versions(db: &DatabaseShared) -> Vec<String> {
         sqlx::query_scalar("SELECT xmin::text FROM project_progress ORDER BY number")
             .fetch_all(db)
@@ -334,7 +339,7 @@ async fn concurrent_updates_do_not_overwrite_each_other(db: DatabaseShared) {
     }
 
     let show = reload(&db, show.id).await;
-    assert!(show.progress.iter().all(|episode| episode.finished));
+    assert!(show.progress.iter().all(|item| item.finished));
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -530,11 +535,11 @@ async fn deleting_a_project_cleans_up(db: DatabaseShared) {
 
     assert_eq!(projects::delete(&mut conn, &[gone.id]).await.unwrap(), 1);
 
-    let episodes: i64 = sqlx::query_scalar("SELECT count(*) FROM project_progress")
+    let items: i64 = sqlx::query_scalar("SELECT count(*) FROM project_progress")
         .fetch_one(&db)
         .await
         .unwrap();
-    assert_eq!(episodes, 4);
+    assert_eq!(items, 4);
     let first = servers::find_by_ids(&db, &[first.id]).await.unwrap();
     assert_eq!(first[0].owners[0].extras, [kept.id]);
     // Nothing left to sync with
@@ -750,4 +755,71 @@ async fn invites_are_found_from_both_sides(db: DatabaseShared) {
             .unwrap();
         assert_eq!(invites.len(), 1, "{}", server.name);
     }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn deleting_rss_feed_removes_lonely_integrations(db: DatabaseShared) {
+    let owner = server(&db, "owner", vec![]).await;
+    let mut feed = RSSFeed::new("https://example.com/rss".parse().unwrap(), owner.id);
+    feed.integrations.push(IntegrationId::new(
+        "channel-1",
+        IntegrationType::DiscordChannel,
+    ));
+    let mut conn = db.acquire().await.unwrap();
+    rss::save(&mut conn, &mut feed).await.unwrap();
+
+    rss::delete(&mut conn, feed.id).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM integrations WHERE kind = 'discord_channel' AND external_id = 'channel-1'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn integration_metadata_cache_respects_max_age(db: DatabaseShared) {
+    let max_age = jiff::SignedDuration::from_hours(6);
+    assert!(
+        integrations::get_cached_metadata(&db, IntegrationType::ProviderAnilist, "42", max_age)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let meta = serde_json::json!({ "title": "Frieren" });
+    integrations::set_metadata(&db, IntegrationType::ProviderAnilist, "42", &meta)
+        .await
+        .unwrap();
+    assert_eq!(
+        integrations::get_cached_metadata(&db, IntegrationType::ProviderAnilist, "42", max_age)
+            .await
+            .unwrap(),
+        Some(meta.clone())
+    );
+
+    sqlx::query(
+        "UPDATE integrations SET updated = now() - interval '7 hours' WHERE external_id = '42'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(
+        integrations::get_cached_metadata(&db, IntegrationType::ProviderAnilist, "42", max_age)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let refreshed = serde_json::json!({ "title": "Frieren S2" });
+    integrations::set_metadata(&db, IntegrationType::ProviderAnilist, "42", &refreshed)
+        .await
+        .unwrap();
+    assert_eq!(
+        integrations::get_cached_metadata(&db, IntegrationType::ProviderAnilist, "42", max_age)
+            .await
+            .unwrap(),
+        Some(refreshed)
+    );
 }

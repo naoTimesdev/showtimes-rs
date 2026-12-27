@@ -426,7 +426,11 @@ pub async fn mutate_rss_feed_delete(
     id: UlidGQL,
 ) -> async_graphql::Result<OkResponse> {
     let feed = load_feed(ctx, user, *id).await?;
-    rss::delete(ctx.data_unchecked::<DatabaseShared>(), feed.id)
+    let mut tx = crate::begin(ctx).await?;
+    rss::delete(&mut tx, feed.id)
+        .await
+        .db_error(GQLErrorCode::RSSFeedDeleteError)?;
+    tx.commit()
         .await
         .db_error(GQLErrorCode::RSSFeedDeleteError)?;
 
