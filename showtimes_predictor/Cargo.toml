@@ -7,6 +7,20 @@ license = "MPL-2.0"
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "Pure-Rust loader and evaluator for packed STMP v2 release-time and role-duration models"
+description = "Pure-Rust trainer, loader, and evaluator for packed STMP v2 release-time and role-duration models"
+
+[features]
+default = []
+cli = ["dep:jiff", "dep:serde_json", "dep:sqlx", "dep:tokio", "dep:uuid"]
+
+[[bin]]
+name = "showtimes-predictor"
+path = "src/bin/showtimes-predictor.rs"
+required-features = ["cli"]
 
 [dependencies]
+jiff = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }

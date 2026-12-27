@@ -1,14 +1,18 @@
 //! Pure-Rust loader and evaluator for packed `STMP` v2 release-time and role-duration models.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, RwLock},
 };
+
+pub mod fit;
+pub use fit::{EvalMetrics, FitOptions, ReleaseRow, RoleRow, evaluate, fit_model};
 
 const STMP_MAGIC: &[u8; 4] = b"STMP";
 const STMP_VERSION: u16 = 2;
 const HEADER_SIZE: usize = 32;
 const STAT_SIZE: usize = 8;
+const N_FEATURES: usize = 17;
 const MILLI_SCALE: f64 = 1000.0;
 const MIN_SPREAD: f64 = 0.15;
 const LINEAR_SCALE: f64 = 0.65;
@@ -19,6 +23,7 @@ const SHRINK_PROJECT: f64 = 4.0;
 const SHRINK_ROLE_KIND: f64 = 8.0;
 const SHRINK_ROLE_SERVER: f64 = 5.0;
 const SHRINK_ROLE_PROJECT: f64 = 3.0;
+const SHRINK_USER_ROLE: f64 = 5.0;
 
 /// Errors returned when parsing a packed `.stmp` model buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +240,103 @@ impl<'a> Cursor<'a> {
     }
 }
 
+fn to_u16_milli(value: f64) -> u16 {
+    (value * MILLI_SCALE)
+        .round()
+        .clamp(0.0, f64::from(u16::MAX)) as u16
+}
+
+fn to_i16_milli(value: f64) -> i16 {
+    (value * MILLI_SCALE)
+        .round()
+        .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+}
+
+fn write_stat(out: &mut Vec<u8>, stat: Option<&LogStats>) {
+    match stat {
+        None => out.extend_from_slice(&[0u8; STAT_SIZE]),
+        Some(s) => {
+            out.extend_from_slice(&to_u16_milli(s.p50).to_le_bytes());
+            out.extend_from_slice(&to_u16_milli(s.p80).to_le_bytes());
+            out.extend_from_slice(&to_u16_milli(s.spread).to_le_bytes());
+            out.extend_from_slice(&(s.count.min(u32::from(u16::MAX)) as u16).to_le_bytes());
+        }
+    }
+}
+
+fn write_str_table(
+    out: &mut Vec<u8>,
+    items: &[String],
+) -> Result<HashMap<String, usize>, ModelError> {
+    let mut index = HashMap::with_capacity(items.len());
+    for (i, text) in items.iter().enumerate() {
+        let bytes = text.as_bytes();
+        if bytes.len() > usize::from(u8::MAX) {
+            return Err(ModelError::InvalidIndex("string entry exceeds 255 bytes"));
+        }
+        out.push(bytes.len() as u8);
+        out.extend_from_slice(bytes);
+        index.insert(text.clone(), i);
+    }
+    Ok(index)
+}
+
+fn feature_array(f: &ReleaseFeatures<'_>) -> [f64; N_FEATURES] {
+    let has_prev = f.prev_lag_hours.is_some_and(|v| v.is_finite() && v >= 0.0);
+    let prev_log = if has_prev {
+        f.prev_lag_hours.unwrap().ln_1p()
+    } else {
+        0.0
+    };
+    let has_med3 = f
+        .prev_med_3_hours
+        .is_some_and(|v| v.is_finite() && v >= 0.0);
+    let med3_log = if has_med3 {
+        f.prev_med_3_hours.unwrap().ln_1p()
+    } else {
+        prev_log
+    };
+    let trend = if has_prev && has_med3 {
+        (prev_log - med3_log).clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+
+    let has_since = f
+        .time_since_last_role_h
+        .is_some_and(|v| v.is_finite() && v >= 0.0);
+    let log_since = if has_since {
+        f.time_since_last_role_h.unwrap().ln_1p()
+    } else {
+        0.0
+    };
+
+    let is_season_start =
+        f64::from(matches!(f.scheduled_month, 1 | 4 | 7 | 10) && f.scheduled_day <= 21);
+    let dow_angle = std::f64::consts::TAU * f64::from(f.scheduled_dow % 7) / 7.0;
+    let hour_angle = std::f64::consts::TAU * f64::from(f.scheduled_hour % 24) / 24.0;
+
+    [
+        1.0,
+        f64::from(has_prev),
+        prev_log,
+        med3_log,
+        trend,
+        f.remaining_ratio.clamp(0.0, 1.0),
+        f64::from(has_since),
+        log_since,
+        f64::from(f.has_delay_reason),
+        f.server_workload.max(0.0).ln_1p(),
+        f64::from(f.is_collab),
+        f64::from(f.number == 1),
+        is_season_start,
+        dow_angle.sin(),
+        dow_angle.cos(),
+        hour_angle.sin(),
+        hour_angle.cos(),
+    ]
+}
+
 fn shrink_val(prior: f64, value: f64, count: u32, strength: f64) -> f64 {
     let n = f64::from(count);
     let weight = n / (n + strength);
@@ -242,6 +344,144 @@ fn shrink_val(prior: f64, value: f64, count: u32, strength: f64) -> f64 {
 }
 
 impl ReleaseModel {
+    /// Return an empty default model with zeroed weights.
+    pub fn empty() -> Self {
+        Self {
+            weights: vec![0.0; N_FEATURES],
+            residual_q25: -0.67,
+            residual_q50: 0.0,
+            residual_q80: 0.84,
+            global_lag: LogStats {
+                p50: 3.0,
+                p80: 3.7,
+                spread: 0.75,
+                count: 0,
+            },
+            kind_lag: HashMap::new(),
+            server_lag: HashMap::new(),
+            project_lag: HashMap::new(),
+            global_role: HashMap::new(),
+            kind_role: HashMap::new(),
+            server_role: HashMap::new(),
+            project_role: HashMap::new(),
+            user_role_offset: HashMap::new(),
+        }
+    }
+
+    /// Serialize this model into the packed little-endian `STMP` v2 binary format.
+    pub fn to_stmp(&self) -> Result<Vec<u8>, ModelError> {
+        let mut kind_set: BTreeSet<String> = self.kind_lag.keys().cloned().collect();
+        kind_set.extend(self.kind_role.keys().map(|(k, _)| k.clone()));
+        let kinds: Vec<String> = kind_set.into_iter().collect();
+
+        let mut role_set: BTreeSet<String> = self.global_role.keys().cloned().collect();
+        role_set.extend(self.kind_role.keys().map(|(_, r)| r.clone()));
+        role_set.extend(self.server_role.keys().map(|(_, r)| r.clone()));
+        role_set.extend(self.project_role.keys().map(|(_, r)| r.clone()));
+        role_set.extend(self.user_role_offset.keys().map(|(_, r)| r.clone()));
+        let roles: Vec<String> = role_set.into_iter().collect();
+
+        let mut server_set: BTreeSet<String> = self.server_lag.keys().cloned().collect();
+        server_set.extend(self.server_role.keys().map(|(s, _)| s.clone()));
+        let servers: Vec<String> = server_set.into_iter().collect();
+
+        let mut project_set: BTreeSet<String> = self.project_lag.keys().cloned().collect();
+        project_set.extend(self.project_role.keys().map(|(p, _)| p.clone()));
+        let projects: Vec<String> = project_set.into_iter().collect();
+
+        let user_set: BTreeSet<String> = self
+            .user_role_offset
+            .keys()
+            .map(|(u, _)| u.clone())
+            .collect();
+        let users: Vec<String> = user_set.into_iter().collect();
+
+        let mut out = Vec::new();
+        out.extend_from_slice(STMP_MAGIC);
+        out.extend_from_slice(&STMP_VERSION.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&(self.weights.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(kinds.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(roles.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        out.extend_from_slice(&(servers.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(projects.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(users.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.global_lag.count.to_le_bytes());
+
+        for v in [
+            self.global_lag.p50,
+            self.global_lag.p80,
+            self.global_lag.spread,
+            self.residual_q25,
+            self.residual_q50,
+            self.residual_q80,
+        ] {
+            out.extend_from_slice(&(v as f32).to_le_bytes());
+        }
+        for &w in &self.weights {
+            out.extend_from_slice(&(w as f32).to_le_bytes());
+        }
+
+        let kind_idx = write_str_table(&mut out, &kinds)?;
+        let role_idx = write_str_table(&mut out, &roles)?;
+        let srv_idx = write_str_table(&mut out, &servers)?;
+        let prj_idx = write_str_table(&mut out, &projects)?;
+        let usr_idx = write_str_table(&mut out, &users)?;
+
+        for k in &kinds {
+            write_stat(&mut out, self.kind_lag.get(k));
+        }
+        for s in &servers {
+            write_stat(&mut out, self.server_lag.get(s));
+        }
+        for p in &projects {
+            write_stat(&mut out, self.project_lag.get(p));
+        }
+        for r in &roles {
+            write_stat(&mut out, self.global_role.get(r));
+        }
+
+        let mut kind_role_keys: Vec<_> = self.kind_role.keys().collect();
+        kind_role_keys.sort();
+        out.extend_from_slice(&(kind_role_keys.len() as u32).to_le_bytes());
+        for (k, r) in kind_role_keys {
+            out.extend_from_slice(&(kind_idx[k] as u16).to_le_bytes());
+            out.extend_from_slice(&(role_idx[r] as u16).to_le_bytes());
+            write_stat(&mut out, self.kind_role.get(&(k.clone(), r.clone())));
+        }
+
+        let mut srv_role_keys: Vec<_> = self.server_role.keys().collect();
+        srv_role_keys.sort();
+        out.extend_from_slice(&(srv_role_keys.len() as u32).to_le_bytes());
+        for (s, r) in srv_role_keys {
+            out.extend_from_slice(&(srv_idx[s] as u32).to_le_bytes());
+            out.extend_from_slice(&(role_idx[r] as u16).to_le_bytes());
+            write_stat(&mut out, self.server_role.get(&(s.clone(), r.clone())));
+        }
+
+        let mut prj_role_keys: Vec<_> = self.project_role.keys().collect();
+        prj_role_keys.sort();
+        out.extend_from_slice(&(prj_role_keys.len() as u32).to_le_bytes());
+        for (p, r) in prj_role_keys {
+            out.extend_from_slice(&(prj_idx[p] as u32).to_le_bytes());
+            out.extend_from_slice(&(role_idx[r] as u16).to_le_bytes());
+            write_stat(&mut out, self.project_role.get(&(p.clone(), r.clone())));
+        }
+
+        let mut usr_role_keys: Vec<_> = self.user_role_offset.keys().collect();
+        usr_role_keys.sort();
+        out.extend_from_slice(&(usr_role_keys.len() as u32).to_le_bytes());
+        for (u, r) in usr_role_keys {
+            out.extend_from_slice(&(usr_idx[u] as u32).to_le_bytes());
+            out.extend_from_slice(&(role_idx[r] as u16).to_le_bytes());
+            let off = self.user_role_offset[&(u.clone(), r.clone())];
+            out.extend_from_slice(&to_i16_milli(off).to_le_bytes());
+        }
+
+        Ok(out)
+    }
+
     /// Parse a packed `STMP` v2 binary buffer into memory.
     pub fn from_stmp(bytes: &[u8]) -> Result<Self, ModelError> {
         if bytes.len() < HEADER_SIZE {
@@ -493,60 +733,7 @@ impl ReleaseModel {
     /// Predict release lag quantiles (`p25`, `p50`, `p80` in hours from `scheduled_at`).
     pub fn predict_release_lag(&self, f: &ReleaseFeatures<'_>) -> ReleasePrediction {
         let (base, spread, source) = self.base_log_lag(f.project_id, f.server_id, f.project_kind);
-
-        let has_prev = f.prev_lag_hours.is_some_and(|v| v.is_finite() && v >= 0.0);
-        let prev_log = if has_prev {
-            f.prev_lag_hours.unwrap().ln_1p()
-        } else {
-            0.0
-        };
-        let has_med3 = f
-            .prev_med_3_hours
-            .is_some_and(|v| v.is_finite() && v >= 0.0);
-        let med3_log = if has_med3 {
-            f.prev_med_3_hours.unwrap().ln_1p()
-        } else {
-            prev_log
-        };
-        let trend = if has_prev && has_med3 {
-            (prev_log - med3_log).clamp(-2.0, 2.0)
-        } else {
-            0.0
-        };
-
-        let has_since = f
-            .time_since_last_role_h
-            .is_some_and(|v| v.is_finite() && v >= 0.0);
-        let log_since = if has_since {
-            f.time_since_last_role_h.unwrap().ln_1p()
-        } else {
-            0.0
-        };
-
-        let is_season_start =
-            f64::from(matches!(f.scheduled_month, 1 | 4 | 7 | 10) && f.scheduled_day <= 21);
-        let dow_angle = std::f64::consts::TAU * f64::from(f.scheduled_dow % 7) / 7.0;
-        let hour_angle = std::f64::consts::TAU * f64::from(f.scheduled_hour % 24) / 24.0;
-
-        let features = [
-            1.0,
-            f64::from(has_prev),
-            prev_log,
-            med3_log,
-            trend,
-            f.remaining_ratio.clamp(0.0, 1.0),
-            f64::from(has_since),
-            log_since,
-            f64::from(f.has_delay_reason),
-            f.server_workload.max(0.0).ln_1p(),
-            f64::from(f.is_collab),
-            f64::from(f.number == 1),
-            is_season_start,
-            dow_angle.sin(),
-            dow_angle.cos(),
-            hour_angle.sin(),
-            hour_angle.cos(),
-        ];
+        let features = feature_array(f);
 
         let lin: f64 = self.weights.iter().zip(features).map(|(w, x)| w * x).sum();
         let center = base + LINEAR_SCALE * lin;
@@ -768,5 +955,100 @@ mod tests {
         assert_eq!(holder.get().unwrap().sample_count(), 50);
         holder.set(None);
         assert!(holder.get().is_none());
+    }
+
+    #[test]
+    fn fit_export_and_reload_round_trip() {
+        let mut releases = Vec::new();
+        let mut roles = Vec::new();
+        for i in 0..80u64 {
+            let num = (i % 12) + 1;
+            let has_delay = i % 7 == 0;
+            let lag = if has_delay {
+                40.0
+            } else {
+                14.0 + (i % 5) as f64 * 2.0
+            };
+            let prj = format!("prj_{}", i % 4);
+            let srv = format!("srv_{}", i % 2);
+            releases.push(ReleaseRow {
+                project_id: prj.clone(),
+                server_id: srv.clone(),
+                project_kind: "series".into(),
+                number: num,
+                scheduled_unix: 1_767_225_600 + (i as i64) * 86_400,
+                lag_hours: lag,
+                is_batch_drop: false,
+                is_collab: i % 3 == 0,
+                scheduled_dow: (i % 7) as u8,
+                scheduled_hour: 18,
+                scheduled_month: 1,
+                scheduled_day: ((i % 28) + 1) as u8,
+                roles_total: 2,
+                roles_done: (i % 2) as usize,
+                time_since_last_role_h: if i % 2 == 1 { Some(2.0) } else { None },
+                has_delay_reason: has_delay,
+                server_workload: 3.0,
+                prev_lag_hours: if num > 1 { Some(16.0) } else { None },
+                prev_med_3_hours: if num > 1 { Some(15.0) } else { None },
+            });
+            roles.push(RoleRow {
+                project_id: prj.clone(),
+                server_id: srv.clone(),
+                project_kind: "series".into(),
+                number: num,
+                role: "TL".into(),
+                user_id: Some("usr_1".into()),
+                duration_hours: lag * 0.6,
+            });
+            roles.push(RoleRow {
+                project_id: prj,
+                server_id: srv,
+                project_kind: "series".into(),
+                number: num,
+                role: "QC".into(),
+                user_id: Some("usr_2".into()),
+                duration_hours: lag * 0.4,
+            });
+        }
+
+        let model = fit_model(
+            &releases[..56],
+            &roles,
+            &releases[56..68],
+            FitOptions::default(),
+        );
+        let metrics = evaluate(&model, &releases[..68], &releases[68..]);
+        assert_eq!(metrics.count, 12);
+        assert!(metrics.model_mae <= metrics.baseline_mae + 5.0);
+
+        let bytes = model.to_stmp().unwrap();
+        let reloaded = ReleaseModel::from_stmp(&bytes).unwrap();
+        assert_eq!(reloaded.sample_count(), model.sample_count());
+        assert_eq!(reloaded.project_count(), model.project_count());
+
+        let feats = ReleaseFeatures {
+            project_id: "prj_0",
+            server_id: "srv_0",
+            project_kind: "series",
+            prev_lag_hours: Some(16.0),
+            prev_med_3_hours: Some(15.0),
+            remaining_ratio: 0.5,
+            time_since_last_role_h: Some(2.0),
+            has_delay_reason: false,
+            server_workload: 3.0,
+            is_collab: false,
+            number: 4,
+            scheduled_dow: 2,
+            scheduled_hour: 18,
+            scheduled_month: 1,
+            scheduled_day: 10,
+            elapsed_hours: 0.0,
+            remaining_roles: &[],
+        };
+        let a = model.predict_release_lag(&feats);
+        let b = reloaded.predict_release_lag(&feats);
+        assert!((a.p50_hours - b.p50_hours).abs() < 0.05);
+        assert!(a.p25_hours <= a.p50_hours && a.p50_hours <= a.p80_hours);
     }
 }

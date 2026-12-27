@@ -166,6 +166,7 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
   external metadata with a freshness cutoff.
 - Localized verification and password-reset emails in `showtimes_session::mail` (Indonesian by default, English when
   requested) and added passkey-only signup (`startPasskeySignup` / `finishPasskeySignup`) with lockout protection.
-- Integrated the pure-Rust `STMP` v2 release-time and role-duration predictor in its own `showtimes_predictor` crate,
-  with optional `[predictor]` config (`model_path`, `watch_interval`), automatic background hot-reload, and GraphQL
-  fields `ProjectGQL.predictedRelease` and `ProjectGQL.estimatedRoleDuration`.
+- Integrated the pure-Rust `STMP` v2 release-time and role-duration predictor in its own `showtimes_predictor` crate
+  (default library has zero external dependencies; `--features cli` adds the cronjob trainer binary
+  `showtimes-predictor`), with optional `[predictor]` config (`model_path`, `watch_interval`), automatic background
+  hot-reload, and GraphQL fields `ProjectGQL.predictedRelease` and `ProjectGQL.estimatedRoleDuration`.

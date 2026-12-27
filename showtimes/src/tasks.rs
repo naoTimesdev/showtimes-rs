@@ -7,8 +7,8 @@ use futures_util::{StreamExt, stream};
 use reqwest::header::{HeaderMap, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH};
 use showtimes_db::{m::RSSFeed, rss};
 use showtimes_events::m::RSSEvent;
-use showtimes_rss::{FeedEntry, manager::make_entry_key};
 use showtimes_predictor::{ReleaseModel, SharedPredictor};
+use showtimes_rss::{FeedEntry, manager::make_entry_key};
 use tokio::time::MissedTickBehavior;
 
 use crate::state::{SharedShowtimesState, ShowtimesState};
