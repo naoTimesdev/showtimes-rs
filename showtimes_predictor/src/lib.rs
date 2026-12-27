@@ -283,6 +283,11 @@ fn write_str_table(
     Ok(index)
 }
 
+/// Whether a media kind is typically released as a single entry (no episode-to-episode history).
+pub fn is_single_entry_kind(kind: &str) -> bool {
+    matches!(kind, "movies" | "books" | "games" | "visual_novel")
+}
+
 fn feature_array(f: &ReleaseFeatures<'_>) -> [f64; N_FEATURES] {
     let has_prev = f.prev_lag_hours.is_some_and(|v| v.is_finite() && v >= 0.0);
     let prev_log = if has_prev {
@@ -330,7 +335,7 @@ fn feature_array(f: &ReleaseFeatures<'_>) -> [f64; N_FEATURES] {
         f64::from(f.has_delay_reason),
         f.server_workload.max(0.0).ln_1p(),
         f64::from(f.is_collab),
-        f64::from(f.number == 1),
+        f64::from(f.number == 1 && !is_single_entry_kind(f.project_kind)),
         is_season_start,
         dow_angle.sin(),
         dow_angle.cos(),
@@ -1098,6 +1103,10 @@ mod tests {
             "got {}",
             new_kind.p50_hours
         );
+        // Single-entry kinds do not set the premiere flag (`number == 1`)
+        assert!(is_single_entry_kind("games"));
+        assert!(is_single_entry_kind("movies"));
+        assert!(!is_single_entry_kind("series"));
     }
 
     #[test]

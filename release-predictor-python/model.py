@@ -481,6 +481,9 @@ def base_log_lag(model: PortableModel, project_id: str, server_id: str, kind: st
     return est, max(MIN_SPREAD, spread), source
 
 
+SINGLE_ENTRY_KINDS = frozenset({"movies", "books", "games", "visual_novel"})
+
+
 def _feature_vector(
     *,
     prev_lag_hours: float | None,
@@ -491,6 +494,7 @@ def _feature_vector(
     server_workload: float,
     is_collab: bool,
     number: int,
+    project_kind: str = "",
     scheduled_dow: int,
     scheduled_hour: int,
     scheduled_month: int,
@@ -522,7 +526,7 @@ def _feature_vector(
         1.0 if has_delay_reason else 0.0,
         math.log1p(max(server_workload, 0.0)),
         1.0 if is_collab else 0.0,
-        1.0 if number == 1 else 0.0,
+        1.0 if (number == 1 and project_kind not in SINGLE_ENTRY_KINDS) else 0.0,
         is_season_start,
         math.sin(dow_angle),
         math.cos(dow_angle),
@@ -546,6 +550,7 @@ def _row_features_from_record(rec: Any) -> list[float]:
         server_workload=float(rec.server_workload),
         is_collab=bool(rec.is_collab),
         number=int(rec.number),
+        project_kind=str(rec.project_kind),
         scheduled_dow=int(rec.scheduled_dow),
         scheduled_hour=int(rec.scheduled_hour),
         scheduled_month=int(sched.month),
@@ -756,6 +761,7 @@ def predict_release_lag(
         server_workload=server_workload,
         is_collab=is_collab,
         number=number,
+        project_kind=project_kind,
         scheduled_dow=scheduled_dow,
         scheduled_hour=scheduled_hour,
         scheduled_month=scheduled_month,

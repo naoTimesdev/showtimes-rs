@@ -487,7 +487,7 @@ impl ProjectGQL {
     /// Predicted release time range for an unreleased progress item
     ///
     /// Returns `null` when no prediction model is configured, the item is already released,
-    /// or the item has no scheduled time.
+    /// the item has no scheduled time, or a single-entry project lacks kind/server history.
     #[graphql(name = "predictedRelease")]
     async fn predicted_release(
         &self,
@@ -567,6 +567,12 @@ impl ProjectGQL {
             elapsed_hours,
             remaining_roles: &remaining_roles,
         });
+
+        let is_single_entry = showtimes_predictor::is_single_entry_kind(kind)
+            || (kind == "ova" && self.progress.len() <= 1);
+        if is_single_entry && pred.source == "global" {
+            return Ok(None);
+        }
 
         let add_hours = |h: f64| {
             let secs = (h * 3600.0).round() as i64;
