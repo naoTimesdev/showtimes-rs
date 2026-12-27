@@ -8,7 +8,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
 from model import PortableModel, fit_model, predict_release_lag, predict_role_duration
 from synthetic import ROLE_PROFILES, fit_priors, generate_synthetic
 
@@ -44,7 +43,9 @@ def _mae(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(np.mean(np.abs(y_true - y_pred)))
 
 
-def _predict_batch(model: PortableModel, df: pd.DataFrame, **overrides: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _predict_batch(
+    model: PortableModel, df: pd.DataFrame, **overrides: object
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     p25, p50, p80 = [], [], []
     for rec in df.itertuples(index=False):
         prev_val = getattr(rec, "prev_lag_1", np.nan)
@@ -119,7 +120,7 @@ def run_training(
 
     coverage = float(np.mean((y_valid >= p25) & (y_valid <= p80)))
     print(f"Train rows: {len(train_df)} | Valid rows: {len(valid_df)} (time-based 80/20 split)")
-    print(f"Fit time: {fit_ms:.1f} ms | Inference: {pred_us:.1f} µs/prediction (single-threaded Python)")
+    print(f"Fit time: {fit_ms:.1f} ms | Inference: {pred_us:.1f} µs/prediction (single-threaded Python)")  # ruff: ignore[ambiguous-unicode-character-string]
     print(f"Baseline MAE (hours):       {_mae(y_valid, base_p50):.2f}")
     print(f"Portable Linear MAE (h):    {_mae(y_valid, p50):.2f}")
     print(f"P25-P80 interval coverage:  {coverage * 100:.1f}% (target ~55%)")
@@ -142,7 +143,9 @@ def run_training(
             for r in valid_roles.itertuples(index=False)
         ]
         role_true = valid_roles["duration_hours"].to_numpy(dtype=float)
-        print(f"\nPer-role duration MAE ({len(valid_roles)} held-out steps): {_mae(role_true, np.asarray(role_preds)):.2f} h")
+        print(
+            f"\nPer-role duration MAE ({len(valid_roles)} held-out steps): {_mae(role_true, np.asarray(role_preds)):.2f} h"
+        )
 
         print("Typical global role durations (series profile):")
         for role_key, _ in ROLE_PROFILES["series"]:
@@ -159,7 +162,7 @@ def run_training(
             remaining_ratio=1.0 / 7.0,
             remaining_roles=[("QC", None)],
         )
-        print(f"\nLive ETA demo (24h elapsed, only QC left): {p_low:.1f}h – {p_high:.1f}h (P50: {p_mid:.1f}h from scheduled_at)")
+        print(f"\nLive ETA demo (24h elapsed, only QC left): {p_low:.1f}h – {p_high:.1f}h (P50: {p_mid:.1f}h from scheduled_at)")  # ruff: ignore[ambiguous-unicode-character-string]
 
     if extrapolate:
         print("\nCounterfactual extrapolation (smooth linear log-lag):")
@@ -185,7 +188,8 @@ def run_training(
     if export_path is not None:
         model.save(export_path)
         size_kb = export_path.stat().st_size / 1024.0
-        print(f"\nExported portable JSON model to {export_path} ({size_kb:.1f} KB)")
+        kind = "packed STMP" if export_path.suffix.lower() in (".stmp", ".bin") else "JSON"
+        print(f"\nExported {kind} model to {export_path} ({size_kb:.1f} KB)")
 
     return model
 
@@ -199,7 +203,7 @@ def main() -> None:
     parser.add_argument("--augment", type=Path, help="Optional synthetic releases CSV added to train split only")
     parser.add_argument("--augment-roles", type=Path, help="Optional synthetic roles CSV added to train split only")
     parser.add_argument("--extrapolate", action="store_true", help="Print counterfactual and OOD stress tests")
-    parser.add_argument("--export", type=Path, help="Write portable model.json artifact")
+    parser.add_argument("--export", type=Path, help="Write model artifact (.stmp/.bin for packed binary, .json for debug)")
     args = parser.parse_args()
 
     if args.synthetic:

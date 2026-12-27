@@ -53,6 +53,36 @@ DATABASE_URL="postgres://..." uv run --extra db python extract.py --out data/rea
 uv run python train.py --data data/real.csv --roles data/real_roles.csv --extrapolate --export data/model.json
 ```
 
+## Packed binary format (`STMP`, `.stmp` / `.bin`)
+
+Use `--export model.stmp` instead of `.json` for production. It uses **only** little-endian fixed-size records,
+interned string dictionaries, and `u16`/`i16` milli-log fixed-point numbers (`round(log1p(h) * 1000)`, max error
+`< 0.0005` in log space / ~0.05% on hours — zero `f16` crate or `serde` needed in Rust):
+
+```text
+HEADER (32 bytes, <4sHHHHHHIIII):
+  magic="STMP" (4B), version=1 (u16), flags=0 (u16),
+  n_weights (u16), n_kinds (u16), n_roles (u16), reserved (u16),
+  n_servers (u32), n_projects (u32), n_users (u32), global_count (u32)
+
+SCALARS (f32 LE):
+  global_p50, global_p80, residual_q25, residual_q50, residual_q80, weights[n_weights]
+
+STRING DICTIONARIES (u8 len + utf8 bytes, interned once):
+  kinds[n_kinds], roles[n_roles], servers[n_servers], projects[n_projects], users[n_users]
+
+DENSE TABLES (6B/entry: u16 p50_milli, u16 p80_milli, u16 count):
+  kind_lag[n_kinds], server_lag[n_servers], project_lag[n_projects], global_role[n_roles]
+
+SPARSE TABLES (u32 count + packed rows):
+  kind_role:        [u16 kind_id, u16 role_id, LogStat(6B)]     (10B/row)
+  server_role:      [u32 server_id, u16 role_id, LogStat(6B)]   (12B/row)
+  project_role:     [u32 project_id, u16 role_id, LogStat(6B)]  (12B/row)
+  user_role_offset: [u32 user_id, u16 role_id, i16 off_milli]   (8B/row)
+```
+
+`.json` is still supported for human inspection during debugging.
+
 ## Direct Rust port formula
 
 Load `model.json` once into memory. For a release prediction:

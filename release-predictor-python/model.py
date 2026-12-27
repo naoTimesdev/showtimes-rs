@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,73 @@ FEATURE_NAMES: tuple[str, ...] = (
     "is_collab",
     "is_weekend",
 )
+
+# Packed binary format ("STMP" = ShowTimes Model Pack, little-endian, zero external deps).
+STMP_MAGIC = b"STMP"
+STMP_VERSION = 1
+STMP_HEADER = struct.Struct("<4sHHHHHHIIII")
+STMP_STAT = struct.Struct("<HHH")        # (p50_milli, p80_milli, count) -> 6 bytes
+STMP_KIND_ROLE = struct.Struct("<HH")    # (kind_id, role_id) + STMP_STAT -> 10 bytes
+STMP_OWNER_ROLE = struct.Struct("<IH")   # (owner_id, role_id) + STMP_STAT -> 12 bytes
+STMP_USER_OFFSET = struct.Struct("<IHh") # (user_id, role_id, offset_milli) -> 8 bytes
+MILLI_SCALE = 1000.0
+
+
+def _to_u16_milli(value: float) -> int:
+    return max(0, min(65535, round(value * MILLI_SCALE)))
+
+
+def _to_i16_milli(value: float) -> int:
+    return max(-32768, min(32767, round(value * MILLI_SCALE)))
+
+
+def _to_u16_count(count: int) -> int:
+    return max(0, min(65535, count))
+
+
+def _write_str_table(out: bytearray, items: list[str]) -> dict[str, int]:
+    index: dict[str, int] = {}
+    for i, text in enumerate(items):
+        encoded = text.encode("utf-8")
+        if len(encoded) > 255:
+            raise ValueError(f"Dictionary string exceeds 255 bytes: {text!r}")
+        out.append(len(encoded))
+        out.extend(encoded)
+        index[text] = i
+    return index
+
+
+def _read_str_table(buf: memoryview, pos: int, count: int) -> tuple[list[str], int]:
+    items: list[str] = []
+    for _ in range(count):
+        if pos >= len(buf):
+            raise ValueError("Truncated STMP string table")
+        length = buf[pos]
+        pos += 1
+        end = pos + length
+        if end > len(buf):
+            raise ValueError("Truncated STMP string entry")
+        items.append(bytes(buf[pos:end]).decode("utf-8"))
+        pos = end
+    return items, pos
+
+
+def _pack_stat(out: bytearray, stat: LogStats | None) -> None:
+    if stat is None:
+        out.extend(STMP_STAT.pack(0, 0, 0))
+    else:
+        out.extend(STMP_STAT.pack(_to_u16_milli(stat.p50), _to_u16_milli(stat.p80), _to_u16_count(stat.count)))
+
+
+def _unpack_stat(buf: memoryview, pos: int) -> tuple[LogStats | None, int]:
+    if pos + STMP_STAT.size > len(buf):
+        raise ValueError("Truncated STMP LogStat record")
+    p50_m, p80_m, count = STMP_STAT.unpack_from(buf, pos)
+    pos += STMP_STAT.size
+    if count == 0:
+        return None, pos
+    return LogStats(p50=p50_m / MILLI_SCALE, p80=p80_m / MILLI_SCALE, count=count), pos
+
 
 # Shrinkage strengths (higher = require more samples before trusting the narrower bucket).
 SHRINK_KIND = 10.0
@@ -78,11 +146,117 @@ class PortableModel:
     user_role_offset: dict[str, float] = field(default_factory=dict) # key: "{user_id}|{role}"
 
     def save(self, path: Path) -> None:
+        if path.suffix.lower() in (".stmp", ".bin"):
+            self.save_packed(path)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
 
+    def save_packed(self, path: Path) -> None:
+        """Write a compact little-endian `.stmp` binary file with interned IDs and fixed-point stats."""
+        kinds = sorted(
+            {
+                *self.kind_lag.keys(),
+                *(k.split("|", 1)[0] for k in self.kind_role),
+            }
+        )
+        roles = sorted(
+            {
+                *self.global_role.keys(),
+                *(k.split("|", 1)[1] for k in self.kind_role),
+                *(k.split("|", 1)[1] for k in self.server_role),
+                *(k.split("|", 1)[1] for k in self.project_role),
+                *(k.split("|", 1)[1] for k in self.user_role_offset),
+            }
+        )
+        servers = sorted(
+            {
+                *self.server_lag.keys(),
+                *(k.split("|", 1)[0] for k in self.server_role),
+            }
+        )
+        projects = sorted(
+            {
+                *self.project_lag.keys(),
+                *(k.split("|", 1)[0] for k in self.project_role),
+            }
+        )
+        users = sorted({k.split("|", 1)[0] for k in self.user_role_offset})
+
+        out = bytearray()
+        out.extend(
+            STMP_HEADER.pack(
+                STMP_MAGIC,
+                STMP_VERSION,
+                0,  # flags (reserved)
+                len(self.weights),
+                len(kinds),
+                len(roles),
+                0,  # reserved
+                len(servers),
+                len(projects),
+                len(users),
+                self.global_lag.count,
+            )
+        )
+        scalars = [
+            self.global_lag.p50,
+            self.global_lag.p80,
+            self.residual_q25,
+            self.residual_q50,
+            self.residual_q80,
+            *self.weights,
+        ]
+        out.extend(struct.pack(f"<{len(scalars)}f", *scalars))
+
+        kind_idx = _write_str_table(out, kinds)
+        role_idx = _write_str_table(out, roles)
+        srv_idx = _write_str_table(out, servers)
+        prj_idx = _write_str_table(out, projects)
+        usr_idx = _write_str_table(out, users)
+
+        # Dense tables (6 bytes/entry)
+        for kind in kinds:
+            _pack_stat(out, self.kind_lag.get(kind))
+        for srv in servers:
+            _pack_stat(out, self.server_lag.get(srv))
+        for prj in projects:
+            _pack_stat(out, self.project_lag.get(prj))
+        for role in roles:
+            _pack_stat(out, self.global_role.get(role))
+
+        # Sparse role tables (interned integer keys + 6-byte LogStat)
+        out.extend(struct.pack("<I", len(self.kind_role)))
+        for key, stat in sorted(self.kind_role.items()):
+            k, r = key.split("|", 1)
+            out.extend(STMP_KIND_ROLE.pack(kind_idx[k], role_idx[r]))
+            _pack_stat(out, stat)
+
+        out.extend(struct.pack("<I", len(self.server_role)))
+        for key, stat in sorted(self.server_role.items()):
+            s, r = key.split("|", 1)
+            out.extend(STMP_OWNER_ROLE.pack(srv_idx[s], role_idx[r]))
+            _pack_stat(out, stat)
+
+        out.extend(struct.pack("<I", len(self.project_role)))
+        for key, stat in sorted(self.project_role.items()):
+            p, r = key.split("|", 1)
+            out.extend(STMP_OWNER_ROLE.pack(prj_idx[p], role_idx[r]))
+            _pack_stat(out, stat)
+
+        # User-role speed offsets (8 bytes/entry)
+        out.extend(struct.pack("<I", len(self.user_role_offset)))
+        for key, offset in sorted(self.user_role_offset.items()):
+            u, r = key.split("|", 1)
+            out.extend(STMP_USER_OFFSET.pack(usr_idx[u], role_idx[r], _to_i16_milli(offset)))
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(out)
+
     @classmethod
     def load(cls, path: Path) -> PortableModel:
+        if path.suffix.lower() in (".stmp", ".bin"):
+            return cls.load_packed(path)
         raw = json.loads(path.read_text(encoding="utf-8"))
 
         def to_stats_map(data: dict[str, Any]) -> dict[str, LogStats]:
@@ -104,6 +278,117 @@ class PortableModel:
             server_role=to_stats_map(raw["server_role"]),
             project_role=to_stats_map(raw["project_role"]),
             user_role_offset=raw["user_role_offset"],
+        )
+
+    @classmethod
+    def load_packed(cls, path: Path) -> PortableModel:
+        """Load a packed `.stmp` binary artifact."""
+        buf = memoryview(path.read_bytes())
+        if len(buf) < STMP_HEADER.size:
+            raise ValueError("File is smaller than STMP header")
+        (
+            magic,
+            version,
+            _flags,
+            n_weights,
+            n_kinds,
+            n_roles,
+            _reserved,
+            n_servers,
+            n_projects,
+            n_users,
+            global_count,
+        ) = STMP_HEADER.unpack_from(buf, 0)
+        if magic != STMP_MAGIC or version != STMP_VERSION:
+            raise ValueError(f"Unsupported STMP file (magic={magic!r}, version={version})")
+        pos = STMP_HEADER.size
+
+        n_scalars = 5 + n_weights
+        scalar_fmt = struct.Struct(f"<{n_scalars}f")
+        if pos + scalar_fmt.size > len(buf):
+            raise ValueError("Truncated STMP scalars")
+        scalars = scalar_fmt.unpack_from(buf, pos)
+        pos += scalar_fmt.size
+        global_p50, global_p80, q25, q50, q80 = scalars[:5]
+        weights = list(scalars[5:])
+
+        kinds, pos = _read_str_table(buf, pos, n_kinds)
+        roles, pos = _read_str_table(buf, pos, n_roles)
+        servers, pos = _read_str_table(buf, pos, n_servers)
+        projects, pos = _read_str_table(buf, pos, n_projects)
+        users, pos = _read_str_table(buf, pos, n_users)
+
+        def read_dense(keys: list[str]) -> tuple[dict[str, LogStats], int]:
+            nonlocal pos
+            table: dict[str, LogStats] = {}
+            for key in keys:
+                stat, pos = _unpack_stat(buf, pos)
+                if stat is not None:
+                    table[key] = stat
+            return table, pos
+
+        kind_lag, pos = read_dense(kinds)
+        server_lag, pos = read_dense(servers)
+        project_lag, pos = read_dense(projects)
+        global_role, pos = read_dense(roles)
+
+        def read_u32() -> int:
+            nonlocal pos
+            if pos + 4 > len(buf):
+                raise ValueError("Truncated STMP count")
+            val = struct.unpack_from("<I", buf, pos)[0]
+            pos += 4
+            return val
+
+        kind_role: dict[str, LogStats] = {}
+        for _ in range(read_u32()):
+            k_id, r_id = STMP_KIND_ROLE.unpack_from(buf, pos)
+            pos += STMP_KIND_ROLE.size
+            stat, pos = _unpack_stat(buf, pos)
+            if stat is not None:
+                kind_role[f"{kinds[k_id]}|{roles[r_id]}"] = stat
+
+        server_role: dict[str, LogStats] = {}
+        for _ in range(read_u32()):
+            s_id, r_id = STMP_OWNER_ROLE.unpack_from(buf, pos)
+            pos += STMP_OWNER_ROLE.size
+            stat, pos = _unpack_stat(buf, pos)
+            if stat is not None:
+                server_role[f"{servers[s_id]}|{roles[r_id]}"] = stat
+
+        project_role: dict[str, LogStats] = {}
+        for _ in range(read_u32()):
+            p_id, r_id = STMP_OWNER_ROLE.unpack_from(buf, pos)
+            pos += STMP_OWNER_ROLE.size
+            stat, pos = _unpack_stat(buf, pos)
+            if stat is not None:
+                project_role[f"{projects[p_id]}|{roles[r_id]}"] = stat
+
+        user_role_offset: dict[str, float] = {}
+        for _ in range(read_u32()):
+            u_id, r_id, off_m = STMP_USER_OFFSET.unpack_from(buf, pos)
+            pos += STMP_USER_OFFSET.size
+            user_role_offset[f"{users[u_id]}|{roles[r_id]}"] = off_m / MILLI_SCALE
+
+        if pos != len(buf):
+            raise ValueError(f"Trailing bytes in STMP file ({len(buf) - pos} extra)")
+
+        return cls(
+            version=version,
+            feature_names=list(FEATURE_NAMES[: len(weights)]),
+            weights=weights,
+            residual_q25=q25,
+            residual_q50=q50,
+            residual_q80=q80,
+            global_lag=LogStats(p50=global_p50, p80=global_p80, count=global_count),
+            kind_lag=kind_lag,
+            server_lag=server_lag,
+            project_lag=project_lag,
+            global_role=global_role,
+            kind_role=kind_role,
+            server_role=server_role,
+            project_role=project_role,
+            user_role_offset=user_role_offset,
         )
 
 
