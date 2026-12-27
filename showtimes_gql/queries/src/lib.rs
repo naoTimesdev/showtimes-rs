@@ -11,7 +11,7 @@ use showtimes_db::{
     users::UserFilter,
 };
 use showtimes_gql_common::{
-    DbErrorExt, GQLErrorCode, UserKindGQL,
+    DbErrorExt, GQLErrorCode, ServerInfoGQL, UserKindGQL,
     cookies::LoginCookies,
     data_loader::{ServerAndOwnerId, ServerDataLoader},
     errors::GQLError,
@@ -275,6 +275,18 @@ impl QueryRoot {
             .await
             .db_error(GQLErrorCode::NewsRequestFails)?;
         Ok(news.into_iter().map(NewsGQL::from).collect())
+    }
+
+    /// Version and startup information for the running server (admins only)
+    #[graphql(
+        name = "serverInfo",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)",
+        visible = "visible_minimum_admin"
+    )]
+    async fn server_info(&self, ctx: &Context<'_>) -> ServerInfoGQL {
+        ctx.data_opt::<ServerInfoGQL>()
+            .cloned()
+            .unwrap_or_else(|| ServerInfoGQL::fallback(env!("CARGO_PKG_VERSION")))
     }
 
     /// Status of the active release-time prediction model (admins only)

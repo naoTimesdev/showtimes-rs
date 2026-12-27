@@ -219,6 +219,11 @@ async fn main() -> color_eyre::Result<()> {
     let discord = Arc::new(discord);
 
     let predictor: showtimes_predictor::SharedPredictor = Arc::default();
+    let server_info = showtimes_gql_common::ServerInfoGQL::new(
+        env!("CARGO_PKG_VERSION"),
+        env!("GIT_COMMIT"),
+        jiff::Timestamp::now(),
+    );
     let initial_predictor_sig = match &config.predictor {
         Some(pred) => {
             let path = std::path::PathBuf::from(&pred.model_path);
@@ -242,6 +247,7 @@ async fn main() -> color_eyre::Result<()> {
         .data(session.clone())
         .data(discord.clone())
         .data(predictor.clone())
+        .data(server_info)
         .data(Arc::new(anilist_provider));
     if let Some(email) = &config.email {
         let mailer = showtimes_session::mail::Mailer::new(email, &config.ui_url)

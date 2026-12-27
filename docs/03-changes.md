@@ -174,3 +174,5 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
   `sibling_role_med` unseen-role fallback), wired live DB features (`prev_lag_hours`, `prev_med_3_hours`,
   `time_since_last_role_h`, `server_workload`), added admin-only `predictorInfo`, and documented systemd timer / Docker
   cron setup in [10](10-predictor.md).
+- Added admin-only `serverInfo` query (`version`, `commit`, `startedAt`) so the dashboard can show version info and
+  live uptime.

@@ -177,7 +177,7 @@ impl From<&[fastnomicon::timestring::TimeTuple]> for TimeStringGQL {
 }
 
 /// A wrapper around [`jiff::Timestamp`] to allow it to be used in GraphQL
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct DateTimeGQL(
     /// A datetime timestamp format in UTC timezone, follows RFC3339 format
     jiff::Timestamp,
@@ -661,3 +661,36 @@ pub struct IntegrationFilterGQL {
 /// The address that a request comes from, to limit attempts
 #[derive(Debug, Clone)]
 pub struct ClientIp(pub String);
+
+/// Version and startup information for the running server
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(name = "ServerInfoGQL")]
+pub struct ServerInfoGQL {
+    /// Server version
+    pub version: String,
+    /// Git commit hash used for this build
+    pub commit: String,
+    /// When the server process started (UTC)
+    #[graphql(name = "startedAt")]
+    pub started_at: DateTimeGQL,
+}
+
+impl ServerInfoGQL {
+    /// Create a new [`ServerInfoGQL`] instance
+    pub fn new(
+        version: impl Into<String>,
+        commit: impl Into<String>,
+        started_at: jiff::Timestamp,
+    ) -> Self {
+        Self {
+            version: version.into(),
+            commit: commit.into(),
+            started_at: started_at.into(),
+        }
+    }
+
+    /// Fallback instance when server info was not injected into the schema
+    pub fn fallback(version: impl Into<String>) -> Self {
+        Self::new(version, "unknown", jiff::Timestamp::now())
+    }
+}
