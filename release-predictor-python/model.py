@@ -426,24 +426,23 @@ def _shrink_spread(prior: float, stats: LogStats | None, strength: float) -> flo
 
 
 def base_log_lag(model: PortableModel, project_id: str, server_id: str, kind: str) -> tuple[float, float, str]:
-    """Return `(base_p50_log, local_spread_log, source)` via hierarchical shrinkage."""
-    est = model.global_lag.p50
-    spread = max(MIN_SPREAD, model.global_lag.spread)
-    source = "global"
-
+    """Return `(base_p50_log, local_spread_log, source)`, isolated by media kind when available."""
     k = model.kind_lag.get(kind)
-    if k is not None:
-        est = _shrink(est, k, SHRINK_KIND)
-        spread = _shrink_spread(spread, k, SHRINK_KIND)
-        if k.count >= 3:
-            source = "kind"
-
-    s = model.server_lag.get(server_id)
-    if s is not None:
-        est = _shrink(est, s, SHRINK_SERVER)
-        spread = _shrink_spread(spread, s, SHRINK_SERVER)
-        if s.count >= 3:
-            source = "server"
+    if k is not None and k.count >= 3:
+        est, spread, source = k.p50, max(MIN_SPREAD, k.spread), "kind"
+    else:
+        est = model.global_lag.p50
+        spread = max(MIN_SPREAD, model.global_lag.spread)
+        source = "global"
+        if k is not None:
+            est = _shrink(est, k, SHRINK_KIND)
+            spread = _shrink_spread(spread, k, SHRINK_KIND)
+        s = model.server_lag.get(server_id)
+        if s is not None:
+            est = _shrink(est, s, SHRINK_SERVER)
+            spread = _shrink_spread(spread, s, SHRINK_SERVER)
+            if s.count >= 3:
+                source = "server"
 
     p = model.project_lag.get(project_id)
     if p is not None:
@@ -617,14 +616,34 @@ def fit_model(
             if "user_id" in r_clean.columns:
                 assigned = r_clean.dropna(subset=["user_id"])
                 for (uid, role_key), grp in assigned.groupby(["user_id", "role"]):
-                    g_stats = model.global_role.get(str(role_key))
-                    if g_stats is None:
-                        continue
-                    vals = np.log1p(grp["duration_hours"].to_numpy(dtype=float))
-                    w = len(vals) / (len(vals) + SHRINK_USER_ROLE)
-                    model.user_role_offset[f"{uid}|{role_key}"] = float(w * (np.median(vals) - g_stats.p50))
+                    diffs: list[float] = []
+                    for rec in grp.itertuples(index=False):
+                        k_stats = model.kind_role.get(f"{rec.project_kind}|{role_key}")
+                        prior = k_stats if (k_stats is not None and k_stats.count >= 3) else model.global_role.get(str(role_key))
+                        if prior is not None:
+                            diffs.append(math.log1p(float(rec.duration_hours)) - prior.p50)
+                    if diffs:
+                        w = len(diffs) / (len(diffs) + SHRINK_USER_ROLE)
+                        model.user_role_offset[f"{uid}|{role_key}"] = float(max(-0.75, min(0.75, w * float(np.median(diffs)))))
 
     return model
+
+
+def _sibling_role_median(model: PortableModel, project_id: str, server_id: str, kind: str) -> tuple[float, float]:
+    def med_pair(stats: list[LogStats]) -> tuple[float, float]:
+        return float(np.median([s.p50 for s in stats])), float(np.median([s.p80 for s in stats]))
+
+    prj_sibs = [s for key, s in model.project_role.items() if key.startswith(f"{project_id}|")]
+    if prj_sibs:
+        return med_pair(prj_sibs)
+    kind_sibs = [s for key, s in model.kind_role.items() if key.startswith(f"{kind}|")]
+    if kind_sibs:
+        return med_pair(kind_sibs)
+    global_sibs = list(model.global_role.values())
+    if global_sibs:
+        return med_pair(global_sibs)
+    base, spread, _ = base_log_lag(model, project_id, server_id, kind)
+    return math.log1p(max(0.05, math.expm1(base) / 7.0)), math.log1p(max(0.05, math.expm1(base + 0.84 * spread) / 7.0))
 
 
 def predict_role_duration(
@@ -637,27 +656,25 @@ def predict_role_duration(
     user_id: str | None = None,
 ) -> tuple[float, float, str]:
     """Predict how long one role typically takes: `(p50_hours, p80_hours, source)`."""
-    p50 = model.global_lag.p50 - 1.5
-    p80 = model.global_lag.p80 - 1.3
-    source = "fallback"
-
-    g = model.global_role.get(role)
-    if g is not None:
-        p50, p80, source = g.p50, g.p80, "global"
-
     k = model.kind_role.get(f"{project_kind}|{role}")
-    if k is not None:
-        p50 = _shrink(p50, k, SHRINK_ROLE_KIND)
-        p80 = _shrink_p80(p80, k, SHRINK_ROLE_KIND)
-        if k.count >= 3:
-            source = "kind"
-
-    s = model.server_role.get(f"{server_id}|{role}")
-    if s is not None:
-        p50 = _shrink(p50, s, SHRINK_ROLE_SERVER)
-        p80 = _shrink_p80(p80, s, SHRINK_ROLE_SERVER)
-        if s.count >= 3:
-            source = "server"
+    if k is not None and k.count >= 3:
+        p50, p80, source = k.p50, k.p80, "kind"
+    else:
+        g = model.global_role.get(role)
+        if g is not None:
+            p50, p80, source = g.p50, g.p80, "global"
+            if k is not None:
+                p50 = _shrink(p50, k, SHRINK_ROLE_KIND)
+                p80 = _shrink_p80(p80, k, SHRINK_ROLE_KIND)
+            s = model.server_role.get(f"{server_id}|{role}")
+            if s is not None:
+                p50 = _shrink(p50, s, SHRINK_ROLE_SERVER)
+                p80 = _shrink_p80(p80, s, SHRINK_ROLE_SERVER)
+                if s.count >= 3:
+                    source = "server"
+        else:
+            p50, p80 = _sibling_role_median(model, project_id, server_id, project_kind)
+            source = "fallback"
 
     p = model.project_role.get(f"{project_id}|{role}")
     if p is not None:
@@ -667,7 +684,7 @@ def predict_role_duration(
             source = "project"
 
     if user_id:
-        offset = model.user_role_offset.get(f"{user_id}|{role}", 0.0)
+        offset = max(-0.75, min(0.75, model.user_role_offset.get(f"{user_id}|{role}", 0.0)))
         p50 += offset
         p80 += offset
 

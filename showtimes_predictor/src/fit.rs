@@ -325,20 +325,27 @@ pub fn fit_model(
     let mut user_buckets: HashMap<(String, String), Vec<f64>> = HashMap::new();
     for r in &r_clean {
         if let Some(uid) = &r.user_id {
-            user_buckets
-                .entry((uid.clone(), r.role.clone()))
-                .or_default()
-                .push(r.duration_hours.ln_1p());
+            // Measure speed relative to this project's own media kind, not global_role
+            let prior = kind_role
+                .get(&(r.project_kind.clone(), r.role.clone()))
+                .filter(|s| s.count >= 3)
+                .or_else(|| global_role.get(&r.role));
+            if let Some(p) = prior {
+                user_buckets
+                    .entry((uid.clone(), r.role.clone()))
+                    .or_default()
+                    .push(r.duration_hours.ln_1p() - p.p50);
+            }
         }
     }
     let user_role_offset = user_buckets
         .into_iter()
-        .filter_map(|((uid, role), mut vals)| {
-            let g = global_role.get(&role)?;
-            vals.sort_by(f64::total_cmp);
-            let n = vals.len() as f64;
+        .map(|((uid, role), mut diffs)| {
+            diffs.sort_by(f64::total_cmp);
+            let n = diffs.len() as f64;
             let w = n / (n + SHRINK_USER_ROLE);
-            Some(((uid, role), w * (quantile(&vals, 0.50) - g.p50)))
+            let offset = (w * quantile(&diffs, 0.50)).clamp(-0.75, 0.75);
+            ((uid, role), offset)
         })
         .collect();
 

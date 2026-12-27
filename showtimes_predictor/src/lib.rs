@@ -343,6 +343,24 @@ fn shrink_val(prior: f64, value: f64, count: u32, strength: f64) -> f64 {
     weight * value + (1.0 - weight) * prior
 }
 
+fn median_pair(mut pairs: Vec<(f64, f64)>) -> Option<(f64, f64)> {
+    if pairs.is_empty() {
+        return None;
+    }
+    let mid = pairs.len() / 2;
+    let pick = |mut vals: Vec<f64>| {
+        vals.sort_by(f64::total_cmp);
+        if vals.len().is_multiple_of(2) {
+            0.5 * (vals[mid - 1] + vals[mid])
+        } else {
+            vals[mid]
+        }
+    };
+    let p50 = pick(pairs.iter().map(|p| p.0).collect());
+    let p80 = pick(pairs.drain(..).map(|p| p.1).collect());
+    Some((p50, p80))
+}
+
 impl ReleaseModel {
     /// Return an empty default model with zeroed weights.
     pub fn empty() -> Self {
@@ -636,24 +654,28 @@ impl ReleaseModel {
         server_id: &str,
         kind: &str,
     ) -> (f64, f64, &'static str) {
-        let mut est = self.global_lag.p50;
-        let mut spread = self.global_lag.spread.max(MIN_SPREAD);
-        let mut source = "global";
+        // Isolate by media kind so fast series never drag down slow games/novels (or vice versa)
+        let (mut est, mut spread, mut source) = match self.kind_lag.get(kind) {
+            Some(stat) if stat.count >= 3 => (stat.p50, stat.spread.max(MIN_SPREAD), "kind"),
+            kind_opt => {
+                let mut est = self.global_lag.p50;
+                let mut spread = self.global_lag.spread.max(MIN_SPREAD);
+                let mut source = "global";
+                if let Some(stat) = kind_opt {
+                    est = shrink_val(est, stat.p50, stat.count, SHRINK_KIND);
+                    spread = shrink_val(spread, stat.spread, stat.count, SHRINK_KIND);
+                }
+                if let Some(stat) = self.server_lag.get(server_id) {
+                    est = shrink_val(est, stat.p50, stat.count, SHRINK_SERVER);
+                    spread = shrink_val(spread, stat.spread, stat.count, SHRINK_SERVER);
+                    if stat.count >= 3 {
+                        source = "server";
+                    }
+                }
+                (est, spread, source)
+            }
+        };
 
-        if let Some(stat) = self.kind_lag.get(kind) {
-            est = shrink_val(est, stat.p50, stat.count, SHRINK_KIND);
-            spread = shrink_val(spread, stat.spread, stat.count, SHRINK_KIND);
-            if stat.count >= 3 {
-                source = "kind";
-            }
-        }
-        if let Some(stat) = self.server_lag.get(server_id) {
-            est = shrink_val(est, stat.p50, stat.count, SHRINK_SERVER);
-            spread = shrink_val(spread, stat.spread, stat.count, SHRINK_SERVER);
-            if stat.count >= 3 {
-                source = "server";
-            }
-        }
         if let Some(stat) = self.project_lag.get(project_id) {
             est = shrink_val(est, stat.p50, stat.count, SHRINK_PROJECT);
             spread = shrink_val(spread, stat.spread, stat.count, SHRINK_PROJECT);
@@ -662,6 +684,36 @@ impl ReleaseModel {
             }
         }
         (est, spread.max(MIN_SPREAD), source)
+    }
+
+    fn sibling_role_median(&self, project_id: &str, server_id: &str, kind: &str) -> (f64, f64) {
+        let project_sibs: Vec<(f64, f64)> = self
+            .project_role
+            .iter()
+            .filter(|((p, _), _)| p == project_id)
+            .map(|(_, s)| (s.p50, s.p80))
+            .collect();
+        if let Some(pair) = median_pair(project_sibs) {
+            return pair;
+        }
+        let kind_sibs: Vec<(f64, f64)> = self
+            .kind_role
+            .iter()
+            .filter(|((k, _), _)| k == kind)
+            .map(|(_, s)| (s.p50, s.p80))
+            .collect();
+        if let Some(pair) = median_pair(kind_sibs) {
+            return pair;
+        }
+        let global_sibs: Vec<(f64, f64)> =
+            self.global_role.values().map(|s| (s.p50, s.p80)).collect();
+        if let Some(pair) = median_pair(global_sibs) {
+            return pair;
+        }
+        let (base, spread, _) = self.base_log_lag(project_id, server_id, kind);
+        let p50 = (base.exp_m1() / 7.0).max(0.05).ln_1p();
+        let p80 = ((base + 0.84 * spread).exp_m1() / 7.0).max(0.05).ln_1p();
+        (p50, p80)
     }
 
     /// Estimate how long a single role typically takes (in hours).
@@ -673,35 +725,40 @@ impl ReleaseModel {
         project_kind: &str,
         user_id: Option<&str>,
     ) -> RoleEstimate {
-        let mut p50 = self.global_lag.p50 - 1.5;
-        let mut p80 = self.global_lag.p80 - 1.3;
-        let mut source = "fallback";
-
-        if let Some(stat) = self.global_role.get(role) {
-            p50 = stat.p50;
-            p80 = stat.p80;
-            source = "global";
-        }
-        if let Some(stat) = self
+        let kind_stat = self
             .kind_role
-            .get(&(project_kind.to_string(), role.to_string()))
-        {
-            p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_KIND);
-            p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_KIND);
-            if stat.count >= 3 {
-                source = "kind";
-            }
-        }
-        if let Some(stat) = self
-            .server_role
-            .get(&(server_id.to_string(), role.to_string()))
-        {
-            p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_SERVER);
-            p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_SERVER);
-            if stat.count >= 3 {
-                source = "server";
-            }
-        }
+            .get(&(project_kind.to_string(), role.to_string()));
+        // Keep role estimates inside the same media kind when enough kind samples exist
+        let (mut p50, mut p80, mut source) = match kind_stat {
+            Some(stat) if stat.count >= 3 => (stat.p50, stat.p80, "kind"),
+            _ => match self.global_role.get(role) {
+                Some(global_stat) => {
+                    let mut p50 = global_stat.p50;
+                    let mut p80 = global_stat.p80;
+                    let mut source = "global";
+                    if let Some(stat) = kind_stat {
+                        p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_KIND);
+                        p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_KIND);
+                    }
+                    if let Some(stat) = self
+                        .server_role
+                        .get(&(server_id.to_string(), role.to_string()))
+                    {
+                        p50 = shrink_val(p50, stat.p50, stat.count, SHRINK_ROLE_SERVER);
+                        p80 = shrink_val(p80, stat.p80, stat.count, SHRINK_ROLE_SERVER);
+                        if stat.count >= 3 {
+                            source = "server";
+                        }
+                    }
+                    (p50, p80, source)
+                }
+                None => {
+                    let (p50, p80) = self.sibling_role_median(project_id, server_id, project_kind);
+                    (p50, p80, "fallback")
+                }
+            },
+        };
+
         if let Some(stat) = self
             .project_role
             .get(&(project_id.to_string(), role.to_string()))
@@ -713,12 +770,13 @@ impl ReleaseModel {
             }
         }
         if let Some(uid) = user_id
-            && let Some(offset) = self
+            && let Some(&offset) = self
                 .user_role_offset
                 .get(&(uid.to_string(), role.to_string()))
         {
-            p50 += offset;
-            p80 += offset;
+            let clamped = offset.clamp(-0.75, 0.75);
+            p50 += clamped;
+            p80 += clamped;
         }
 
         let p50_hours = p50.max(0.0).exp_m1().max(0.05);
@@ -1050,5 +1108,56 @@ mod tests {
         let b = reloaded.predict_release_lag(&feats);
         assert!((a.p50_hours - b.p50_hours).abs() < 0.05);
         assert!(a.p25_hours <= a.p50_hours && a.p50_hours <= a.p80_hours);
+    }
+
+    #[test]
+    fn kind_isolated_roles_and_sibling_fallback() {
+        let mut model = ReleaseModel::empty();
+        // Series TL is ~4h; game TL is ~120h; server_role mixes both and must NOT drag game down
+        model.global_role.insert(
+            "TL".into(),
+            LogStats {
+                p50: 4.0f64.ln_1p(),
+                p80: 8.0f64.ln_1p(),
+                spread: 0.5,
+                count: 200,
+            },
+        );
+        model.kind_role.insert(
+            ("series".into(), "TL".into()),
+            LogStats {
+                p50: 4.0f64.ln_1p(),
+                p80: 8.0f64.ln_1p(),
+                spread: 0.5,
+                count: 150,
+            },
+        );
+        model.kind_role.insert(
+            ("games".into(), "TL".into()),
+            LogStats {
+                p50: 120.0f64.ln_1p(),
+                p80: 180.0f64.ln_1p(),
+                spread: 0.5,
+                count: 12,
+            },
+        );
+        model.server_role.insert(
+            ("srv".into(), "TL".into()),
+            LogStats {
+                p50: 6.0f64.ln_1p(),
+                p80: 10.0f64.ln_1p(),
+                spread: 0.5,
+                count: 50,
+            },
+        );
+
+        let game_tl = model.predict_role_duration("TL", "new_game", "srv", "games", None);
+        assert_eq!(game_tl.source, "kind");
+        assert!(game_tl.p50_hours > 100.0, "got {}", game_tl.p50_hours);
+
+        // Unseen custom role on a game uses sibling role median in `games`, not `series`
+        let game_kfx = model.predict_role_duration("KFX", "new_game", "srv", "games", None);
+        assert_eq!(game_kfx.source, "fallback");
+        assert!(game_kfx.p50_hours > 100.0, "got {}", game_kfx.p50_hours);
     }
 }
