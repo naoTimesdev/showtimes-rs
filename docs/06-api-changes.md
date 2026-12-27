@@ -74,6 +74,7 @@ The rules are in [09](09-accounts-and-login.md).
 - `ProgressCreateInputGQL.title` accepts an optional item title (up to 128 characters) when adding progress items.
 - `ProjectGQL.estimatedRoleDuration(role)` returns `{ p50Hours, p80Hours, source }` for how long a role on the project
   usually takes when a prediction model is configured.
+- `predictorInfo` (admins only) returns `{ loaded, sampleCount, projectCount }` for the active prediction model.
 - `ProjectProgressGQL.scheduledAt` replaces `airDate`.
 - `ExternalSearch.totalCount` replaces `episodes`.
 - `servers(search:)` finds the same way, but only the servers that the user may see: their own, or all for admins.

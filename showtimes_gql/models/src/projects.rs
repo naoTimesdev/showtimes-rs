@@ -70,6 +70,18 @@ pub enum ProjectStatusGQL {
     Archived,
 }
 
+/// Status of the active release-time prediction model
+#[derive(SimpleObject, Clone)]
+#[graphql(name = "PredictorInfoGQL", rename_fields = "camelCase")]
+pub struct PredictorInfoGQL {
+    /// Whether a model file is currently loaded
+    pub loaded: bool,
+    /// Number of training release samples in the active model
+    pub sample_count: u32,
+    /// Number of projects represented in the active model
+    pub project_count: u32,
+}
+
 /// Predicted release time range for an unreleased progress item
 #[derive(SimpleObject, Clone)]
 #[graphql(name = "ReleasePredictionGQL", rename_fields = "camelCase")]
@@ -548,16 +560,24 @@ impl ProjectGQL {
         let now = jiff::Timestamp::now();
         let elapsed_hours = ((now.as_second() - scheduled_at.as_second()).max(0) as f64) / 3600.0;
         let dt = jiff::tz::TimeZone::UTC.to_datetime(scheduled_at);
+
+        let (prev_lag_hours, prev_med_3_hours, time_since_last_role_h, server_workload) =
+            if let Some(db) = ctx.data_opt::<showtimes_db::DatabaseShared>() {
+                load_live_prediction_features(db, self.id, self.creator, item.number).await
+            } else {
+                (None, None, None, 1.0)
+            };
+
         let pred = model.predict_release_lag(&showtimes_predictor::ReleaseFeatures {
             project_id: &project_id,
             server_id: &server_id,
             project_kind: kind,
-            prev_lag_hours: None,
-            prev_med_3_hours: None,
+            prev_lag_hours,
+            prev_med_3_hours,
             remaining_ratio,
-            time_since_last_role_h: None,
+            time_since_last_role_h,
             has_delay_reason: item.delay_reason.is_some(),
-            server_workload: 1.0,
+            server_workload,
             is_collab,
             number: item.number,
             scheduled_dow: dt.weekday().to_monday_zero_offset() as u8,
@@ -776,6 +796,91 @@ impl ProjectGQL {
         self.disable_collaboration_fetch = true;
         self
     }
+}
+
+async fn load_live_prediction_features(
+    db: &showtimes_db::DatabaseShared,
+    project_id: showtimes_shared::ulid::Ulid,
+    server_id: showtimes_shared::ulid::Ulid,
+    number: u64,
+) -> (Option<f64>, Option<f64>, Option<f64>, f64) {
+    let project_uuid = showtimes_shared::ulid_to_uuid(project_id);
+    let server_uuid = showtimes_shared::ulid_to_uuid(server_id);
+    let num_i64 = number.min(i64::MAX as u64) as i64;
+
+    let recent_lags: Vec<f64> = showtimes_db::sqlx::query_scalar(
+        "SELECT extract(epoch FROM (e.timestamp - (e.data->>'scheduled_at')::timestamptz))::double precision / 3600.0
+        FROM events e
+        WHERE e.kind = 'project_changed'
+          AND e.change_type = 'progress_release_changed'
+          AND e.project_id = $1
+          AND (e.data->>'released')::boolean IS TRUE
+          AND e.data->>'scheduled_at' IS NOT NULL
+          AND (e.data->>'number')::bigint < $2
+        ORDER BY e.timestamp DESC
+        LIMIT 3",
+    )
+    .bind(project_uuid)
+    .bind(num_i64)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let valid_lags: Vec<f64> = recent_lags
+        .into_iter()
+        .filter(|v| v.is_finite() && (0.0..=24.0 * 30.0).contains(v))
+        .collect();
+    let prev_lag_hours = valid_lags.first().copied();
+    let prev_med_3_hours = if valid_lags.is_empty() {
+        None
+    } else {
+        let mut sorted = valid_lags;
+        sorted.sort_by(f64::total_cmp);
+        let mid = sorted.len() / 2;
+        Some(if sorted.len().is_multiple_of(2) {
+            0.5 * (sorted[mid - 1] + sorted[mid])
+        } else {
+            sorted[mid]
+        })
+    };
+
+    let time_since_last_role_h: Option<f64> = showtimes_db::sqlx::query_scalar(
+        "SELECT extract(epoch FROM (now() - max(e.timestamp)))::double precision / 3600.0
+        FROM events e
+        WHERE e.kind = 'project_changed'
+          AND e.change_type = 'progress_role_changed'
+          AND e.project_id = $1
+          AND (e.data->>'number')::bigint = $2
+          AND coalesce((e.data->>'finished')::boolean, false) IS TRUE",
+    )
+    .bind(project_uuid)
+    .bind(num_i64)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .filter(|v: &f64| v.is_finite() && *v >= 0.0);
+
+    let server_workload: f64 = showtimes_db::sqlx::query_scalar::<_, f64>(
+        "SELECT count(*)::double precision
+        FROM project_progress pp
+        JOIN projects p ON p.id = pp.project_id
+        WHERE p.server_id = $1
+          AND p.status = 'active'
+          AND NOT pp.finished",
+    )
+    .bind(server_uuid)
+    .fetch_one(db)
+    .await
+    .unwrap_or(1.0)
+    .max(1.0);
+
+    (
+        prev_lag_hours,
+        prev_med_3_hours,
+        time_since_last_role_h,
+        server_workload,
+    )
 }
 
 fn project_type_key(kind: showtimes_db::m::ProjectType) -> &'static str {

@@ -21,7 +21,7 @@ use showtimes_gql_events::QueryEventsRoot;
 use showtimes_gql_models::{
     common::PaginatedGQL,
     news::NewsGQL,
-    projects::{ProjectGQL, ProjectStatusGQL},
+    projects::{PredictorInfoGQL, ProjectGQL, ProjectStatusGQL},
     search::QuerySearchRoot,
     servers::{DiscordGuildGQL, ServerGQL, ServerPreviewGQL},
     stats::{StatsGQL, StatsProjectsGQL},
@@ -275,6 +275,30 @@ impl QueryRoot {
             .await
             .db_error(GQLErrorCode::NewsRequestFails)?;
         Ok(news.into_iter().map(NewsGQL::from).collect())
+    }
+
+    /// Status of the active release-time prediction model (admins only)
+    #[graphql(
+        name = "predictorInfo",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)",
+        visible = "visible_minimum_admin"
+    )]
+    async fn predictor_info(&self, ctx: &Context<'_>) -> PredictorInfoGQL {
+        match ctx
+            .data_opt::<showtimes_predictor::SharedPredictor>()
+            .and_then(|h| h.get())
+        {
+            Some(model) => PredictorInfoGQL {
+                loaded: true,
+                sample_count: model.sample_count(),
+                project_count: model.project_count() as u32,
+            },
+            None => PredictorInfoGQL {
+                loaded: false,
+                sample_count: 0,
+                project_count: 0,
+            },
+        }
     }
 
     /// Do a external searvice metadata search

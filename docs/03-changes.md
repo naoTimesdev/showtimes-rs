@@ -170,3 +170,7 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
   (default library has zero external dependencies; `--features cli` adds the cronjob trainer binary
   `showtimes-predictor`), with optional `[predictor]` config (`model_path`, `watch_interval`), automatic background
   hot-reload, and GraphQL fields `ProjectGQL.predictedRelease` and `ProjectGQL.estimatedRoleDuration`.
+- Upgraded the predictor to `STMP` v3 (per-`(server, kind)` hierarchy, kind-relative clamped `user_role_offset`,
+  `sibling_role_med` unseen-role fallback), wired live DB features (`prev_lag_hours`, `prev_med_3_hours`,
+  `time_since_last_role_h`, `server_workload`), added admin-only `predictorInfo`, and documented systemd timer / Docker
+  cron setup in [10](10-predictor.md).
