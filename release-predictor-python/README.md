@@ -1,83 +1,82 @@
-# Release-Time Predictor (Experimental Design)
+# Release-Time & Role-Duration Predictor
 
-Offline Python prototype for predicting how long a fansub/scanlation/game progress item takes to release after `scheduled_at`, using PostgreSQL `events` logged by `showtimes-rs`.
+Fast, CPU-only, **pure-math** predictor designed to port cleanly to Rust with zero ML crates.
+
+Predicts two things from `showtimes-rs` PostgreSQL `events`:
+1. **Release time** (`P25 / P50 / P80` hours from `scheduled_at`, updating live as roles tick off and clamping past `elapsed + remaining roles`).
+2. **Per-role duration** (`P50 / P80` hours each role usually takes, shrunk hierarchically: `project|role` → `server|role` → `kind|role` → `global|role`, plus optional per-assignee offset `user|role`).
 
 Nothing in the Rust server depends on this directory yet.
 
-## Pipeline
+## Why this model (instead of a GBDT)?
 
-```text
-PostgreSQL (read-only)
-  events + projects + project_roles + collab_sync_projects
-            │
-            ▼
-       extract.py      ──► Leak-free snapshot rows (CSV/Parquet)
-            │              + empirical parameters (JSON)
-            ▼
-      synthetic.py     ──► Fit real stats (log-normal lag, AR(1) momentum,
-            │              workload effect, delay shocks, role shares)
-            │              and synthesize histories + stress scenarios
-            ▼
-        train.py       ──► Time-split eval:
-                           1. Hierarchical median baseline (project → server → kind → global)
-                           2. Quantile GBDT (LightGBM if installed, else scikit-learn HistGBT)
-                              predicting P25 / P50 / P80 of log1p(lag_hours)
-                           3. Counterfactual extrapolation (--extrapolate)
-```
+| Property | Hierarchical Shrinkage + Ridge Log-Lag | GBDT (LightGBM / HistGBT) |
+|---|---|---|
+| CPU inference | ~µs/prediction (8 multiplies + `exp`) | ~ms + tree traversal |
+| Extrapolation (`workload_10x`) | Smooth linear extrapolation in log space | Clamps to max value seen in training |
+| Per-role ETA & live overdue floor | Built-in | Needs separate pipeline |
+| Interval calibration | Exact residual quantiles (`q25/q50/q80`) | Uncalibrated at small `n` |
+| Rust port | ~80 lines of stdlib Rust loading `model.json` | Needs ONNX / external runtime |
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `model.py` | Pure-math model (`fit_model`, `predict_release_lag`, `predict_role_duration`) + JSON export/load |
+| `extract.py` | Read-only PostgreSQL extractor writing `releases.csv` and `roles.csv` |
+| `synthetic.py` | Fits empirical priors from real data (or defaults) and generates synthetic release + role histories and OOD stress scenarios |
+| `train.py` | Time-based 80/20 evaluation vs baseline, CPU benchmark, counterfactuals, and `--export model.json` |
 
 ## Exact `events` schema mapping
 
-`ProjectChangedEvent` flattens `ProjectChange` straight into `events.data` (indexed on `change_type`, `project_id`, `server_id`, `batch_id`):
+`ProjectChangedEvent` flattens `ProjectChange` directly into `events.data`:
 
-| `change_type` | Relevant `events.data` fields | Use |
+| `change_type` | `events.data` fields | Use |
 |---|---|---|
-| `progress_release_changed` | `number`, `released`, `scheduled_at` | Target `lag_hours = timestamp - scheduled_at`; detect batch drops via `batch_id` count |
-| `progress_role_changed` | `number`, `role`, `finished`, `user` | Live stage progress (`roles_done`, `time_since_last_role_h`) and per-role transition times |
-| `progress_delay_changed` | `number`, `old_reason`, `new_reason` | Snapshot `has_delay_reason` active at prediction time |
-
-## Preventing leakage and bad data
-
-- **Temporal split only**: train on older items, validate on newer items. Never randomly shuffle.
-- **Snapshot features**: role states, delay flag, and open staff workload are computed strictly *as of* `snapshot_time <= released_at`.
-- **Batch drops**: releases with `batch_size >= 4` sharing the same `batch_id` are flagged (`is_batch_drop`) and excluded from single-item lag training by default.
-- **Log target**: fit `log1p(max(lag_hours, 0.0))` so predicted intervals are always positive and handle heavy-tailed delays.
-
-## Synthetic data & weird extrapolation
-
-`synthetic.py` supports two modes:
-
-1. **Cold-start defaults**: realistic multi-server fansub priors when no real releases exist yet.
-2. **Fit from real data** (`--from-real events.csv`): estimates global/kind/server log-normal lag parameters, AR(1) episode-to-episode momentum, weekend & workload multipliers, delay-reason shock probability/size, and per-role stage completion shares.
-
-Built-in counterfactual/extrapolation modes let you stress-test scenarios that haven't happened yet:
-- `baseline`: normal calibrated behavior
-- `workload_surge`: 2.5× staff workload multiplier
-- `qc_bottleneck`: final role/QC takes 2.5× longer
-- `weekend_shift`: airing times shifted to Fri/Sat evenings
-- `heavy_tail_delays`: more frequent and larger delay shocks
+| `progress_release_changed` | `number`, `released`, `scheduled_at` | Target `lag_hours = timestamp - scheduled_at`; batch drops via `batch_id` count (`>= 4`) |
+| `progress_role_changed` | `number`, `role`, `finished`, `user` | Per-role step duration (`role_done_at - prev_role_or_scheduled_at`) & live progress |
+| `progress_delay_changed` | `number`, `old_reason`, `new_reason` | Snapshot `has_delay_reason` active prior to prediction |
 
 ## Quickstart
 
-Run on synthetic data immediately (no DB required):
+Run on synthetic data immediately (no DB or scikit-learn required):
 
 ```bash
 cd release-predictor-python
-uv run python train.py --synthetic --extrapolate
+uv run python train.py --synthetic --extrapolate --export /tmp/model.json
 ```
 
-Extract real data from PostgreSQL (read-only) and generate an augmented dataset:
+Extract real data (read-only) and train:
 
 ```bash
-DATABASE_URL="postgres://..." uv run --extra db python extract.py --out data/real_events.csv
-uv run python synthetic.py --from-real data/real_events.csv --scenario workload_surge --out data/synth.csv
-uv run python train.py --data data/real_events.csv --augment data/synth.csv --extrapolate
+DATABASE_URL="postgres://..." uv run --extra db python extract.py --out data/real.csv
+uv run python train.py --data data/real.csv --roles data/real_roles.csv --extrapolate --export data/model.json
 ```
 
-Install `--extra lgbm` if you want LightGBM instead of scikit-learn's `HistGradientBoostingRegressor`.
+## Direct Rust port formula
 
-## Production integration (later)
+Load `model.json` once into memory. For a release prediction:
 
-When you have a few hundred real releases:
-1. Run `extract.py` + `train.py` nightly against a read-only DB role.
-2. Compare pinball loss and interval coverage on the most recent 20% time slice against the hierarchical median baseline.
-3. Only promote the GBDT when it consistently beats the baseline; write `{project_id, number, p25_at, p50_at, p80_at, model_version}` into a small cache table for GraphQL to read.
+```rust
+let mut base = shrink(global.p50, kind_lag.get(kind), 10.0);
+base = shrink(base, server_lag.get(server_id), 6.0);
+base = shrink(base, project_lag.get(project_id), 4.0);
+
+let features = [
+    1.0,
+    f64::from(prev_lag.is_some()),
+    prev_lag.map_or(0.0, f64::ln_1p),
+    remaining_ratio.clamp(0.0, 1.0),
+    f64::from(has_delay_reason),
+    server_workload.max(0.0).ln_1p(),
+    f64::from(is_collab),
+    f64::from(is_weekend),
+];
+let lin: f64 = weights.iter().zip(features).map(|(w, x)| w * x).sum();
+let center = base + 0.65 * lin;
+let p25 = (center + residual_q25).max(0.0).exp_m1();
+let p50 = (center + residual_q50).max(0.0).exp_m1();
+let p80 = (center + residual_q80).max(0.0).exp_m1();
+```
+
+And if `elapsed_hours > 0`, floor `p50` at `elapsed_hours + sum(remaining_roles.p50)` and `p80` at `elapsed_hours + sum(remaining_roles.p80)`.

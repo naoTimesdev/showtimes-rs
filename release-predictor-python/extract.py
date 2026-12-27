@@ -1,4 +1,4 @@
-"""Read-only PostgreSQL extractor for release-time ML features.
+"""Read-only PostgreSQL extractor for release-time and per-role duration ML features.
 
 Builds leak-free training rows from `showtimes-rs` events without modifying the database.
 """
@@ -57,6 +57,7 @@ ORDER BY e.timestamp ASC
 ROLE_EVENTS_SQL = """
 SELECT
     e.project_id::text AS project_id,
+    e.server_id::text AS server_id,
     (e.data->>'number')::bigint AS number,
     e.data->>'role' AS role,
     (e.data->>'finished')::boolean AS finished,
@@ -81,18 +82,69 @@ ORDER BY e.timestamp ASC
 """
 
 
+def _build_role_durations(
+    releases: pd.DataFrame,
+    role_events: pd.DataFrame,
+) -> pd.DataFrame:
+    """Compute step durations per completed role (`role_done_at - prev_role_or_scheduled_at`)."""
+    if role_events.empty or releases.empty:
+        return pd.DataFrame()
+
+    meta_by_item = {
+        (rec.project_id, int(rec.number)): (
+            str(rec.server_id),
+            str(rec.project_kind),
+            pd.Timestamp(rec.scheduled_at),
+            pd.Timestamp(rec.released_at),
+            bool(int(rec.batch_size) >= 4),
+        )
+        for rec in releases.itertuples(index=False)
+    }
+
+    rows: list[dict[str, Any]] = []
+    done_only = role_events.loc[role_events["finished"].astype(bool)].sort_values("event_at")
+    for key, grp in done_only.groupby(["project_id", "number"]):
+        meta = meta_by_item.get((key[0], int(key[1])))
+        if meta is None:
+            continue
+        server_id, project_kind, scheduled_at, released_at, is_batch = meta
+        if is_batch:
+            continue
+
+        # Keep first completion per role (ignore repeated toggles)
+        first_done = grp.drop_duplicates(subset=["role"], keep="first").sort_values("event_at")
+        prev_at = scheduled_at
+        for ev in first_done.itertuples(index=False):
+            ev_at = pd.Timestamp(ev.event_at)
+            if ev_at > released_at + pd.Timedelta(minutes=5):
+                continue
+            step_h = max(0.0, (ev_at - prev_at).total_seconds() / 3600.0)
+            since_sched_h = max(0.0, (ev_at - scheduled_at).total_seconds() / 3600.0)
+            prev_at = max(prev_at, ev_at)
+            if 0.01 <= step_h <= 24 * 21:
+                rows.append(
+                    {
+                        "project_id": key[0],
+                        "server_id": server_id,
+                        "project_kind": project_kind,
+                        "number": int(key[1]),
+                        "role": str(ev.role),
+                        "user_id": ev.user_id if pd.notna(ev.user_id) else None,
+                        "duration_hours": step_h,
+                        "since_schedule_hours": since_sched_h,
+                    }
+                )
+
+    return pd.DataFrame(rows)
+
+
 def _snapshot_features(
     releases: pd.DataFrame,
     role_events: pd.DataFrame,
     delay_events: pd.DataFrame,
     snapshot_mode: str = "before_release",
 ) -> pd.DataFrame:
-    """Build leak-free features strictly using events before `snapshot_at`.
-
-    `snapshot_mode`:
-      - `before_release`: snapshot just before the release event (models live ETA during work).
-      - `at_schedule`: snapshot at `scheduled_at` (models pre-air ETA before roles start).
-    """
+    """Build leak-free features strictly using events before `snapshot_at`."""
     rows: list[dict[str, Any]] = []
     project_lags: dict[str, list[float]] = {}
 
@@ -104,8 +156,6 @@ def _snapshot_features(
         key: grp.sort_values("event_at")
         for key, grp in delay_events.groupby(["project_id", "number"])
     }
-
-    # Keep a running index of the last known open count per project for a cheap workload proxy
     open_items_by_server: dict[str, set[tuple[str, int]]] = {}
 
     for rec in releases.itertuples(index=False):
@@ -117,7 +167,6 @@ def _snapshot_features(
         key = (rec.project_id, int(rec.number))
         server_id = rec.server_id
 
-        # Role snapshot strictly prior to snapshot_at
         roles_done = 0
         last_role_at: pd.Timestamp | None = None
         if key in role_by_item:
@@ -130,7 +179,6 @@ def _snapshot_features(
                 if not done_rows.empty:
                     last_role_at = pd.Timestamp(done_rows["event_at"].max())
 
-        # Delay flag snapshot strictly prior to snapshot_at
         has_delay = False
         if key in delay_by_item:
             dhist = delay_by_item[key]
@@ -186,8 +234,8 @@ def _snapshot_features(
     return pd.DataFrame(rows)
 
 
-def extract_from_postgres(database_url: str, snapshot_mode: str = "before_release") -> pd.DataFrame:
-    """Connect read-only to PostgreSQL and return a feature DataFrame."""
+def extract_from_postgres(database_url: str, snapshot_mode: str = "before_release") -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Connect read-only to PostgreSQL and return `(releases_df, roles_df)`."""
     try:
         import psycopg
     except ImportError as exc:
@@ -197,15 +245,18 @@ def extract_from_postgres(database_url: str, snapshot_mode: str = "before_releas
         conn.read_only = True
         releases = pd.read_sql_query(RELEASE_EVENTS_SQL, conn)
         if releases.empty:
-            return pd.DataFrame()
+            return pd.DataFrame(), pd.DataFrame()
         role_events = pd.read_sql_query(ROLE_EVENTS_SQL, conn)
         delay_events = pd.read_sql_query(DELAY_EVENTS_SQL, conn)
 
-    return _snapshot_features(releases, role_events, delay_events, snapshot_mode=snapshot_mode)
+    return (
+        _snapshot_features(releases, role_events, delay_events, snapshot_mode=snapshot_mode),
+        _build_role_durations(releases, role_events),
+    )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Extract release-time ML features from PostgreSQL")
+    parser = argparse.ArgumentParser(description="Extract release-time and role-duration features from PostgreSQL")
     parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL"), help="PostgreSQL URL")
     parser.add_argument(
         "--snapshot-mode",
@@ -213,16 +264,21 @@ def main() -> None:
         default="at_schedule",
         help="When to snapshot progress/delay features (default: at_schedule)",
     )
-    parser.add_argument("--out", type=Path, required=True, help="Output CSV path")
+    parser.add_argument("--out", type=Path, required=True, help="Output CSV path for releases")
+    parser.add_argument("--roles-out", type=Path, help="Optional output CSV path for per-role durations")
     args = parser.parse_args()
 
     if not args.database_url:
         raise SystemExit("Provide --database-url or set DATABASE_URL")
 
-    df = extract_from_postgres(args.database_url, snapshot_mode=args.snapshot_mode)
+    releases_df, roles_df = extract_from_postgres(args.database_url, snapshot_mode=args.snapshot_mode)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(args.out, index=False)
-    print(f"Wrote {len(df)} release rows to {args.out}")
+    releases_df.to_csv(args.out, index=False)
+    print(f"Wrote {len(releases_df)} release rows to {args.out}")
+
+    roles_path = args.roles_out or args.out.with_name(f"{args.out.stem}_roles.csv")
+    roles_df.to_csv(roles_path, index=False)
+    print(f"Wrote {len(roles_df)} role-duration rows to {roles_path}")
 
 
 if __name__ == "__main__":

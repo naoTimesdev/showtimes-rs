@@ -1,70 +1,25 @@
-"""Train and evaluate hierarchical median baseline vs quantile GBDT release-time predictor."""
+"""Train, evaluate, benchmark, and export the Rust-portable release & role predictor."""
 
 from __future__ import annotations
 
 import argparse
+import time
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.metrics import mean_absolute_error, mean_pinball_loss
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
 
-from synthetic import fit_priors, generate_synthetic
-
-QUANTILES = (0.25, 0.50, 0.80)
-NUMERIC_FEATURES = [
-    "number",
-    "is_collab",
-    "scheduled_dow",
-    "scheduled_hour",
-    "roles_total",
-    "roles_done",
-    "progress_ratio",
-    "time_since_last_role_h",
-    "has_delay_reason",
-    "server_workload",
-    "prev_lag_1",
-    "prev_med_3",
-]
-CATEGORICAL_FEATURES = ["project_kind", "server_id"]
+from model import PortableModel, fit_model, predict_release_lag, predict_role_duration
+from synthetic import ROLE_PROFILES, fit_priors, generate_synthetic
 
 
-def _make_regressor(alpha: float) -> Any:
-    """Use LightGBM when installed, otherwise scikit-learn HistGradientBoostingRegressor."""
-    try:
-        import lightgbm as lgb
-
-        return lgb.LGBMRegressor(
-            objective="quantile",
-            alpha=alpha,
-            n_estimators=120,
-            learning_rate=0.05,
-            num_leaves=12,
-            min_child_samples=20,
-            reg_lambda=1.0,
-            random_state=42,
-            verbose=-1,
-        )
-    except ImportError:
-        return HistGradientBoostingRegressor(
-            loss="quantile",
-            quantile=alpha,
-            max_iter=120,
-            learning_rate=0.05,
-            max_leaf_nodes=12,
-            min_samples_leaf=20,
-            l2_regularization=1.0,
-            random_state=42,
-        )
+def _prepare(df: pd.DataFrame) -> pd.DataFrame:
+    clean = df.loc[(~df["is_batch_drop"].astype(bool)) & (df["lag_hours"] > 0) & (df["lag_hours"] <= 24 * 30)].copy()
+    clean["scheduled_at"] = pd.to_datetime(clean["scheduled_at"], utc=True)
+    return clean.sort_values("scheduled_at").reset_index(drop=True)
 
 
 def _hierarchical_median(train: pd.DataFrame, valid: pd.DataFrame) -> np.ndarray:
-    """Shrink project median -> server median -> kind median -> global median."""
     global_med = float(np.median(train["lag_hours"]))
     kind_med = train.groupby("project_kind")["lag_hours"].median().to_dict()
     kind_cnt = train.groupby("project_kind")["lag_hours"].count().to_dict()
@@ -75,40 +30,60 @@ def _hierarchical_median(train: pd.DataFrame, valid: pd.DataFrame) -> np.ndarray
 
     preds = []
     for row in valid.itertuples(index=False):
-        k_val = kind_med.get(row.project_kind, global_med)
         k_w = kind_cnt.get(row.project_kind, 0) / (kind_cnt.get(row.project_kind, 0) + 10.0)
-        est = k_w * k_val + (1 - k_w) * global_med
-
-        s_val = srv_med.get(row.server_id, est)
+        est = k_w * kind_med.get(row.project_kind, global_med) + (1.0 - k_w) * global_med
         s_w = srv_cnt.get(row.server_id, 0) / (srv_cnt.get(row.server_id, 0) + 6.0)
-        est = s_w * s_val + (1 - s_w) * est
-
-        p_val = prj_med.get(row.project_id, est)
+        est = s_w * srv_med.get(row.server_id, est) + (1.0 - s_w) * est
         p_w = prj_cnt.get(row.project_id, 0) / (prj_cnt.get(row.project_id, 0) + 4.0)
-        est = p_w * p_val + (1 - p_w) * est
+        est = p_w * prj_med.get(row.project_id, est) + (1.0 - p_w) * est
         preds.append(est)
-
     return np.asarray(preds, dtype=float)
 
 
-def _build_pipeline(alpha: float) -> Pipeline:
-    pre = ColumnTransformer(
-        [
-            ("num", "passthrough", NUMERIC_FEATURES),
-            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CATEGORICAL_FEATURES),
-        ]
-    )
-    return Pipeline([("pre", pre), ("model", _make_regressor(alpha))])
+def _mae(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    return float(np.mean(np.abs(y_true - y_pred)))
 
 
-def _prepare(df: pd.DataFrame) -> pd.DataFrame:
-    clean = df.loc[(~df["is_batch_drop"].astype(bool)) & (df["lag_hours"] > 0) & (df["lag_hours"] <= 24 * 30)].copy()
-    clean["scheduled_at"] = pd.to_datetime(clean["scheduled_at"], utc=True)
-    return clean.sort_values("scheduled_at").reset_index(drop=True)
+def _predict_batch(model: PortableModel, df: pd.DataFrame, **overrides: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    p25, p50, p80 = [], [], []
+    for rec in df.itertuples(index=False):
+        prev_val = getattr(rec, "prev_lag_1", np.nan)
+        prev_lag = float(prev_val) if pd.notna(prev_val) else None
+        roles_total = max(int(rec.roles_total), 1)
+        workload = float(overrides.get("server_workload", rec.server_workload))
+        if "workload_mult" in overrides:
+            workload = float(rec.server_workload) * float(overrides["workload_mult"])
+        has_delay = bool(overrides.get("has_delay_reason", rec.has_delay_reason))
+        rem_ratio = float(overrides.get("remaining_ratio", 1.0 - (int(rec.roles_done) / roles_total)))
+
+        a, b, c = predict_release_lag(
+            model,
+            project_id=str(rec.project_id),
+            server_id=str(rec.server_id),
+            project_kind=str(rec.project_kind),
+            prev_lag_hours=prev_lag,
+            remaining_ratio=rem_ratio,
+            has_delay_reason=has_delay,
+            server_workload=workload,
+            is_collab=bool(rec.is_collab),
+            is_weekend=int(rec.scheduled_dow) >= 5,
+        )
+        p25.append(a)
+        p50.append(b)
+        p80.append(c)
+    return np.asarray(p25), np.asarray(p50), np.asarray(p80)
 
 
-def run_training(df: pd.DataFrame, *, augment: pd.DataFrame | None = None, extrapolate: bool = False) -> None:
-    clean = _prepare(df)
+def run_training(
+    releases: pd.DataFrame,
+    roles: pd.DataFrame | None = None,
+    *,
+    augment: pd.DataFrame | None = None,
+    augment_roles: pd.DataFrame | None = None,
+    extrapolate: bool = False,
+    export_path: Path | None = None,
+) -> PortableModel:
+    clean = _prepare(releases)
     if len(clean) < 30:
         raise SystemExit(f"Need at least 30 non-batch release rows, got {len(clean)}")
 
@@ -116,73 +91,126 @@ def run_training(df: pd.DataFrame, *, augment: pd.DataFrame | None = None, extra
     train_df = clean.iloc[:split_idx].copy()
     valid_df = clean.iloc[split_idx:].copy()
 
-    # Keep synthetic augmentation strictly inside training (never in validation!)
+    train_roles = roles.copy() if roles is not None else pd.DataFrame()
+    if not train_roles.empty:
+        train_keys = set(zip(train_df["project_id"], train_df["number"], strict=True))
+        keep_mask = [k in train_keys for k in zip(train_roles["project_id"], train_roles["number"], strict=True)]
+        valid_roles = train_roles.loc[[not m for m in keep_mask]].copy()
+        train_roles = train_roles.loc[keep_mask].copy()
+    else:
+        valid_roles = pd.DataFrame()
+
+    # Keep synthetic augmentation strictly inside training (never in validation)
     if augment is not None and not augment.empty:
-        aug_clean = _prepare(augment)
-        train_df = pd.concat([train_df, aug_clean], ignore_index=True)
+        train_df = pd.concat([train_df, _prepare(augment)], ignore_index=True)
+    if augment_roles is not None and not augment_roles.empty:
+        train_roles = pd.concat([train_roles, augment_roles], ignore_index=True)
 
-    y_train = np.log1p(train_df["lag_hours"].to_numpy(dtype=float))
+    t_fit = time.perf_counter()
+    model = fit_model(train_df, train_roles)
+    fit_ms = (time.perf_counter() - t_fit) * 1000.0
+
     y_valid = valid_df["lag_hours"].to_numpy(dtype=float)
-
     base_p50 = _hierarchical_median(train_df, valid_df)
-    models = {}
-    preds = {}
-    for alpha in QUANTILES:
-        pipe = _build_pipeline(alpha)
-        pipe.fit(train_df[NUMERIC_FEATURES + CATEGORICAL_FEATURES], y_train)
-        models[alpha] = pipe
-        preds[alpha] = np.expm1(np.clip(pipe.predict(valid_df[NUMERIC_FEATURES + CATEGORICAL_FEATURES]), 0.0, None))
 
-    # Enforce monotonic quantiles (p25 <= p50 <= p80)
-    p25 = np.minimum(preds[0.25], preds[0.50])
-    p50 = preds[0.50]
-    p80 = np.maximum(preds[0.80], preds[0.50])
+    t_pred = time.perf_counter()
+    p25, p50, p80 = _predict_batch(model, valid_df)
+    pred_us = (time.perf_counter() - t_pred) * 1_000_000.0 / len(valid_df)
 
-    print(f"Train rows: {len(train_df)} | Valid rows: {len(valid_df)} (time-based 80/20 split)")
-    print(f"Baseline MAE (hours): {mean_absolute_error(y_valid, base_p50):.2f}")
-    print(f"GBDT P50 MAE (hours): {mean_absolute_error(y_valid, p50):.2f}")
-    print(f"GBDT P50 pinball loss: {mean_pinball_loss(y_valid, p50, alpha=0.50):.2f}")
     coverage = float(np.mean((y_valid >= p25) & (y_valid <= p80)))
-    print(f"P25-P80 interval coverage: {coverage * 100:.1f}% (target ~55%)")
+    print(f"Train rows: {len(train_df)} | Valid rows: {len(valid_df)} (time-based 80/20 split)")
+    print(f"Fit time: {fit_ms:.1f} ms | Inference: {pred_us:.1f} µs/prediction (single-threaded Python)")
+    print(f"Baseline MAE (hours):       {_mae(y_valid, base_p50):.2f}")
+    print(f"Portable Linear MAE (h):    {_mae(y_valid, p50):.2f}")
+    print(f"P25-P80 interval coverage:  {coverage * 100:.1f}% (target ~55%)")
+
+    print("\nLearned linear weights (log1p hours residual):")
+    for name, weight in zip(model.feature_names, model.weights, strict=True):
+        print(f"  {name:18s}: {weight:+.4f}")
+
+    # Per-role duration accuracy & sample table
+    if not valid_roles.empty:
+        role_preds = [
+            predict_role_duration(
+                model,
+                str(r.role),
+                project_id=str(r.project_id),
+                server_id=str(r.server_id),
+                project_kind=str(r.project_kind),
+                user_id=str(r.user_id) if pd.notna(r.user_id) else None,
+            )[0]
+            for r in valid_roles.itertuples(index=False)
+        ]
+        role_true = valid_roles["duration_hours"].to_numpy(dtype=float)
+        print(f"\nPer-role duration MAE ({len(valid_roles)} held-out steps): {_mae(role_true, np.asarray(role_preds)):.2f} h")
+
+        print("Typical global role durations (series profile):")
+        for role_key, _ in ROLE_PROFILES["series"]:
+            r50, r80, src = predict_role_duration(model, role_key, project_kind="series")
+            print(f"  {role_key:4s} -> P50: {r50:5.1f}h | P80: {r80:5.1f}h  (source: {src})")
+
+        # Live ETA example: overdue item with only QC left
+        p_low, p_mid, p_high = predict_release_lag(
+            model,
+            project_id="prj_000_00",
+            server_id="srv_000",
+            project_kind="series",
+            elapsed_hours=24.0,
+            remaining_ratio=1.0 / 7.0,
+            remaining_roles=[("QC", None)],
+        )
+        print(f"\nLive ETA demo (24h elapsed, only QC left): {p_low:.1f}h – {p_high:.1f}h (P50: {p_mid:.1f}h from scheduled_at)")
 
     if extrapolate:
-        print("\nCounterfactual extrapolation on latest validation batch:")
-        base_sample = valid_df.iloc[-min(25, len(valid_df)) :][NUMERIC_FEATURES + CATEGORICAL_FEATURES].copy()
-        scenarios = {
-            "as_observed": base_sample,
-            "workload_2.5x": base_sample.assign(server_workload=np.round(base_sample["server_workload"] * 2.5)),
-            "delay_reason_on": base_sample.assign(has_delay_reason=1),
-            "almost_done_roles": base_sample.assign(
-                roles_done=np.maximum(base_sample["roles_total"] - 1, 0),
-                progress_ratio=np.maximum(base_sample["roles_total"] - 1, 0) / base_sample["roles_total"],
-            ),
-        }
-        for name, frame in scenarios.items():
-            q50 = np.expm1(np.clip(models[0.50].predict(frame), 0.0, None))
-            q80 = np.expm1(np.clip(models[0.80].predict(frame), 0.0, None))
-            print(f"  {name:18s} -> median P50: {np.median(q50):6.1f}h | median P80: {np.median(q80):6.1f}h")
+        print("\nCounterfactual extrapolation (smooth linear log-lag):")
+        sample = valid_df.iloc[-min(25, len(valid_df)) :]
+        for label, overrides in (
+            ("as_observed", {}),
+            ("workload_2.5x", {"workload_mult": 2.5}),
+            ("workload_10x", {"workload_mult": 10.0}),
+            ("delay_reason_on", {"has_delay_reason": True}),
+            ("only_1_role_left", {"remaining_ratio": 1.0 / 7.0}),
+        ):
+            _, q50, q80 = _predict_batch(model, sample, **overrides)
+            print(f"  {label:18s} -> median P50: {np.median(q50):6.1f}h | median P80: {np.median(q80):6.1f}h")
 
-        # Weird regime stress-test: evaluate trained model on freshly generated out-of-distribution scenario
         priors = fit_priors(train_df)
-        print("\nOut-of-distribution synthetic stress-test (MAE vs true shifted lag):")
+        print("\nOut-of-distribution synthetic stress-test (MAE vs shifted true lag):")
         for scen in ("workload_surge", "qc_bottleneck", "weekend_shift", "heavy_tail_delays"):
-            ood = _prepare(generate_synthetic(priors, n_servers=4, projects_per_server=4, items_per_project=8, scenario=scen, seed=99))
-            ood_pred = np.expm1(np.clip(models[0.50].predict(ood[NUMERIC_FEATURES + CATEGORICAL_FEATURES]), 0.0, None))
-            print(f"  {scen:18s} -> true med: {ood['lag_hours'].median():6.1f}h | pred med: {np.median(ood_pred):6.1f}h | MAE: {mean_absolute_error(ood['lag_hours'], ood_pred):6.1f}h")
+            ood, _ = generate_synthetic(priors, n_servers=4, projects_per_server=4, items_per_project=8, scenario=scen, seed=99)
+            ood = _prepare(ood)
+            _, ood_p50, _ = _predict_batch(model, ood)
+            print(f"  {scen:18s} -> true med: {ood['lag_hours'].median():6.1f}h | pred med: {np.median(ood_p50):6.1f}h | MAE: {_mae(ood['lag_hours'].to_numpy(dtype=float), ood_p50):6.1f}h")
+
+    if export_path is not None:
+        model.save(export_path)
+        size_kb = export_path.stat().st_size / 1024.0
+        print(f"\nExported portable JSON model to {export_path} ({size_kb:.1f} KB)")
+
+    return model
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train release-time quantile predictor")
+    parser = argparse.ArgumentParser(description="Train portable release-time and role-duration predictor")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--synthetic", action="store_true", help="Run on generated synthetic data")
-    group.add_argument("--data", type=Path, help="Real CSV produced by extract.py")
-    parser.add_argument("--augment", type=Path, help="Optional synthetic CSV added to training split only")
+    group.add_argument("--data", type=Path, help="Real releases CSV produced by extract.py")
+    parser.add_argument("--roles", type=Path, help="Real role-duration CSV produced by extract.py")
+    parser.add_argument("--augment", type=Path, help="Optional synthetic releases CSV added to train split only")
+    parser.add_argument("--augment-roles", type=Path, help="Optional synthetic roles CSV added to train split only")
     parser.add_argument("--extrapolate", action="store_true", help="Print counterfactual and OOD stress tests")
+    parser.add_argument("--export", type=Path, help="Write portable model.json artifact")
     args = parser.parse_args()
 
-    df = generate_synthetic() if args.synthetic else pd.read_csv(args.data)
-    augment = pd.read_csv(args.augment) if args.augment else None
-    run_training(df, augment=augment, extrapolate=args.extrapolate)
+    if args.synthetic:
+        releases, roles = generate_synthetic()
+    else:
+        releases = pd.read_csv(args.data)
+        roles = pd.read_csv(args.roles) if args.roles else None
+
+    aug = pd.read_csv(args.augment) if args.augment else None
+    aug_roles = pd.read_csv(args.augment_roles) if args.augment_roles else None
+    run_training(releases, roles, augment=aug, augment_roles=aug_roles, extrapolate=args.extrapolate, export_path=args.export)
 
 
 if __name__ == "__main__":

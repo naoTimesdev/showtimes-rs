@@ -1,14 +1,13 @@
 [project]
 name = "showtimes-release-predictor"
 version = "0.1.0"
-description = "Experimental ML release-time predictor and synthetic data generator for showtimes-rs"
+description = "Fast, Rust-portable release-time and per-role duration predictor for showtimes-rs"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
     "pandas>=2.2",
-    "scikit-learn>=1.5",
 ]
 
 [project.optional-dependencies]
 db = ["psycopg[binary]>=3.2"]
-lgbm = ["lightgbm>=4.5"]
+lgbm = ["lightgbm>=4.5", "scikit-learn>=1.5"]
