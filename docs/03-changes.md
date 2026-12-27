@@ -155,3 +155,5 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
 - Added `project_role_translations` so roles (including custom roles) can store custom names for any locale tag, exposed
   via `RoleGQL.translations`, `RoleGQL.localizedName(locale)`, `ProjectRoleInputGQL.translations`, and
   `ProjectCreateInputGQL.locale`.
+- Enabled `color-eyre` `capture-spantrace` with `tracing_error::ErrorLayer` so error reports include tracing span traces
+  alongside caller locations and backtraces.

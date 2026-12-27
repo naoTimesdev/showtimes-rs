@@ -86,6 +86,7 @@ async fn main() -> color_eyre::Result<()> {
 
     // Initialize tracing logger
     tracing_subscriber::registry()
+        .with(tracing_error::ErrorLayer::default())
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .map(|filter| {

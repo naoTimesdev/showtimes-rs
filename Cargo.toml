@@ -37,7 +37,7 @@ rust-version = "1.101"
 
 [workspace.dependencies]
 # Essential stuff
-color-eyre = { version = "0.6", default-features = false, features = ["track-caller"] }
+color-eyre = { version = "0.6", default-features = false, features = ["track-caller", "capture-spantrace"] }
 jiff = { version = "1.1", default-features = false, features = [
     "std",
     "alloc",
@@ -102,6 +102,7 @@ async-graphql-axum = { git = "https://github.com/async-graphql/async-graphql", r
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
+tracing-error = "0.2"
 tower-http = { version = "0.7", features = ["cors", "limit", "trace"] }
 
 # Database
