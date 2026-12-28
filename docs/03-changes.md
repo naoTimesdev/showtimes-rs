@@ -94,7 +94,7 @@ What the server got for it, the bot has its own docs:
 
 ## Phase 5: UI
 
-In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](07-ui-backlog.md).
+In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlog.md).
 
 | Before | Now |
 |---|---|
