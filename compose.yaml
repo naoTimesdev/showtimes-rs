@@ -39,6 +39,7 @@ services:
     volumes:
       - ./config.toml:/showtimes/config.toml:ro
       - ${DATA_DIR:-./data}/storages:/showtimes/storages
+      - ${DATA_DIR:-./data}/keys:/showtimes/keys
     depends_on:
       sh_database:
         condition: service_healthy
