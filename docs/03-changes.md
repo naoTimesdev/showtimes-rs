@@ -106,9 +106,10 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
 
 - It has a look of its own: sections in panels, the pink of the logo for the main button, the current page and progress,
   and the poster behind the title of a project. The embed looks the same as before.
-- The logo is new, and the icon of the API with it: a clock with twelve petals for twelve episodes, the striped one is
+- The logo is new: a clock with twelve petals for twelve episodes, the striped one is
   pending. Icons of 48 pixels and less have eight petals. In the UI, `logo.svg` and
   `logo-dark.svg` have no background, for pages. `logo-icon.svg` and `favicon.svg` are the sources of the icons.
+  The API has the same one with pink and lime swapped, and braces for hands, from `icon.svg` and `icon-small.svg`.
   `LogoClock.vue` is the one that runs, next to the login, and `spa-loading-template.html` the broken one while the site
   loads. It stays broken while the API is offline.
 - The API draws the picture of a link to the embed, at `/og/{server id}`, instead of `og-api.naoti.me`. It is a fixed
