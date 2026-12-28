@@ -106,6 +106,9 @@ In `../naoTimesUIV3`, on `refactor/full-api`. What is still missing is in [07](0
 
 - It has a look of its own: sections in panels, the pink of the logo for the main button, the current page and progress,
   and the poster behind the title of a project. The embed looks the same as before.
+- The logo is new, and the icon of the API with it: a clock with twelve petals for twelve episodes, the striped one is
+  pending. Icons of 48 pixels and less have eight petals. In the UI, `logo.svg` and
+  `logo-dark.svg` have no background, for pages. `logo-icon.svg` and `favicon.svg` are the sources of the icons.
 - The dashboard opens on the projects, with the roles of the current episode and the release right there. A release can be
   undone from the notice that follows.
 - Many episodes, or all positions of a project with one entry, can be changed at once: progress, releases and delays,
