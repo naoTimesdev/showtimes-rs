@@ -210,3 +210,8 @@ These need `bot_token` under `[discord]` in the config, the same token as the bo
 ## Images
 
 - `ImageMetadataGQL.url` of a default image, `/invalids/<server or project>/default.png`, now works on the server too.
+- `/og/{server id}` is a PNG of 1280×720 for link previews, with the name of the server and how many of its projects are
+  not done. It needs no login, like the embed, and is `404` for an unknown server. Caches keep it for 10 minutes,
+  and then ask with its `ETag` if anything on it changed.
+  - `?lang=` is one of the languages of the embed, and Indonesian without it. `ms-Arab` is Malay in Latin letters, Jawi
+    cannot be drawn yet.

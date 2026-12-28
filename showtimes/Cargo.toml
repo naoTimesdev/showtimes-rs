@@ -29,6 +29,10 @@ async-graphql-axum.workspace = true
 tower-http.workspace = true
 reqwest.workspace = true
 
+# Link previews
+ab_glyph.workspace = true
+png.workspace = true
+
 # Database
 redis.workspace = true
 
@@ -48,6 +52,7 @@ showtimes-gql-common = { path = "../showtimes_gql/common" }
 showtimes-gql-queries = { path = "../showtimes_gql/queries" }
 showtimes-gql-mutations = { path = "../showtimes_gql/mutations" }
 showtimes-gql-subscriptions = { path = "../showtimes_gql/subscriptions" }
+showtimes-i18n = { path = "../showtimes_i18n" }
 showtimes-metadata = { path = "../showtimes_metadata" }
 showtimes-rss = { path = "../showtimes_rss" }
 showtimes-session = { path = "../showtimes_session" }

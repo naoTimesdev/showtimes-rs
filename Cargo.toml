@@ -82,6 +82,10 @@ gambaran = { git = "https://github.com/noaione/gambaran-python.git", rev = "36ef
 ] }
 kmeans_colors = { version = "0.7", default-features = false, features = ["palette_color"] }
 palette = { version = "0.7", default-features = false, features = ["std"] }
+ab_glyph = "0.2"
+png = { git = "https://github.com/image-rs/image-png.git", rev = "6f79aaacd121e63c31290917a93052df807c29ac", default-features = false, features = [
+    "zlib-rs"
+] }
 
 # Web server
 axum = { version = "0.8", default-features = false, features = [

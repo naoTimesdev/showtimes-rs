@@ -111,6 +111,9 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
   `logo-dark.svg` have no background, for pages. `logo-icon.svg` and `favicon.svg` are the sources of the icons.
   `LogoClock.vue` is the one that runs, next to the login, and `spa-loading-template.html` the broken one while the site
   loads. It stays broken while the API is offline.
+- The API draws the picture of a link to the embed, at `/og/{server id}`, instead of `og-api.naoti.me`. It is a fixed
+  background, `showtimes/assets/og/card.png`, with the name and numbers written on it, in the language of the
+  embed. The words are in `preview.ftl` of `showtimes_i18n`, which has Malay now.
 - The dashboard opens on the projects, with the roles of the current episode and the release right there. A release can be
   undone from the notice that follows.
 - Many episodes, or all positions of a project with one entry, can be changed at once: progress, releases and delays,

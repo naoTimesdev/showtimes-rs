@@ -13,6 +13,7 @@ static LANG_IDS: LazyLock<HashMap<Language, LanguageIdentifier>> = LazyLock::new
     map.insert(Language::Ja, langid!("ja-JP"));
     map.insert(Language::Su, langid!("su-ID"));
     map.insert(Language::Jv, langid!("jv-ID"));
+    map.insert(Language::Ms, langid!("ms-MY"));
     map
 });
 
@@ -30,6 +31,8 @@ pub enum Language {
     Su,
     /// Javanese
     Jv,
+    /// Malay, in Indonesian where it is not translated
+    Ms,
 }
 
 impl Language {
@@ -40,6 +43,7 @@ impl Language {
             Language::Id => "id-ID",
             Language::Ja => "ja-JP",
             Language::Jv => "jv-ID",
+            Language::Ms => "ms-MY",
             Language::Su => "su-ID",
         }
     }
@@ -57,6 +61,8 @@ impl Language {
             Language::Jv
         } else if primary.eq_ignore_ascii_case("su") {
             Language::Su
+        } else if primary.eq_ignore_ascii_case("ms") {
+            Language::Ms
         } else {
             Language::Id
         }

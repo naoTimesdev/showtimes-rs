@@ -296,6 +296,7 @@ async fn main() -> color_eyre::Result<()> {
             "/images/{parent_id}/{id}/{filename}",
             get(routes::image::image_by_id),
         )
+        .route("/og/{id}", get(routes::og::server_preview))
         .route(
             "/oauth2/discord/authorize",
             get(routes::oauth2::oauth2_discord_authorize),
