@@ -110,7 +110,7 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
   pending. Icons of 48 pixels and less have eight petals. In the UI, `logo.svg` and
   `logo-dark.svg` have no background, for pages. `logo-icon.svg` and `favicon.svg` are the sources of the icons.
   `LogoClock.vue` is the one that runs, next to the login, and `spa-loading-template.html` the broken one while the site
-  loads.
+  loads. It stays broken while the API is offline.
 - The dashboard opens on the projects, with the roles of the current episode and the release right there. A release can be
   undone from the notice that follows.
 - Many episodes, or all positions of a project with one entry, can be changed at once: progress, releases and delays,
