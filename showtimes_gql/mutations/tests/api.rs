@@ -1466,6 +1466,244 @@ async fn a_new_picture_has_a_new_address(db: DatabaseShared) {
     assert_eq!(urls.len(), 2);
 }
 
+/// Acts like Anilist, Discord, and where both have their pictures
+async fn fake_picture_sites() -> String {
+    use axum::{Json, Router, http::StatusCode, routing};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let url = address.clone();
+    // It does not know 2, and the cover of 3 is gone
+    let anilist = |Json(request): Json<Value>| async move {
+        assert_eq!(request["variables"]["ids"].as_array().unwrap().len(), 3);
+        let media = |id: i32, name: &str| json!({ "id": id, "coverImage": { "medium": null, "large": format!("{url}/{name}"), "extraLarge": null } });
+        Json(
+            json!({ "data": { "Page": { "media": [media(1, "cover.png"), media(3, "gone.png")] } } }),
+        )
+    };
+    let image =
+        || async { std::fs::read("../../showtimes_metadata/tests/images/cover.png").unwrap() };
+    let guild = |id: &'static str, icon: Option<&'static str>| {
+        routing::get(move || async move { Json(json!({ "id": id, "icon": icon })) })
+    };
+    // Discord asks to wait once
+    let has_waited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let user = || async move {
+        if has_waited.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            Ok(Json(json!({ "id": "200", "avatar": "abc" })))
+        } else {
+            Err((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")]))
+        }
+    };
+    let app = Router::new()
+        .route("/", routing::post(anilist))
+        .route("/users/200", routing::get(user))
+        .route("/users/201", guild("201", None))
+        .route("/avatars/200/abc.png", routing::get(image))
+        .route("/cover.png", routing::get(image))
+        .route("/icons/100/abc.png", routing::get(image))
+        .route("/guilds/100", guild("100", Some("abc")))
+        .route("/guilds/101", guild("101", None))
+        .route(
+            "/guilds/102",
+            routing::get(|| async { StatusCode::BAD_GATEWAY }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    address
+}
+
+/// Go through everything. Returns how many were checked and updated, and why others were not
+async fn refresh(
+    api: &Api,
+    user: &User,
+    name: &str,
+    bot_token: Option<&str>,
+    url: &str,
+) -> Result<(u64, u64, Vec<(String, String)>), i64> {
+    let anilist = Arc::new(showtimes_metadata::AnilistProvider::new().with_url(url));
+    let discord = showtimes_session::oauth2::discord::DiscordClient::new("id", "secret")
+        .with_bot_token(bot_token.map(str::to_string))
+        .with_base_url(url);
+    let discord = Arc::new(discord);
+    let (mut checked, mut updated, mut failed) = (0, 0, Vec::new());
+    let mut cursor = "null".to_string();
+    loop {
+        let claims = ShowtimesUserClaims::new_api(user.id.to_string(), ShowtimesAudience::User);
+        let query = format!(
+            "mutation {{ {name}(cursor: {cursor}) {{
+                checked updated nextCursor failed {{ id reason }}
+            }} }}"
+        );
+        let request = Request::new(query)
+            .data(user.clone())
+            .data(ShowtimesUserSession::new("", claims))
+            .data(anilist.clone())
+            .data(discord.clone());
+        let response = serde_json::to_value(api.schema.execute(request).await).unwrap();
+        if let Some(code) = response.pointer("/errors/0/extensions/code") {
+            return Err(code.as_i64().unwrap());
+        }
+        let result = &response["data"][name];
+        checked += result["checked"].as_u64().unwrap();
+        updated += result["updated"].as_u64().unwrap();
+        for failure in result["failed"].as_array().unwrap() {
+            let text = |key: &str| failure[key].as_str().unwrap().to_string();
+            failed.push((text("id"), text("reason")));
+        }
+        if result["nextCursor"].is_null() {
+            return Ok((checked, updated, failed));
+        }
+        cursor = result["nextCursor"].to_string();
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn missing_covers_come_from_anilist(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let url = fake_picture_sites().await;
+
+    // The ones with a link are the oldest, so they are in the first request
+    let mut projects = Vec::new();
+    for number in 1..=12_u64 {
+        let mut project = Project::new("A project", ProjectType::Series, server.id).unwrap();
+        project.id = showtimes_shared::ulid::Ulid::from_parts(number, 0);
+        if number <= 3 {
+            let link = IntegrationId::new(number.to_string(), IntegrationType::ProviderAnilist);
+            project.integrations.push(link);
+        }
+        let mut conn = api.db.acquire().await.unwrap();
+        projects::save(&mut conn, &mut project).await.unwrap();
+        projects.push(project);
+    }
+    let upload = format!(
+        r#"mutation($image: Upload) {{ updateProject(id: "{}", input: {{ poster: $image }}) {{ id }} }}"#,
+        projects[3].id
+    );
+    upload_cover(&api, &owner, &upload).await;
+    let uploaded = api.reload(&projects[3]).await;
+
+    let run = async |user: &User| refresh(&api, user, "refreshCovers", None, &url).await;
+    assert_eq!(run(&owner).await, Err(1005));
+    let admin = User::stub_owner();
+    let (checked, updated, failed) = run(&admin).await.unwrap();
+    assert_eq!((checked, updated), (12, 1));
+    let reason = |project: &Project| {
+        let id = project.id.to_string();
+        let found = failed.iter().find(|(failed, _)| *failed == id);
+        found.map(|(_, reason)| reason.as_str())
+    };
+    assert_eq!(reason(&projects[0]), None);
+    assert_eq!(reason(&projects[1]), Some("NOT_FOUND"));
+    assert_eq!(reason(&projects[2]), Some("FAILED"));
+    assert_eq!(reason(&projects[3]), None);
+    assert!(
+        projects[4..]
+            .iter()
+            .all(|p| reason(p) == Some("NOT_LINKED"))
+    );
+
+    let fixed = api.reload(&projects[0]).await;
+    assert!(fixed.poster.image.filename.starts_with("cover-"));
+    assert!(fixed.poster.color.is_some());
+    // It is no news about the project
+    let changes = api.changes(&projects[0]).await;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["silent"], json!(true));
+    assert_eq!(
+        fixed.updated.as_microsecond(),
+        projects[0].updated.as_microsecond()
+    );
+    let kept = api.reload(&projects[3]).await;
+    assert_eq!(kept.poster.image.filename, uploaded.poster.image.filename);
+
+    // Someone was faster, and theirs stays
+    let old = &projects[0].poster.image;
+    let set = projects::set_poster(&api.db, fixed.id, old, &Poster::default()).await;
+    assert!(!set.unwrap());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn missing_server_pictures_come_from_discord(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let url = fake_picture_sites().await;
+    let mut servers = Vec::new();
+    // The bot is not in the last one
+    for guild in [None, Some("100"), Some("101"), Some("102"), Some("103")] {
+        let mut server = api.server(&owner).await;
+        let link = guild.map(|id| IntegrationId::new(id, IntegrationType::DiscordGuild));
+        server.integrations.extend(link);
+        api.save_server(&mut server).await;
+        servers.push(server);
+    }
+
+    let name = "refreshServerAvatars";
+    let admin = User::stub_owner();
+    assert_eq!(
+        refresh(&api, &owner, name, Some("token"), &url).await,
+        Err(1005)
+    );
+    assert_eq!(refresh(&api, &admin, name, None, &url).await, Err(102));
+    let run = async || refresh(&api, &admin, name, Some("token"), &url).await;
+    let (checked, updated, mut failed) = run().await.unwrap();
+    assert_eq!((checked, updated), (5, 1));
+    let mut expected: Vec<(String, String)> = [
+        (0, "NOT_LINKED"),
+        (2, "NOT_FOUND"),
+        (3, "FAILED"),
+        (4, "NOT_FOUND"),
+    ]
+    .map(|(index, reason): (usize, &str)| (servers[index].id.to_string(), reason.to_string()))
+    .into();
+    failed.sort();
+    expected.sort();
+    assert_eq!(failed, expected);
+
+    let found = servers::find_by_ids(&api.db, &[servers[1].id]).await;
+    let avatar = found.unwrap().remove(0).avatar.unwrap();
+    assert!(avatar.filename.starts_with("avatar-"));
+    // Now it has one
+    assert_eq!(run().await.unwrap().1, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn missing_user_pictures_come_from_discord(db: DatabaseShared) {
+    let api = Api::new(db);
+    let mut nobody = api.user("nobody").await;
+    nobody.discord_meta = None;
+    let mut conn = api.db.acquire().await.unwrap();
+    users::save(&mut conn, &mut nobody).await.unwrap();
+    let mut linked = Vec::new();
+    for id in ["200", "201"] {
+        let mut user = User::new(id.into(), Some(DiscordUser::new(id, id)));
+        users::save(&mut conn, &mut user).await.unwrap();
+        linked.push(user);
+    }
+
+    let url = fake_picture_sites().await;
+    let name = "refreshUserAvatars";
+    let admin = User::stub_owner();
+    assert_eq!(
+        refresh(&api, &nobody, name, Some("token"), &url).await,
+        Err(1005)
+    );
+    assert_eq!(refresh(&api, &admin, name, None, &url).await, Err(102));
+    let result = refresh(&api, &admin, name, Some("token"), &url).await;
+    let (checked, updated, mut failed) = result.unwrap();
+    assert_eq!((checked, updated), (3, 1));
+    let mut expected = vec![
+        (nobody.id.to_string(), "NOT_LINKED".to_string()),
+        (linked[1].id.to_string(), "NOT_FOUND".to_string()),
+    ];
+    failed.sort();
+    expected.sort();
+    assert_eq!(failed, expected);
+    let found = users::find_by_ids(&api.db, &[linked[0].id]).await;
+    assert!(found.unwrap().remove(0).avatar.is_some());
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn only_admins_write_news(db: DatabaseShared) {
     let api = Api::new(db);

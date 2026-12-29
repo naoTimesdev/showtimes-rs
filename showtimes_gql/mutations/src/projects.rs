@@ -1174,7 +1174,7 @@ pub async fn mutate_projects_create(
     Ok(ProjectGQL::from(&project))
 }
 
-async fn download_cover(url: &str) -> async_graphql::Result<Vec<u8>> {
+pub(crate) async fn download_cover(url: &str) -> async_graphql::Result<Vec<u8>> {
     let ua_ver = format!(
         "showtimes-rs-gql/{} (+https://github.com/naoTimesdev/showtimes-rs)",
         env!("CARGO_PKG_VERSION")
@@ -1196,6 +1196,7 @@ async fn download_cover(url: &str) -> async_graphql::Result<Vec<u8>> {
     let client = reqwest::ClientBuilder::new()
         .http2_adaptive_window(true)
         .default_headers(header_maps)
+        .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| {
             GQLError::new(
@@ -1309,7 +1310,7 @@ pub async fn mutate_projects_delete(
 }
 
 /// The main color of a poster. One without a color is still fine
-async fn dominant_color(content: Vec<u8>) -> async_graphql::Result<Option<u32>> {
+pub(crate) async fn dominant_color(content: Vec<u8>) -> async_graphql::Result<Option<u32>> {
     let colors = tokio::task::spawn_blocking(move || {
         showtimes_metadata::image::get_dominant_colors(&content)
     })

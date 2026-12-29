@@ -12,7 +12,10 @@ use uuid::Uuid;
 use crate::{
     convert::{RowExt, enum_text, required_image, to_uuids},
     integrations::{IntegrationOwner, replace_for_owner},
-    m::{Poster, Project, ProjectProgress, ProjectStatus, Role, RoleAssignee, RoleStatus},
+    m::{
+        ImageMetadata, Poster, Project, ProjectProgress, ProjectStatus, Role, RoleAssignee,
+        RoleStatus,
+    },
     page::{Page, SortBy},
 };
 
@@ -345,6 +348,32 @@ pub async fn find_for_update(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Resul
     // A second query, because the first one would still see the roles and
     // progress from before it waited for the lock.
     find_by_ids(db, ids).await
+}
+
+/// Replace the poster if it is still `old`, returns if it was. This does not count as an update.
+pub async fn set_poster(
+    db: impl PgExecutor<'_>,
+    id: Ulid,
+    old: &ImageMetadata,
+    new: &Poster,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE projects SET poster_kind = $4, poster_key = $5, poster_filename = $6,
+            poster_format = $7, poster_parent = $8, poster_color = $9
+        WHERE id = $1 AND poster_key = $2 AND poster_filename = $3",
+    )
+    .bind(ulid_to_uuid(id))
+    .bind(&old.key)
+    .bind(&old.filename)
+    .bind(&new.image.kind)
+    .bind(&new.image.key)
+    .bind(&new.image.filename)
+    .bind(&new.image.format)
+    .bind(new.image.parent.as_deref())
+    .bind(new.color.map(|color| color as i32))
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Insert or update a project, only the roles, progress items, and statuses that changed are written

@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     convert::{RowExt, enum_text, optional_image, to_uuids},
-    m::{APIKey, APIKeyCapability, APIKeyHashed, DiscordUser, User},
+    m::{APIKey, APIKeyCapability, APIKeyHashed, DiscordUser, ImageMetadata, User},
     page::Page,
 };
 
@@ -126,6 +126,32 @@ pub async fn list(
     filter.push_to(&mut query);
     page.push_to(&mut query, "users", "username");
     page.check(query.build_query_as().fetch_all(db).await?)
+}
+
+/// Replace the avatar if it is still `old`, returns if it was. This does not count as an update.
+pub async fn set_avatar(
+    db: impl PgExecutor<'_>,
+    id: Ulid,
+    old: Option<&ImageMetadata>,
+    new: &ImageMetadata,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE users SET avatar_kind = $4, avatar_key = $5, avatar_filename = $6,
+            avatar_format = $7, avatar_parent = $8
+        WHERE id = $1 AND avatar_key IS NOT DISTINCT FROM $2
+            AND avatar_filename IS NOT DISTINCT FROM $3",
+    )
+    .bind(ulid_to_uuid(id))
+    .bind(old.map(|image| image.key.as_str()))
+    .bind(old.map(|image| image.filename.as_str()))
+    .bind(&new.kind)
+    .bind(&new.key)
+    .bind(&new.filename)
+    .bind(&new.format)
+    .bind(new.parent.as_deref())
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Count the users matching a filter

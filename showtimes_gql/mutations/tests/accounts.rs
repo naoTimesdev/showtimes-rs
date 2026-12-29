@@ -62,6 +62,7 @@ async fn fake_discord() -> String {
         Json(json!({
             "id": id, "username": format!("discord {id}"), "discriminator": "0",
             "email": email, "verified": email.is_some(),
+            "avatar": match id { "31" => Some("abc"), "32" => Some("gone"), _ => None },
         }))
     };
     // Everyone owns the server that is called like them, and is only in server 1
@@ -103,6 +104,12 @@ async fn fake_discord() -> String {
         .route("/guilds/100/channels", routing::get(channels))
         .route("/guilds/100/members/search", routing::get(members))
         .route("/guilds/100/roles", routing::post(role))
+        .route(
+            "/avatars/31/abc.png",
+            routing::get(|| async {
+                std::fs::read("../../showtimes_metadata/tests/images/cover.png").unwrap()
+            }),
+        )
         .route("/oauth2/token", routing::post(token))
         .route("/users/@me/guilds", routing::get(guilds))
         .route("/users/@me", routing::get(me));
@@ -804,6 +811,29 @@ async fn discord_fills_in_a_missing_email(db: DatabaseShared) {
     api.login(&email, PASSWORD).await.unwrap();
     assert_eq!(api.connect(&bob, "1").await, Err(1023));
     assert_eq!(api.login_discord(&format!("3,{email}")).await, Err(1021));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn discord_fills_in_a_missing_picture(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let (id, _) = api.login_discord("31").await.unwrap();
+    let avatar = api.reload(id).await.avatar.unwrap();
+    // Only a missing one
+    api.login_discord("31").await.unwrap();
+    let same = api.reload(id).await.avatar.unwrap();
+    assert_eq!(same.filename, avatar.filename);
+
+    // Not getting it does not stop the login
+    let (without, _) = api.login_discord("32").await.unwrap();
+    assert!(api.reload(without).await.avatar.is_none());
+
+    // Accounts that connect it later get it too
+    let mut user = api.reload(id).await;
+    user.discord_meta = None;
+    api.save(&mut user).await;
+    let (id, session) = api.register("alice").await;
+    api.connect(&session, "31").await.unwrap();
+    assert!(api.reload(id).await.avatar.is_some());
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 const BASE_URL: &str = "https://discord.com/api/v10";
+const CDN_URL: &str = "https://cdn.discordapp.com";
 /// What we ask for. After adding one here, everyone is asked to connect Discord again.
 const SCOPES: &str = "identify email guilds guilds.members.read";
 
@@ -111,6 +112,7 @@ pub struct DiscordClient {
     client_secret: String,
     bot_token: Option<String>,
     base_url: String,
+    cdn_url: String,
     client: Arc<reqwest::Client>,
 }
 
@@ -158,6 +160,7 @@ impl DiscordClient {
             client_secret: client_secret.into(),
             bot_token: None,
             base_url: BASE_URL.to_string(),
+            cdn_url: CDN_URL.to_string(),
         }
     }
 
@@ -167,9 +170,15 @@ impl DiscordClient {
         self
     }
 
+    /// If anything can be asked as the bot
+    pub fn has_bot_token(&self) -> bool {
+        self.bot_token.is_some()
+    }
+
     /// Use another server instead of Discord, for tests
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
+        self.cdn_url.clone_from(&self.base_url);
         self
     }
 
@@ -263,23 +272,96 @@ impl DiscordClient {
         res.json().await
     }
 
-    /// Ask something about a guild as the bot, `None` without a bot token
+    /// Ask something about one of the `guilds` or `users` as the bot, `None` without a bot token
     fn as_bot(
         &self,
         method: reqwest::Method,
-        guild: &str,
+        kind: &str,
+        id: &str,
         what: &str,
     ) -> Option<reqwest::RequestBuilder> {
         let token = self.bot_token.as_ref()?;
         // It becomes a part of the address
-        let guild: u64 = guild.parse().ok()?;
-        let url = format!("{}/guilds/{guild}/{what}", self.base_url);
+        let id: u64 = id.parse().ok()?;
+        let url = format!("{}/{kind}/{id}{what}", self.base_url);
         let request = self.client.request(method, url);
         Some(
             request
                 .header("Authorization", format!("Bot {token}"))
                 .timeout(std::time::Duration::from_secs(10)),
         )
+    }
+
+    /// Download the picture of a guild. `None` if it has none, the bot is not in there, or there is
+    /// no bot token.
+    pub async fn get_guild_icon(&self, guild: &str) -> Result<Option<Vec<u8>>, reqwest::Error> {
+        self.get_picture("guilds", guild, "icons").await
+    }
+
+    /// Download the picture that a user has now. `None` if there is none, or no bot token.
+    pub async fn get_user_avatar(&self, user: &str) -> Result<Option<Vec<u8>>, reqwest::Error> {
+        self.get_picture("users", user, "avatars").await
+    }
+
+    async fn get_picture(
+        &self,
+        kind: &str,
+        id: &str,
+        folder: &str,
+    ) -> Result<Option<Vec<u8>>, reqwest::Error> {
+        #[derive(Deserialize)]
+        struct Owner {
+            #[serde(alias = "avatar")]
+            icon: Option<String>,
+        }
+
+        let mut has_waited = false;
+        let response = loop {
+            let Some(request) = self.as_bot(reqwest::Method::GET, kind, id, "") else {
+                return Ok(None);
+            };
+            let response = request.send().await?;
+            if has_waited || response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+                break response;
+            }
+            has_waited = true;
+            let seconds = response.headers().get("retry-after");
+            let seconds = seconds.and_then(|value| value.to_str().ok()?.parse().ok());
+            // Someone waits for the answer
+            let seconds = seconds.unwrap_or(1).min(10);
+            tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+        };
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+        ) {
+            return Ok(None);
+        }
+        let owner: Owner = response.error_for_status()?.json().await?;
+        match owner.icon {
+            Some(hash) => self.download(folder, id, &hash).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Download the picture of a user by its hash, this needs no bot token
+    pub async fn download_avatar(&self, user: &str, hash: &str) -> Result<Vec<u8>, reqwest::Error> {
+        self.download("avatars", user, hash).await
+    }
+
+    async fn download(
+        &self,
+        folder: &str,
+        id: &str,
+        hash: &str,
+    ) -> Result<Vec<u8>, reqwest::Error> {
+        let url = format!("{}/{folder}/{id}/{hash}.png?size=512", self.cdn_url);
+        let request = self.client.get(url);
+        let response = request
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?;
+        Ok(response.error_for_status()?.bytes().await?.to_vec())
     }
 
     /// The channels that the bot can write in, in the order of Discord. `None` without a bot token.
@@ -298,7 +380,7 @@ impl DiscordClient {
             parent_id: Option<String>,
         }
 
-        let Some(request) = self.as_bot(reqwest::Method::GET, guild, "channels") else {
+        let Some(request) = self.as_bot(reqwest::Method::GET, "guilds", guild, "/channels") else {
             return Ok(None);
         };
         let channels: Vec<Channel> = request.send().await?.error_for_status()?.json().await?;
@@ -346,7 +428,8 @@ impl DiscordClient {
             nick: Option<String>,
         }
 
-        let Some(request) = self.as_bot(reqwest::Method::GET, guild, "members/search") else {
+        let Some(request) = self.as_bot(reqwest::Method::GET, "guilds", guild, "/members/search")
+        else {
             return Ok(None);
         };
         let request = request.query(&[("query", name), ("limit", "20")]);
@@ -378,7 +461,7 @@ impl DiscordClient {
             id: String,
         }
 
-        let Some(request) = self.as_bot(reqwest::Method::POST, guild, "roles") else {
+        let Some(request) = self.as_bot(reqwest::Method::POST, "guilds", guild, "/roles") else {
             return Ok(None);
         };
         // Without `permissions` it would get those that everyone has

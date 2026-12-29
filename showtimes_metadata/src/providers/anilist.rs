@@ -2,7 +2,7 @@
 //!
 //! This is incomplete and only made to support what Showtimes needed.
 
-use std::sync::Mutex;
+use std::{collections::HashMap, sync::Mutex};
 
 use reqwest::{StatusCode, header::HeaderMap};
 use serde_json::json;
@@ -14,8 +14,8 @@ use tokio::{
 use crate::{
     errors::{DetailedSerdeError, MetadataResult},
     models::{
-        AnilistAiringSchedulePaged, AnilistError, AnilistGraphQLResponseError, AnilistMedia,
-        AnilistMediaAndPage, AnilistPagedData, AnilistResponse,
+        AnilistAiringSchedulePaged, AnilistCoverImage, AnilistError, AnilistGraphQLResponseError,
+        AnilistMedia, AnilistMediaAndPage, AnilistPagedData, AnilistResponse,
     },
 };
 
@@ -281,6 +281,46 @@ impl AnilistProvider {
             .await?;
 
         Ok((res.data.media, res.data.page.into()))
+    }
+
+    /// Get the address of the largest cover of up to 50 media, without the ones that are not there
+    ///
+    /// * `ids` - The IDs of the media
+    pub async fn get_covers(&self, ids: &[i32]) -> MetadataResult<HashMap<i32, String>> {
+        #[derive(serde::Deserialize)]
+        struct Media {
+            id: i32,
+            #[serde(rename = "coverImage")]
+            cover_image: Option<AnilistCoverImage>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Page {
+            media: Vec<Media>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Data {
+            #[serde(rename = "Page")]
+            page: Page,
+        }
+
+        let queries = r#"query mediaCovers($ids:[Int]) {
+            Page (page:1,perPage:50) {
+                media(id_in:$ids) {
+                    id
+                    coverImage {
+                        medium
+                        large
+                        extraLarge
+                    }
+                }
+            }
+        }"#;
+
+        let res = self.query::<Data>(queries, &json!({ "ids": ids })).await?;
+        let covers = res.data.page.media.into_iter();
+        Ok(covers
+            .filter_map(|media| Some((media.id, media.cover_image?.get_image()?)))
+            .collect())
     }
 
     /// Get the airing schedules for a media

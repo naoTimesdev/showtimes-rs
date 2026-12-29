@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     convert::{RowExt, enum_text, optional_image, to_ulids, to_uuids},
     integrations::{IntegrationOwner, replace_for_owner},
-    m::{IntegrationId, IntegrationType, Server, ServerUser, UserPrivilege},
+    m::{ImageMetadata, IntegrationId, IntegrationType, Server, ServerUser, UserPrivilege},
     page::Page,
 };
 
@@ -175,6 +175,32 @@ pub async fn find_for_update(db: &mut PgConnection, ids: &[Ulid]) -> sqlx::Resul
 }
 
 /// Insert or update a server together with the members
+/// Replace the avatar if it is still `old`, returns if it was. This does not count as an update.
+pub async fn set_avatar(
+    db: impl PgExecutor<'_>,
+    id: Ulid,
+    old: Option<&ImageMetadata>,
+    new: &ImageMetadata,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE servers SET avatar_kind = $4, avatar_key = $5, avatar_filename = $6,
+            avatar_format = $7, avatar_parent = $8
+        WHERE id = $1 AND avatar_key IS NOT DISTINCT FROM $2
+            AND avatar_filename IS NOT DISTINCT FROM $3",
+    )
+    .bind(ulid_to_uuid(id))
+    .bind(old.map(|image| image.key.as_str()))
+    .bind(old.map(|image| image.filename.as_str()))
+    .bind(&new.kind)
+    .bind(&new.key)
+    .bind(&new.filename)
+    .bind(&new.format)
+    .bind(new.parent.as_deref())
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 pub async fn save(db: &mut PgConnection, server: &mut Server) -> sqlx::Result<()> {
     server.updated = jiff::Timestamp::now();
     let id = ulid_to_uuid(server.id);

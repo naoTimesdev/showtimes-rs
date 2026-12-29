@@ -32,7 +32,7 @@ use showtimes_session::{
 };
 use showtimes_shared::{ulid::Ulid, ulid_serializer, ulid_to_uuid};
 
-use crate::{begin, events_by, users::lock_user};
+use crate::{begin, events_by, images::add_discord_avatar, users::lock_user};
 
 const MINUTE: i64 = 60;
 pub(crate) const HOUR: i64 = 60 * MINUTE;
@@ -595,7 +595,7 @@ pub async fn login_discord(
         .db_error(GQLErrorCode::UserRequestFails)?
         .pop();
 
-    let (user, events) = if let Some(known) = known {
+    let (mut user, events) = if let Some(known) = known {
         let mut user = lock_user(&mut tx, known.id).await?;
         let event = set_discord(&mut user, discord);
         add_discord_email(&mut tx, &mut user, &profile).await?;
@@ -634,6 +634,7 @@ pub async fn login_discord(
         .commit(tx)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
+    add_discord_avatar(ctx, &mut user).await;
 
     start_session(ctx, &user).await
 }
@@ -781,6 +782,7 @@ pub async fn connect_discord(
                 .db_error(GQLErrorCode::UserUpdateError)?;
         }
     }
+    add_discord_avatar(ctx, &mut user).await;
     let requester = (&user).into();
     Ok(ConnectDiscordGQL::new(
         UserGQL::from(user).with_requester(requester),
@@ -807,7 +809,8 @@ pub async fn confirm_merge(
     else {
         return invalid_token().into();
     };
-    let user = merge(ctx, tx, user, other, discord).await?;
+    let mut user = merge(ctx, tx, user, other, discord).await?;
+    add_discord_avatar(ctx, &mut user).await;
     let requester = (&user).into();
     Ok(UserGQL::from(user).with_requester(requester))
 }

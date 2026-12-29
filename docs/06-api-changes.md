@@ -122,6 +122,10 @@ The rules are in [09](09-accounts-and-login.md).
 - Updating or removing an integration that does not exist is an error.
 - Accepting an invite for a project that already is in a collaboration is an error.
 - The limit of enabled feeds for each server now works, and `previewRssFeed` needs access to the server.
+- `refreshCovers`, `refreshServerAvatars` and `refreshUserAvatars`, only for admins, replace pictures that are the default
+  one or whose file is gone. Uploaded ones stay. Each request does up to 10, call it with `nextCursor` as the `cursor`
+  until that is `null`. `failed` lists what still has none and why. The last two need the `bot_token` of Discord.
+- A user without an `avatar` gets the one from Discord when they log in with it or connect it.
 - `enabled` of a feed turns `false` by itself once every fetch failed for a day. `updateRssFeed` with `enable: true` tries
   again, and a working `url` enables it too if the server has a place left.
 - `previewRssFeed` gets the feed if the server has not seen a new post yet, previews the saved display without an

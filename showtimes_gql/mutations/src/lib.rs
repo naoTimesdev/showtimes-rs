@@ -6,6 +6,7 @@ use async_graphql::{Context, Object, dataloader::DataLoader};
 mod accounts;
 mod collaborations;
 mod common;
+mod images;
 mod news;
 mod projects;
 mod rss;
@@ -876,6 +877,57 @@ impl MutationRoot {
         let user = ctx.data_unchecked::<showtimes_db::m::User>();
 
         servers::mutate_servers_premium_delete(ctx, user, id).await
+    }
+
+    /// Give projects without a cover, or where its file is gone, the one from Anilist.
+    ///
+    /// Each request goes through a few projects, continue with `nextCursor` until it is `null`.
+    #[graphql(
+        name = "refreshCovers",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)"
+    )]
+    async fn refresh_covers(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "Where to continue")] cursor: Option<showtimes_gql_common::UlidGQL>,
+    ) -> async_graphql::Result<images::ImageRefreshGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        images::mutate_refresh_covers(ctx, user, cursor).await
+    }
+
+    /// Give servers without a picture, or where its file is gone, the one of their Discord server.
+    ///
+    /// Each request goes through a few servers, continue with `nextCursor` until it is `null`.
+    #[graphql(
+        name = "refreshServerAvatars",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)"
+    )]
+    async fn refresh_server_avatars(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "Where to continue")] cursor: Option<showtimes_gql_common::UlidGQL>,
+    ) -> async_graphql::Result<images::ImageRefreshGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        images::mutate_refresh_server_avatars(ctx, user, cursor).await
+    }
+
+    /// Give users without a picture, or where its file is gone, the one that they have on Discord.
+    ///
+    /// Each request goes through a few users, continue with `nextCursor` until it is `null`.
+    #[graphql(
+        name = "refreshUserAvatars",
+        guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)"
+    )]
+    async fn refresh_user_avatars(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "Where to continue")] cursor: Option<showtimes_gql_common::UlidGQL>,
+    ) -> async_graphql::Result<images::ImageRefreshGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        images::mutate_refresh_user_avatars(ctx, user, cursor).await
     }
 
     /// Tell everyone who uses the dashboard something
