@@ -50,7 +50,7 @@ Run clippy, fmt and the tests before every commit that touches code.
 
 ## Git
 
-- Work on `master`, like the UI. The bot is still on `refactor/full-api`.
+- Work on `master`, like the UI and the bot.
 - Agents may commit on their own when a piece of work is finished and passing.
 - Use [Conventional Commits](https://www.conventionalcommits.org): `feat:`, `fix:`, `refactor:`, `docs:`, `test:`,
   `chore:`, `build:`. One logical change per commit.

@@ -27,4 +27,4 @@ Start here if you are picking this work up in a fresh session.
 | 6. Staging | Not started |
 | 7. Cut-off, all projects at once | Not started |
 
-All work is on `master`, here and in the UI, and on `refactor/full-api` in the bot. They are released together.
+All work is on `master`, here, in the UI and in the bot. They are released together.
