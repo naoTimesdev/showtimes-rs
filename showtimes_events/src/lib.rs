@@ -48,6 +48,7 @@ impl<T: Serialize + Clone + Send + Sync + 'static> PendingEvent for m::SHEvent<T
 /// Nobody hears about something that was rolled back, and nothing happens unrecorded.
 pub struct Events {
     actor: Option<String>,
+    orchestrated: bool,
     pending: Vec<(Box<dyn PendingEvent>, Option<Place>)>,
 }
 
@@ -66,7 +67,16 @@ impl Events {
     pub fn new(actor: Option<String>) -> Self {
         Self {
             actor,
+            orchestrated: false,
             pending: Vec::new(),
+        }
+    }
+
+    /// Set if a service with the master key makes the change, for the actor or by itself
+    pub fn orchestrated(self, orchestrated: bool) -> Self {
+        Self {
+            orchestrated,
+            ..self
         }
     }
 
@@ -97,7 +107,7 @@ impl Events {
             let event = event
                 .to_json()
                 .map_err(|err| sqlx::Error::Encode(err.into()))?;
-            insert_event(&mut tx, event, *place).await?;
+            insert_event(&mut tx, event, *place, self.orchestrated).await?;
         }
         tx.commit().await?;
 
@@ -110,6 +120,7 @@ async fn insert_event(
     db: &mut PgConnection,
     event: m::SHEvent<serde_json::Value>,
     place: Option<Place>,
+    orchestrated: bool,
 ) -> sqlx::Result<()> {
     let str_field = |name: &str| {
         event
@@ -160,8 +171,8 @@ async fn insert_event(
     let batch_id = uuid_field("batch");
 
     sqlx::query(
-        "INSERT INTO events (id, kind, change_type, project_id, server_id, batch_id, data, actor, timestamp)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO events (id, kind, change_type, project_id, server_id, batch_id, data, actor, timestamp, orchestrated)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(ulid_to_uuid(event.id))
     .bind(event.kind.to_name())
@@ -172,6 +183,7 @@ async fn insert_event(
     .bind(event.data)
     .bind(event.actor)
     .bind(jiff_sqlx::Timestamp::from(event.timestamp))
+    .bind(orchestrated)
     .execute(db)
     .await?;
     Ok(())
@@ -239,6 +251,8 @@ pub struct LogEntry {
     pub project_id: Option<Ulid>,
     /// The server that it is about
     pub server_id: Option<Ulid>,
+    /// If a service with the master key did it, like the bot
+    pub orchestrated: bool,
 }
 
 /// Read a page of the saved events and count them all, of every kind if there is no `kind`.
@@ -253,7 +267,7 @@ pub async fn log(
     page: &Page,
 ) -> sqlx::Result<(Vec<LogEntry>, u64)> {
     let mut query = QueryBuilder::new(
-        "SELECT id, kind, project_id, server_id, data, actor, timestamp FROM events WHERE true",
+        "SELECT id, kind, project_id, server_id, data, actor, timestamp, orchestrated FROM events WHERE true",
     );
     let mut count = QueryBuilder::new("SELECT count(*) FROM events WHERE true");
     if let Some(server) = server.map(ulid_to_uuid) {
@@ -288,6 +302,7 @@ pub async fn log(
                 },
                 project_id: row.try_get::<Option<_>, _>("project_id")?.map(uuid_to_ulid),
                 server_id: row.try_get::<Option<_>, _>("server_id")?.map(uuid_to_ulid),
+                orchestrated: row.try_get("orchestrated")?,
             })
         })
         .collect::<sqlx::Result<_>>()?;

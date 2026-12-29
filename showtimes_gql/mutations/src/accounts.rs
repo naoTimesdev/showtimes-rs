@@ -274,7 +274,7 @@ pub async fn register(
 
     let mut tx = begin(ctx).await?;
     save_email(&mut tx, &mut user).await?;
-    let mut events = events_by(&user);
+    let mut events = events_by(ctx, &user);
     events.push(EventKind::UserCreated, UserCreatedEvent::from(&user));
     events
         .commit(tx)
@@ -638,7 +638,7 @@ pub async fn login_discord(
         users::save(&mut tx, &mut user)
             .await
             .db_error(GQLErrorCode::UserUpdateError)?;
-        let mut events = events_by(&user);
+        let mut events = events_by(ctx, &user);
         events.push(EventKind::UserUpdated, event);
         (user, events)
     } else {
@@ -662,7 +662,7 @@ pub async fn login_discord(
         users::save(&mut tx, &mut user)
             .await
             .db_error(GQLErrorCode::UserCreateError)?;
-        let mut events = events_by(&user);
+        let mut events = events_by(ctx, &user);
         events.push(EventKind::UserCreated, UserCreatedEvent::from(&user));
         (user, events)
     };
@@ -752,7 +752,7 @@ async fn merge(
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
 
-    let mut events = events_by(&user);
+    let mut events = events_by(ctx, &user);
     events.push(
         EventKind::UserMerged,
         UserMergedEvent::new(user.id, gone.id),
@@ -810,7 +810,7 @@ pub async fn connect_discord(
             users::save(&mut tx, &mut user)
                 .await
                 .db_error(GQLErrorCode::UserUpdateError)?;
-            let mut events = events_by(&user);
+            let mut events = events_by(ctx, &user);
             events.push(EventKind::UserUpdated, event);
             events
                 .commit(tx)
@@ -875,7 +875,7 @@ pub async fn disconnect_discord(
         users::save(&mut tx, &mut user)
             .await
             .db_error(GQLErrorCode::UserUpdateError)?;
-        let mut events = events_by(&user);
+        let mut events = events_by(ctx, &user);
         events.push(
             EventKind::UserUpdated,
             UserUpdatedEvent::new(user.id, before, UserUpdatedDataEvent::default()),
@@ -931,7 +931,7 @@ pub async fn delete_user(
     users::delete(&mut *tx, &[id])
         .await
         .db_error(GQLErrorCode::UserDeleteError)?;
-    let mut events = events_by(requester);
+    let mut events = events_by(ctx, requester);
     events.push(EventKind::UserDeleted, UserDeletedEvent::from(&user));
     events
         .commit(tx)
@@ -1184,7 +1184,7 @@ pub async fn finish_passkey_signup(
     passkeys::save(&mut *tx, &passkey)
         .await
         .db_error(GQLErrorCode::UserCreateError)?;
-    let mut events = events_by(&user);
+    let mut events = events_by(ctx, &user);
     events.push(EventKind::UserCreated, UserCreatedEvent::from(&user));
     events
         .commit(tx)

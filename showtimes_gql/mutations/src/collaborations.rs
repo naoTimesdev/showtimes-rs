@@ -153,7 +153,7 @@ pub async fn mutate_collaborations_initiate(
     collabs::insert_invite(&mut *tx, &invite)
         .await
         .db_error(GQLErrorCode::ServerInviteCreateError)?;
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     events.push_in(
         invite.source.server,
         Some(invite.source.project),
@@ -200,7 +200,7 @@ pub async fn mutate_collaborations_accept(
         found.cloned().ok_or_else(|| project_not_found(id))
     };
 
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     let source = find(invite.source.project)?;
     let target = match invite.target.project {
         Some(target) => find(target)?,
@@ -288,7 +288,7 @@ pub async fn mutate_collaborations_cancel(
         return Err(invite_not_found(invite.id).into());
     }
 
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     if is_deny {
         events.push_in(
             server,
@@ -355,7 +355,7 @@ pub async fn mutate_collaborations_unlink(
         .await
         .db_error(GQLErrorCode::ServerSyncRequestFails)?;
 
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     push_collab_left(&mut events, &syncs, |p| p.project == *project);
 
     let mut sync = syncs

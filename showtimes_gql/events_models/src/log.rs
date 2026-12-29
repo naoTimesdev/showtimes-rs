@@ -153,6 +153,12 @@ impl EventLogGQL {
         self.shown_actor()
     }
 
+    /// If it came from a service with the master key, like the bot. With an actor it did that for them, without one
+    /// by itself. Always `false` for events that were saved before this was known.
+    async fn orchestrated(&self) -> bool {
+        self.entry.orchestrated
+    }
+
     /// Someone who is not in the server caused the event, so it is not shown who. Only in the log of a server.
     #[graphql(name = "byOutsider")]
     async fn by_outsider(&self) -> bool {

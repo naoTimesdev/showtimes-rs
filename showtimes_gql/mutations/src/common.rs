@@ -19,6 +19,7 @@ use showtimes_gql_common::{
     DbErrorExt, GQLErrorCode, IntegrationTypeGQL, data_loader::ServerDataLoader, errors::GQLError,
     image::read_upload_data,
 };
+use showtimes_session::{ShowtimesAudience, ShowtimesUserSession};
 use showtimes_shared::ulid::Ulid;
 
 /// The list of possible integrations actions.
@@ -288,8 +289,11 @@ pub(crate) async fn begin(
 }
 
 /// Start collecting the events of a change made by this user, the master key has no account to name
-pub(crate) fn events_by(user: &User) -> Events {
-    Events::new((!user.id.is_nil()).then(|| user.id.to_string()))
+pub(crate) fn events_by(ctx: &async_graphql::Context<'_>, user: &User) -> Events {
+    let session = ctx.data_opt::<ShowtimesUserSession>();
+    Events::new((!user.id.is_nil()).then(|| user.id.to_string())).orchestrated(
+        session.is_some_and(|s| s.get_claims().get_audience() == ShowtimesAudience::MasterKey),
+    )
 }
 
 /// Get a server, but only if the user has at least this privilege on it

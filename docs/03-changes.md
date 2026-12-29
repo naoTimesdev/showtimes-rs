@@ -195,3 +195,4 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
 - Admins can read the event log in the UI, with everything that was saved about each event (`events { log }`). Admins of a
   server can read the one of their server (`serverEvents`). New projects and collaborations are saved with their server
   for that, events from before this are missing there.
+- Events remember if they came through a service with the master key, like the bot, or directly from someone.

@@ -67,6 +67,13 @@ impl Api {
         }
     }
 
+    /// The way the bot does it: with the master key, for a user or as the stubbed owner
+    async fn run_as_bot(&self, user: &User, query: &str) -> Result<Value, i64> {
+        let claims = ShowtimesUserClaims::new_api(String::new(), ShowtimesAudience::MasterKey);
+        self.run_as(user, ShowtimesUserSession::new("", claims), query)
+            .await
+    }
+
     async fn run(&self, user: &User, query: &str) -> Result<Value, i64> {
         let claims = ShowtimesUserClaims::new_api(user.id.to_string(), ShowtimesAudience::User);
         self.run_as(user, ShowtimesUserSession::new("", claims), query)
@@ -775,27 +782,30 @@ async fn the_log_of_a_server_shows_nothing_of_others(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
-async fn the_log_names_owners_but_not_the_master_key(db: DatabaseShared) {
+async fn the_log_tells_who_did_it_and_if_the_bot_was_used(db: DatabaseShared) {
     let api = Api::new(db);
     let mut owner = api.user("owner").await;
     owner.kind = UserKind::Owner;
     let server = api.server(&owner).await;
-    let master_key = User::stub_owner();
-    for (user, name) in [(&owner, "First"), (&master_key, "Second")] {
-        let rename = format!(
+    let rename = |name: &str| {
+        format!(
             r#"mutation {{ updateServer(id: "{}", input: {{ name: "{name}" }}) {{ id }} }}"#,
             server.id
-        );
-        api.run(user, &rename).await.unwrap();
-    }
+        )
+    };
+    api.run(&owner, &rename("First")).await.unwrap();
+    api.run_as_bot(&owner, &rename("Second")).await.unwrap();
+    let bot = User::stub_owner();
+    api.run_as_bot(&bot, &rename("Third")).await.unwrap();
 
-    let log = "{ events { log { nodes { actor actorUser { username } } } } }";
+    let log = "{ events { log { nodes { actor orchestrated actorUser { username } } } } }";
     let shown = api.run(&owner, log).await.unwrap();
     assert_eq!(
         shown["events"]["log"]["nodes"],
         json!([
-            { "actor": null, "actorUser": null },
-            { "actor": owner.id.to_string(), "actorUser": { "username": "owner" } },
+            { "actor": null, "orchestrated": true, "actorUser": null },
+            { "actor": owner.id.to_string(), "orchestrated": true, "actorUser": { "username": "owner" } },
+            { "actor": owner.id.to_string(), "orchestrated": false, "actorUser": { "username": "owner" } },
         ])
     );
 }

@@ -176,7 +176,7 @@ pub async fn mutate_users_update(
     users::save(&mut tx, &mut user)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
-    let mut events = events_by(requester);
+    let mut events = events_by(ctx, requester);
     events.push(
         EventKind::UserUpdated,
         UserUpdatedEvent::new(user.id, before, after),
@@ -257,7 +257,7 @@ async fn change_api_keys(
     users::save(&mut tx, &mut user)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
-    let mut events = events_by(requester);
+    let mut events = events_by(ctx, requester);
     events.push(
         EventKind::UserUpdated,
         UserUpdatedEvent::new(user.id, before, after),
@@ -305,7 +305,7 @@ pub async fn mutate_users_ensure_discord(
     let created = users::insert_placeholder(&mut *tx, &placeholder)
         .await
         .db_error(GQLErrorCode::UserCreateError)?;
-    let mut events = events_by(requester);
+    let mut events = events_by(ctx, requester);
     if created {
         events.push(EventKind::UserCreated, UserCreatedEvent::from(&placeholder));
     }

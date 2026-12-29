@@ -986,7 +986,7 @@ async fn change_progress(
     let mut locked = lock_projects(&mut tx, id).await?;
     refuse_archived(&locked[0])?;
 
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     let batch = ulid_serializer::default();
     for project in &mut locked {
         let old = project.clone();
@@ -1161,7 +1161,7 @@ pub async fn mutate_projects_create(
     projects::save(&mut tx, &mut project)
         .await
         .db_error(GQLErrorCode::ProjectCreateError)?;
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     events.push_in(
         project.creator,
         Some(project.id),
@@ -1263,7 +1263,7 @@ pub async fn mutate_projects_delete(
     let mut tx = begin(ctx).await?;
     let project = lock_projects(&mut tx, *id).await?.swap_remove(0);
 
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     let syncs = collabs::find_syncs_by_projects(&mut *tx, &[*id])
         .await
         .db_error(GQLErrorCode::ServerSyncRequestFails)?;
@@ -1544,7 +1544,7 @@ async fn update_status(
 
     let old = project.clone();
     project.status = status;
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     let batch = ulid_serializer::default();
     save_changes(&mut tx, &mut events, batch, &old, &mut project, |_| false).await?;
     events
@@ -1675,7 +1675,7 @@ pub async fn mutate_projects_update(
     let mut locked = lock_projects(&mut tx, *id).await?;
     refuse_archived(&locked[0])?;
 
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     let batch = ulid_serializer::default();
     let silent_items: Vec<u64> = input
         .progress

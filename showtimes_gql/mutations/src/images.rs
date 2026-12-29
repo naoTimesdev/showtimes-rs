@@ -217,7 +217,7 @@ async fn replace_cover(
     if !is_updated {
         return Ok(false);
     }
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     let change = ProjectChange::PosterChanged { poster };
     events.push(
         EventKind::ProjectChanged,
@@ -313,7 +313,7 @@ async fn replace_avatar(
         before.set_avatar(old);
     }
     after.set_avatar(&avatar);
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     events.push(
         EventKind::ServerUpdated,
         ServerUpdatedEvent::new(server.id, before, after),
@@ -425,7 +425,7 @@ async fn replace_user_avatar(
         before.set_avatar(old);
     }
     after.set_avatar(&avatar);
-    let mut events = events_by(actor);
+    let mut events = events_by(ctx, actor);
     events.push(
         EventKind::UserUpdated,
         UserUpdatedEvent::new(target.id, before, after),

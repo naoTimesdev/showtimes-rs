@@ -181,7 +181,7 @@ pub async fn mutate_servers_create(
     servers::save(&mut tx, &mut server)
         .await
         .db_error(GQLErrorCode::ServerCreateError)?;
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     events.push(EventKind::ServerCreated, ServerCreatedEvent::from(&server));
     events
         .commit(tx)
@@ -243,7 +243,7 @@ pub async fn mutate_servers_update(
     servers::save(&mut tx, &mut server)
         .await
         .db_error(GQLErrorCode::ServerUpdateError)?;
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     events.push(
         EventKind::ServerUpdated,
         ServerUpdatedEvent::new(server.id, before, after),
@@ -371,7 +371,7 @@ pub async fn mutate_servers_member(
     servers::save(&mut tx, &mut server)
         .await
         .db_error(GQLErrorCode::ServerUpdateError)?;
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     events.push(
         EventKind::ServerUpdated,
         ServerUpdatedEvent::new(server.id, before, after),
@@ -397,7 +397,7 @@ pub async fn mutate_servers_delete(
         .await
         .db_error(GQLErrorCode::ServerRequestFails)?;
 
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     let syncs = collabs::find_syncs_by_servers(&mut *tx, &[*id])
         .await
         .db_error(GQLErrorCode::ServerSyncRequestFails)?;
@@ -476,7 +476,7 @@ pub async fn mutate_servers_premium_add(
     premiums::save(&mut *tx, &mut premium)
         .await
         .db_error(GQLErrorCode::ServerPremiumCreateError)?;
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     events.push(
         EventKind::ServerPremiumChanged,
         ServerPremiumChangedEvent {
@@ -540,7 +540,7 @@ pub async fn mutate_servers_premium_delete(
         }
     }
 
-    let mut events = events_by(user);
+    let mut events = events_by(ctx, user);
     events.push(
         EventKind::ServerPremiumChanged,
         ServerPremiumChangedEvent {
