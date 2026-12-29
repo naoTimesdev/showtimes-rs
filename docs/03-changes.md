@@ -204,4 +204,5 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
 - An update from AniList, TMDb or VNDB leaves dates alone that someone chose, and episodes with such a date
   (`0005_manual_dates.sql`). It also does not remove a date anymore when the source has none. For dates that were chosen
   before this, nobody knows that they were.
+- The API can list only the projects with something to do, and filter users by who logged in before and who is an admin.
 - Events remember if they came through a service with the master key, like the bot, or directly from someone.

@@ -180,6 +180,15 @@ impl FromRow<'_, PgRow> for Project {
     }
 }
 
+/// What still has to be done for the current item of a project: the first one that is not released
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectTodo {
+    /// This user has a role in it that is not done
+    By(Ulid),
+    /// Every role is done, so it can be released
+    Release,
+}
+
 /// Which projects to list, conditions are combined and empty means everything
 #[derive(Debug, Clone, Default)]
 pub struct ProjectFilter {
@@ -191,6 +200,8 @@ pub struct ProjectFilter {
     /// Only projects with this text in the title or in an alias
     pub search: Option<String>,
     pub status: Option<ProjectStatus>,
+    /// Without archived projects, those cannot change
+    pub todo: Option<ProjectTodo>,
 }
 
 impl ProjectFilter {
@@ -228,6 +239,28 @@ impl ProjectFilter {
         }
         if let Some(status) = &self.status {
             query.push(" AND t.status = ").push_bind(enum_text(status)?);
+        }
+        if let Some(todo) = self.todo {
+            query.push(
+                " AND t.status <> 'archived' AND (
+                    SELECT bool_",
+            );
+            match todo {
+                ProjectTodo::By(user) => query
+                    .push("or(NOT s.finished AND r.assignee_id = ")
+                    .push_bind(ulid_to_uuid(user))
+                    .push(")"),
+                ProjectTodo::Release => query.push("and(s.finished)"),
+            };
+            query.push(
+                " FROM project_progress_statuses s
+                    JOIN project_roles r ON r.project_id = s.project_id AND r.key = s.role_key
+                    WHERE s.project_id = t.id AND s.number = (
+                        SELECT min(p.number) FROM project_progress p
+                        WHERE p.project_id = t.id AND NOT p.finished
+                    )
+                )",
+            );
         }
         Ok(())
     }

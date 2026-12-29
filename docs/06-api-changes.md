@@ -52,6 +52,9 @@ The rules are in [09](09-accounts-and-login.md).
 
 - `projects` has a `search` argument: part of the title or of an alias, ignoring case and full-width or half-width forms.
 - `projects` has a `status` argument.
+- `projects` has a `todo` argument for the current episode: `MINE` if a role of the user is not done, `RELEASE` if all of
+  them are. Archived projects are never in it.
+- `users` has `registered` and `admin` arguments.
 - `ProjectProgressGQL.scheduledManually` tells that someone chose the date. `syncMetadata` does not change those.
 - `projects(unpaged:)` is optional.
 - `projects` also returns projects where the user has a role, without being a member of the server.

@@ -8,7 +8,7 @@ use async_graphql::{Context, Object, dataloader::DataLoader};
 use showtimes_db::{
     DatabaseShared,
     m::{APIKeyCapability, IntegrationId, UserKind},
-    projects::ProjectFilter,
+    projects::{ProjectFilter, ProjectTodo},
     servers::ServerFilter,
     users::UserFilter,
 };
@@ -24,7 +24,7 @@ use showtimes_gql_events_models::{log::EventLogPaginatedGQL, prelude::EventKindG
 use showtimes_gql_models::{
     common::PaginatedGQL,
     news::NewsGQL,
-    projects::{PredictorInfoGQL, ProjectGQL, ProjectStatusGQL},
+    projects::{PredictorInfoGQL, ProjectGQL, ProjectStatusGQL, ProjectTodoGQL},
     search::QuerySearchRoot,
     servers::{DiscordGuildGQL, ServerGQL, ServerPreviewGQL},
     stats::{StatsGQL, StatsProjectsGQL},
@@ -148,6 +148,10 @@ impl QueryRoot {
         >,
         #[graphql(desc = "Only projects with this status")] status: Option<ProjectStatusGQL>,
         #[graphql(
+            desc = "Only projects where this still has to be done for the current episode, never archived ones"
+        )]
+        todo: Option<ProjectTodoGQL>,
+        #[graphql(
             desc = "Remove pagination limit, this only works if you're an Admin",
             default
         )]
@@ -163,6 +167,10 @@ impl QueryRoot {
             member: is_user.then_some(user.id),
             search,
             status: status.map(Into::into),
+            todo: todo.map(|todo| match todo {
+                ProjectTodoGQL::Mine => ProjectTodo::By(user.id),
+                ProjectTodoGQL::Release => ProjectTodo::Release,
+            }),
         };
         let mut page = sort.unwrap_or_default().into_page(cursor, per_page);
         if unpaged && !is_user {
@@ -178,6 +186,7 @@ impl QueryRoot {
         guard = "AuthUserMinimumGuard::new(UserKindGQL::Admin)",
         visible = "visible_minimum_admin"
     )]
+    #[allow(clippy::too_many_arguments)]
     async fn users(
         &self,
         ctx: &Context<'_>,
@@ -186,6 +195,10 @@ impl QueryRoot {
         >,
         #[graphql(desc = "Only users with this text in the name, or with this Discord ID")]
         search: Option<String>,
+        #[graphql(desc = "Only users who logged in before, or only those who never did")]
+        registered: Option<bool>,
+        #[graphql(desc = "Only users who are more than a normal one, or only normal ones")]
+        admin: Option<bool>,
         #[graphql(
             name = "perPage",
             desc = "The number of users to return, default to 20",
@@ -200,6 +213,8 @@ impl QueryRoot {
         let filter = UserFilter {
             ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
             search,
+            registered,
+            admin,
         };
         let page = sort.unwrap_or_default().into_page(cursor, per_page);
 

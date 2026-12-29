@@ -7,10 +7,8 @@ Nothing here has to hold up the cut-off.
 The most useful first.
 
 - **My tasks**, one list of everything that someone still has to do, in all of their servers.
-  - Wrong today: the filters "My tasks" and "Ready to release" only look at the projects that are loaded already, 20 at
-    first. Tasks in the others are missing, and nothing says so. The API has to do the filtering.
-  - They also only look at the current episode of a project, so three episodes that wait for the same person look like
-    one.
+  - The filters "My tasks" and "Ready to release" of the project list only look at the current episode of a project, so
+    three episodes that wait for the same person look like one.
   - The oldest first, with a button on each row to mark it as done.
 - **Release dates**. The date of one episode can be changed in "Edit episode", by those who manage the project.
   - Follow the source again for a date that was set by hand. Now an update leaves it alone forever.
@@ -37,10 +35,8 @@ Not planned: comments, chat and sharing files. Groups have Discord and Drive for
 
 ## Users page for admins
 
-It only has a search and a list by name.
+It has a search, filters and a list by name.
 
-- **Filter** by who has an account and who never logged in, and by admins, with how many there are of each. The API has
-  no filter for it yet, only `registered` on each user.
 - **Sort** by the newest too, not only by name.
 - **More about each user** in the list: in how many servers they are, and how they can log in (Discord, password,
   passkey). Not the email address.

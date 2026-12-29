@@ -79,6 +79,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 | The automatic poster color is `0xRRGGBBAA` instead of `0xRRGGBB`, so it is a different color | `showtimes_metadata/src/image.rs` | Fixed, phase 1 |
 | A new role cannot be marked as done in the episodes that were there before it | `showtimes_db/src/models/project.rs` | Fixed, project events |
 | Syncing the metadata removes unreleased episodes when every role is done, and keeps the ones nobody started | `showtimes_db/src/models/project.rs` | Fixed, project events |
+| "My tasks" and "Ready to release" only look at the projects that the UI has loaded already, 20 at first | `../naoTimesUIV3/app/pages/dashboard/index.vue` | Fixed, after phase 5: the API filters them |
 | Syncing the metadata replaces dates that were corrected by hand, and removes them when the source has none | `mutations/src/projects.rs` | Fixed, after phase 5 |
 
 ## RSS

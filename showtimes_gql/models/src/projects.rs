@@ -70,6 +70,16 @@ pub enum ProjectStatusGQL {
     Archived,
 }
 
+/// What still has to be done for the current episode of a project, the first one that is not released
+#[derive(Enum, Debug, Copy, Clone, Eq, PartialEq)]
+#[graphql(name = "ProjectTodoGQL")]
+pub enum ProjectTodoGQL {
+    /// You have a role in it that is not done
+    Mine,
+    /// Every role is done, so it can be released
+    Release,
+}
+
 /// Status of the active release-time prediction model
 #[derive(SimpleObject, Clone)]
 #[graphql(name = "PredictorInfoGQL", rename_fields = "camelCase")]

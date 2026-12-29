@@ -9,7 +9,7 @@ use showtimes_db::{
     news,
     page::{Page, SortBy},
     premiums,
-    projects::{self, ProjectFilter, ProjectStats},
+    projects::{self, ProjectFilter, ProjectStats, ProjectTodo},
     rss, servers, users,
 };
 use showtimes_shared::ulid::Ulid;
@@ -466,6 +466,82 @@ async fn project_filters_combine(db: DatabaseShared) {
     };
     assert_eq!(find(status(ProjectStatus::Active)).await, [one.id]);
     assert!(find(status(ProjectStatus::Paused)).await.is_empty());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn projects_with_something_to_do(db: DatabaseShared) {
+    let alice = user(&db, "alice").await;
+    let bob = user(&db, "bob").await;
+    let srv = server(&db, "server", vec![]).await;
+    // Alice has the first role, and `done` says how many roles are done in the first and second item
+    let make = async |title: &str, done: [usize; 2], released: bool| {
+        let mut made = project(&db, &srv, title, 2).await;
+        made.assignees[0].set_actor(Some(alice.id));
+        for (item, done) in made.progress.iter_mut().zip(done) {
+            item.statuses[..done]
+                .iter_mut()
+                .for_each(|status| status.set_finished(true));
+        }
+        made.progress[0].set_finished(released);
+        save(&db, &mut made).await;
+        made
+    };
+    let roles = project(&db, &srv, "Empty", 0).await.roles.len();
+    let open = make("Open", [0, 0], false).await;
+    make("Hers is done", [1, 0], false).await;
+    let ready = make("Ready", [roles, 0], false).await;
+    let next = make("Next", [0, 0], true).await;
+    let next_ready = make("Next is ready", [0, roles], true).await;
+    let mut archived = make("Archived", [0, 0], false).await;
+    archived.status = ProjectStatus::Archived;
+    save(&db, &mut archived).await;
+
+    let find = async |todo| {
+        let filter = ProjectFilter {
+            todo: Some(todo),
+            ..Default::default()
+        };
+        let found = projects::list(&db, &filter, &Page::default())
+            .await
+            .unwrap();
+        let total = projects::count(&db, &filter).await.unwrap();
+        assert_eq!(total, found.len() as u64);
+        found.iter().map(|p| p.id).collect::<Vec<_>>()
+    };
+    assert_eq!(find(ProjectTodo::By(alice.id)).await, [open.id, next.id]);
+    assert!(find(ProjectTodo::By(bob.id)).await.is_empty());
+    assert_eq!(find(ProjectTodo::Release).await, [ready.id, next_ready.id]);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn users_can_be_filtered(db: DatabaseShared) {
+    let normal = user(&db, "normal").await;
+    let mut admin = user(&db, "admin").await;
+    admin.kind = UserKind::Admin;
+    let mut ghost = user(&db, "ghost").await;
+    ghost.registered = false;
+    let mut conn = db.acquire().await.unwrap();
+    for changed in [&mut admin, &mut ghost] {
+        users::save(&mut conn, changed).await.unwrap();
+    }
+
+    for (registered, is_admin, expected) in [
+        (None, None, vec![normal.id, admin.id, ghost.id]),
+        (Some(true), None, vec![normal.id, admin.id]),
+        (Some(false), None, vec![ghost.id]),
+        (None, Some(true), vec![admin.id]),
+        (Some(true), Some(false), vec![normal.id]),
+    ] {
+        let filter = users::UserFilter {
+            registered,
+            admin: is_admin,
+            ..Default::default()
+        };
+        let found = users::list(&db, &filter, &Page::default()).await.unwrap();
+        assert_eq!(found.iter().map(|u| u.id).collect::<Vec<_>>(), expected);
+        let total = users::count(&db, &filter).await.unwrap();
+        assert_eq!(total, expected.len() as u64);
+    }
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

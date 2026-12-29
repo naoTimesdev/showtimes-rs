@@ -622,6 +622,58 @@ async fn shared_changes_are_one_batch_and_quiet_in_an_archive(db: DatabaseShared
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn todo_lists_and_chosen_dates(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let stranger = api.user("stranger").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    let titles = async |user: &User, todo: &str| {
+        let query =
+            format!("{{ projects(todo: {todo}) {{ nodes {{ title }} pageInfo {{ total }} }} }}");
+        let found = api.run(user, &query).await.unwrap();
+        found["projects"]["pageInfo"]["total"].as_u64().unwrap()
+    };
+    assert_eq!(titles(&owner, "MINE").await, 0);
+    let assign = format!(
+        r#"mutation {{ updateProject(id: "{}", input: {{ assignees: [{{ role: "TL", id: "{}" }}] }}) {{ id }} }}"#,
+        project.id, owner.id
+    );
+    api.run(&owner, &assign).await.unwrap();
+    assert_eq!(titles(&owner, "MINE").await, 1);
+    let statuses: Vec<_> = project
+        .roles
+        .iter()
+        .map(|role| format!(r#"{{ role: "{}", finished: true }}"#, role.key()))
+        .collect();
+    let all_done = format!("number: 1, statuses: [{}]", statuses.join(", "));
+    api.run(&owner, &set_progress(&project, &all_done))
+        .await
+        .unwrap();
+    assert_eq!(titles(&owner, "MINE").await, 0);
+    assert_eq!(titles(&owner, "RELEASE").await, 1);
+    // Still only what they can see
+    assert_eq!(titles(&stranger, "RELEASE").await, 0);
+
+    let date = r#"number: 1, scheduledAt: "1970-01-02T00:00:00Z""#;
+    api.run(&owner, &set_progress(&project, date))
+        .await
+        .unwrap();
+    let query = format!(
+        r#"{{ projects(ids: ["{}"]) {{ nodes {{ progress {{ scheduledManually }} }} }} }}"#,
+        project.id
+    );
+    let found = api.run(&owner, &query).await.unwrap();
+    let progress = &found["projects"]["nodes"][0]["progress"];
+    assert_eq!(progress[0]["scheduledManually"], true);
+    assert_eq!(progress[1]["scheduledManually"], false);
+
+    // Filtering users is still only for admins
+    let users = "{ users(registered: true) { nodes { id } } }";
+    assert_eq!(api.run(&owner, users).await, Err(1005));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_release_can_have_a_link(db: DatabaseShared) {
     let api = Api::new(db);
     let [(owner, project), (_, other)] = api.collaboration().await;

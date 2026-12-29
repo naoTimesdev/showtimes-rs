@@ -91,6 +91,10 @@ pub struct UserFilter {
     pub ids: Option<Vec<Ulid>>,
     /// A part of the name, or a whole Discord ID
     pub search: Option<String>,
+    /// Only those who logged in before, or only those who never did
+    pub registered: Option<bool>,
+    /// Only those who are more than a normal user, or only normal users
+    pub admin: Option<bool>,
 }
 
 impl UserFilter {
@@ -112,6 +116,12 @@ impl UserFilter {
                 .push(") OR t.discord_id = ")
                 .push_bind(search.to_string())
                 .push(")");
+        }
+        if let Some(registered) = self.registered {
+            query.push(" AND t.registered = ").push_bind(registered);
+        }
+        if let Some(admin) = self.admin {
+            query.push(" AND (t.kind <> 'user') = ").push_bind(admin);
         }
     }
 }
