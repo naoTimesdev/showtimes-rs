@@ -40,6 +40,7 @@ services:
       - ./config.toml:/showtimes/config.toml:ro
       - ${DATA_DIR:-./data}/storages:/showtimes/storages
       - ${DATA_DIR:-./data}/keys:/showtimes/keys
+      - ${DATA_DIR:-./data}/predictor:/data/predictor
     depends_on:
       sh_database:
         condition: service_healthy
