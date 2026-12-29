@@ -29,7 +29,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-rc.1"
+version = "1.0.0"
 edition = "2024"
 authors = ["noaione <noaione@n4o.xyz>"]
 repository = "https://github.com/naoTimesdev/showtimes-rs"
