@@ -3,12 +3,16 @@
 
 use async_graphql::Object;
 use showtimes_db::m::APIKeyCapability;
-use showtimes_gql_common::guard::{APIKeyVerify, AuthAPIKeyMinimumGuard};
+use showtimes_gql_common::{
+    SortOrderGQL, UlidGQL,
+    guard::{APIKeyVerify, AuthAPIKeyMinimumGuard},
+};
 use showtimes_gql_events_models::collaborations::{
     CollabAcceptedEventDataGQL, CollabCreatedEventDataGQL, CollabDeletedEventDataGQL,
     CollabRejectedEventDataGQL, CollabRetractedEventDataGQL,
 };
-use showtimes_gql_events_models::prelude::EventGQL;
+use showtimes_gql_events_models::log::EventLogPaginatedGQL;
+use showtimes_gql_events_models::prelude::{EventGQL, EventKindGQL};
 use showtimes_gql_events_models::projects::{
     ProjectChangedEventDataGQL, ProjectCreatedEventDataGQL, ProjectDeletedEventDataGQL,
 };
@@ -38,6 +42,24 @@ pub struct QueryEventsRoot;
 /// get the stored events log for Showtimes API.
 #[Object]
 impl QueryEventsRoot {
+    /// Events of every kind, the newest first. New posts of RSS feeds are not in here.
+    #[graphql(guard = "AuthAPIKeyMinimumGuard::new(APIKeyVerify::NotAllowed)")]
+    async fn log(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        #[graphql(desc = "Only events of this kind")] kind: Option<EventKindGQL>,
+        #[graphql(
+            name = "perPage",
+            desc = "The number of events to return, default to 20",
+            validator(minimum = 2, maximum = 100)
+        )]
+        per_page: Option<u32>,
+        #[graphql(desc = "The cursor to start from")] cursor: Option<UlidGQL>,
+    ) -> async_graphql::Result<EventLogPaginatedGQL> {
+        let page = SortOrderGQL::IdDesc.into_page(cursor, per_page);
+        EventLogPaginatedGQL::query(ctx, kind, &page).await
+    }
+
     /// The user created event, use `watchUserCreated` to get a real-time stream instead.
     #[graphql(
         name = "userCreated",

@@ -1,10 +1,12 @@
 //! A collection of common model types, also contains the main [`SHEvent`] model.
 
+use serde::Deserialize;
 use showtimes_derive::EnumName;
 
 /// [`EventKind`] represents the kind of event that can be published
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumName)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumName, Deserialize)]
 #[enum_name(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum EventKind {
     /// User created event
     UserCreated,

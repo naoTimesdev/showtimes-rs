@@ -192,3 +192,4 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
   (`0003_rss_failures.sql`). It is enabled again with a working address, or by hand.
 - Added admin-only `serverInfo` query (`version`, `commit`, `startedAt`) so the dashboard can show version info and
   live uptime.
+- Admins can read the event log in the UI, with everything that was saved about each event (`events { log }`).

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use futures_util::{Stream, StreamExt, future::ready, stream};
 use serde::{Serialize, de::DeserializeOwned};
-use showtimes_db::DatabaseShared;
+use showtimes_db::{DatabaseShared, page::Page};
 use showtimes_shared::{ulid::Ulid, ulid_to_uuid, uuid_to_ulid};
 use sqlx::{
     PgConnection, PgExecutor, Postgres, QueryBuilder, Row, Transaction, postgres::PgRow,
@@ -203,6 +203,63 @@ pub async fn find_after<T: DeserializeOwned>(
         .collect()
 }
 
+/// A saved event of any kind, and what it is about
+#[derive(Clone, Debug)]
+pub struct LogEntry {
+    /// The event, with the data as it was saved
+    pub event: m::SHEvent<serde_json::Value>,
+    /// The project that it is about
+    pub project_id: Option<Ulid>,
+    /// The server that it is about
+    pub server_id: Option<Ulid>,
+}
+
+/// Read a page of the saved events and count them all, of every kind if there is no `kind`.
+///
+/// Always the newest first, `page` only says where to start and how many.
+pub async fn log(
+    db: &DatabaseShared,
+    kind: Option<m::EventKind>,
+    page: &Page,
+) -> sqlx::Result<(Vec<LogEntry>, u64)> {
+    let mut query = QueryBuilder::new(
+        "SELECT id, kind, project_id, server_id, data, actor, timestamp FROM events WHERE true",
+    );
+    let mut count = QueryBuilder::new("SELECT count(*) FROM events WHERE true");
+    if let Some(kind) = kind {
+        query.push(" AND kind = ").push_bind(kind.to_name());
+        count.push(" AND kind = ").push_bind(kind.to_name());
+    }
+    if let Some(cursor) = page.cursor {
+        query.push(" AND id <= ").push_bind(ulid_to_uuid(cursor));
+    }
+    query.push(" ORDER BY id DESC LIMIT ");
+    query.push_bind(page.limit.map(i64::from));
+
+    let (rows, total) = futures_util::try_join!(
+        query.build().fetch_all(db),
+        count.build_query_scalar::<i64>().fetch_one(db)
+    )?;
+    let entries = rows
+        .iter()
+        .map(|row| {
+            let kind: String = row.try_get("kind")?;
+            Ok(LogEntry {
+                event: m::SHEvent {
+                    id: uuid_to_ulid(row.try_get("id")?),
+                    kind: from_json(kind.into(), "kind")?,
+                    data: row.try_get("data")?,
+                    actor: row.try_get("actor")?,
+                    timestamp: timestamp(row)?,
+                },
+                project_id: row.try_get::<Option<_>, _>("project_id")?.map(uuid_to_ulid),
+                server_id: row.try_get::<Option<_>, _>("server_id")?.map(uuid_to_ulid),
+            })
+        })
+        .collect::<sqlx::Result<_>>()?;
+    Ok((entries, total as u64))
+}
+
 /// Read saved RSS entries that are newer than `after`, oldest first.
 ///
 /// From every feed if there is no `feed`.
@@ -249,7 +306,11 @@ fn rss_event(row: &PgRow) -> sqlx::Result<m::RSSEvent> {
 }
 
 fn json<T: DeserializeOwned>(row: &PgRow, column: &str) -> sqlx::Result<T> {
-    serde_json::from_value(row.try_get(column)?).map_err(|err| sqlx::Error::ColumnDecode {
+    from_json(row.try_get(column)?, column)
+}
+
+fn from_json<T: DeserializeOwned>(value: serde_json::Value, column: &str) -> sqlx::Result<T> {
+    serde_json::from_value(value).map_err(|err| sqlx::Error::ColumnDecode {
         index: column.to_string(),
         source: err.into(),
     })

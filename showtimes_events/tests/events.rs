@@ -1,7 +1,7 @@
 //! Tests for saving, publishing and watching events
 
 use futures_util::{FutureExt, Stream, StreamExt};
-use showtimes_db::{DatabaseShared, MIGRATOR};
+use showtimes_db::{DatabaseShared, MIGRATOR, page::Page};
 use showtimes_events::{Events, m::*};
 use showtimes_shared::ulid::Ulid;
 
@@ -93,4 +93,78 @@ async fn a_failed_change_publishes_nothing(db: DatabaseShared) {
         .await
         .unwrap();
     assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_log_has_every_kind_and_starts_with_the_newest(db: DatabaseShared) {
+    let mut ids = push(&db, 3).await;
+    let user = showtimes_shared::ulid_serializer::default();
+    let mut events = Events::new(None);
+    events.push(EventKind::UserDeleted, UserDeletedEvent::new(user));
+    events.commit(db.begin().await.unwrap()).await.unwrap();
+    ids.push(user);
+    ids.reverse();
+
+    let mut page = Page {
+        limit: Some(3),
+        ..Default::default()
+    };
+    let about = |entries: &[showtimes_events::LogEntry]| -> Vec<Ulid> {
+        let id = |e: &showtimes_events::LogEntry| e.event.data()["id"].as_str()?.parse().ok();
+        entries.iter().filter_map(id).collect()
+    };
+
+    let (first, total) = showtimes_events::log(&db, None, &page).await.unwrap();
+    assert_eq!((about(&first), total), (ids[..3].to_vec(), 4));
+    assert_eq!(first[0].event.kind(), EventKind::UserDeleted);
+    assert_eq!((first[0].event.actor(), first[0].server_id), (None, None));
+    assert_eq!(first[1].server_id, Some(ids[1]));
+
+    // The cursor is the first one of its page
+    page.cursor = Some(first[2].event.id());
+    let (rest, total) = showtimes_events::log(&db, None, &page).await.unwrap();
+    assert_eq!((about(&rest), total), (ids[2..].to_vec(), 4));
+
+    page.cursor = None;
+    let kind = Some(EventKind::UserDeleted);
+    let (users, total) = showtimes_events::log(&db, kind, &page).await.unwrap();
+    assert_eq!((about(&users), total), (vec![user], 1));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_log_can_read_every_kind(db: DatabaseShared) {
+    use EventKind::*;
+    let kinds = [
+        UserCreated,
+        UserUpdated,
+        UserDeleted,
+        UserMerged,
+        ServerCreated,
+        ServerUpdated,
+        ServerDeleted,
+        ServerPremiumChanged,
+        ProjectCreated,
+        ProjectChanged,
+        ProjectDeleted,
+        CollaborationCreated,
+        CollaborationAccepted,
+        CollaborationRejected,
+        CollaborationDeleted,
+        CollaborationRetracted,
+    ];
+    let mut events = Events::new(None);
+    for kind in kinds {
+        events.push(kind, ());
+    }
+    events.commit(db.begin().await.unwrap()).await.unwrap();
+
+    let (log, _) = showtimes_events::log(&db, None, &Page::default())
+        .await
+        .unwrap();
+    assert_eq!(log.len(), kinds.len());
+    assert!(
+        kinds
+            .iter()
+            .all(|k| log.iter().any(|e| e.event.kind() == *k))
+    );
 }

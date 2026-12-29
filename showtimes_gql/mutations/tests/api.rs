@@ -573,6 +573,25 @@ async fn each_change_is_its_own_event(db: DatabaseShared) {
         } })
     );
     assert_eq!(log[11]["data"]["change"]["released"], true);
+
+    // And in the log for admins, the newest first
+    let query = r#"{ events { log(kind: PROJECT_CHANGED, perPage: 2) {
+        nodes { kind actor actorUser { id } user { id } server { name } project { title } data }
+        pageInfo { total nextCursor }
+    } } }"#;
+    assert_eq!(api.run(&owner, query).await, Err(1005));
+    let log = api.run(&User::stub_owner(), query).await.unwrap();
+    let log = &log["events"]["log"];
+    assert_eq!(log["pageInfo"]["total"], events.len());
+    assert!(log["pageInfo"]["nextCursor"].is_string());
+    assert_eq!(log["nodes"].as_array().unwrap().len(), 2);
+    let newest = &log["nodes"][0];
+    assert_eq!(newest["data"], *events.last().unwrap());
+    assert_eq!(newest["actor"], owner.id.to_string());
+    assert_eq!(newest["actorUser"]["id"], newest["actor"]);
+    assert_eq!(newest["project"]["title"], "Renamed");
+    assert_eq!(newest["server"]["name"], "A server");
+    assert_eq!(newest["user"], Value::Null);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -746,6 +765,17 @@ async fn api_keys_work_within_their_limits_and_stay_secret(db: DatabaseShared) {
         .unwrap();
     assert_eq!(events.len(), 1);
     assert!(!events[0].contains(key));
+
+    // Admins do not even see the hash, and their API keys cannot read the log
+    let log = "{ events { log { nodes { user { id } data } } } }";
+    let shown = api.run(&User::stub_owner(), log).await.unwrap();
+    let shown = &shown["events"]["log"]["nodes"][0];
+    assert_eq!(shown["user"]["id"], user.id.to_string());
+    assert_eq!(shown["data"]["after"]["api_key"][0]["name"], "My bot");
+    assert_eq!(shown["data"]["after"]["api_key"][0].get("key"), None);
+    let mut admin = found[0].clone();
+    admin.kind = UserKind::Admin;
+    assert_eq!(api.run_as(&admin, session(), log).await, Err(134));
 
     let user = found.into_iter().next().unwrap();
     let list = "{ current { user { apiKey { id name apiKey capabilities } } } }";

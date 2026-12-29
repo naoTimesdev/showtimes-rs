@@ -162,6 +162,9 @@ The rules are in [09](09-accounts-and-login.md).
     one.
   - `serverId` and `server` say where it belongs. `project` and `server` are `null` once they are deleted.
   - Setting something to what it is already makes no event.
+- `events { log(kind, perPage, cursor) }` (admins only, not with an API key) has the events of every kind, the newest
+  first and in pages. `data` is what was saved as JSON, in `snake_case` and without the hashes of API keys. `actorUser`,
+  `user`, `project` and `server` are `null` once they are deleted. New posts of RSS feeds are not in it.
 - `events { serverPremiumChanged }` tells who gave how much premium time to which server, or took it away.
 - `projectDeleted` and `watchProjectDeleted` have the `serverId` and `title` too.
 - A project that is copied by accepting a collaboration has a "created" event.

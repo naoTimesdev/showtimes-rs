@@ -348,7 +348,7 @@ pub struct ProgressReleaseChangedGQL {
     url: Option<String>,
 }
 
-async fn load_user(
+pub(crate) async fn load_user(
     ctx: &async_graphql::Context<'_>,
     id: Option<Ulid>,
 ) -> async_graphql::Result<Option<UserGQL>> {

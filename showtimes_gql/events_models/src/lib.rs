@@ -2,6 +2,7 @@
 #![doc = include_str!("../../README.md")]
 
 pub mod collaborations;
+pub mod log;
 pub mod prelude;
 pub mod projects;
 pub mod rss;

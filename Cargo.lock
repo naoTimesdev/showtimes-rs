@@ -3666,6 +3666,7 @@ version = "0.1.0"
 dependencies = [
  "async-graphql",
  "serde",
+ "serde_json",
  "showtimes-db",
  "showtimes-events",
  "showtimes-gql-common",
