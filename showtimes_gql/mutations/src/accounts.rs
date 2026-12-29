@@ -6,9 +6,10 @@ use async_graphql::{Context, InputObject, Json};
 use showtimes_db::{
     encryption::{Cipher, Secret},
     m::{DiscordUser, Passkey, User, UserKind},
+    page::Page,
     passkeys,
     sqlx::{Postgres, Transaction},
-    users,
+    users::{self, UserFilter},
 };
 use showtimes_events::{
     Events,
@@ -976,20 +977,66 @@ pub async fn delete_user(
     if let Err(err) = sessions(ctx).end_sessions(id).await {
         tracing::error!("Failed to end the sessions of deleted user {id}: {err}");
     }
-    let storage = ctx.data_unchecked::<Arc<FsPool>>();
-    if user.avatar.is_some()
-        && let Err(err) = storage
-            .directory_delete(id, None, Some(FsFileKind::Images))
-            .await
-    {
-        tracing::warn!("Failed to delete the images of user {id}: {err}");
-    }
+    delete_images(ctx, &user).await;
     if is_own && let Some(cookies) = ctx.data_opt::<LoginCookies>() {
         for cookie in cookies.clear() {
             ctx.append_http_header("set-cookie", cookie);
         }
     }
     Ok(OkResponse::ok("User deleted"))
+}
+
+/// The user is gone already, so this is no reason to fail
+async fn delete_images(ctx: &Context<'_>, user: &User) {
+    let storage = ctx.data_unchecked::<Arc<FsPool>>();
+    if user.avatar.is_some()
+        && let Err(err) = storage
+            .directory_delete(user.id, None, Some(FsFileKind::Images))
+            .await
+    {
+        tracing::warn!("Failed to delete the images of user {}: {err}", user.id);
+    }
+}
+
+/// Delete the placeholders that nothing needs anymore
+pub async fn delete_unused_users(
+    ctx: &Context<'_>,
+    requester: &User,
+) -> async_graphql::Result<u64> {
+    let mut tx = begin(ctx).await?;
+    let mut filter = UserFilter {
+        unused: true,
+        ..Default::default()
+    };
+    let found = users::list(&mut *tx, &filter, &Page::default())
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?;
+    let ids: Vec<Ulid> = found.iter().map(|user| user.id).collect();
+    // Nobody can give them a role from here on, so look again who still has none
+    users::find_for_update(&mut tx, &ids)
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?;
+    filter.ids = Some(ids);
+    let unused = users::list(&mut *tx, &filter, &Page::default())
+        .await
+        .db_error(GQLErrorCode::UserRequestFails)?;
+
+    let ids: Vec<Ulid> = unused.iter().map(|user| user.id).collect();
+    let deleted = users::delete(&mut *tx, &ids)
+        .await
+        .db_error(GQLErrorCode::UserDeleteError)?;
+    let mut events = events_by(ctx, requester);
+    for user in &unused {
+        events.push(EventKind::UserDeleted, UserDeletedEvent::from(user));
+    }
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserDeleteError)?;
+    for user in &unused {
+        delete_images(ctx, user).await;
+    }
+    Ok(deleted)
 }
 
 fn need_passkeys<'a>(ctx: &Context<'a>) -> async_graphql::Result<&'a Passkeys> {

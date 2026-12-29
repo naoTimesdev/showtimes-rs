@@ -47,6 +47,9 @@ impl QueryEventsRoot {
     async fn log(
         &self,
         ctx: &async_graphql::Context<'_>,
+        #[graphql(desc = "Only what this user did, and what is about their account")] user: Option<
+            UlidGQL,
+        >,
         #[graphql(desc = "Only events of this kind")] kind: Option<EventKindGQL>,
         #[graphql(
             name = "perPage",
@@ -57,7 +60,7 @@ impl QueryEventsRoot {
         #[graphql(desc = "The cursor to start from")] cursor: Option<UlidGQL>,
     ) -> async_graphql::Result<EventLogPaginatedGQL> {
         let page = SortOrderGQL::IdDesc.into_page(cursor, per_page);
-        EventLogPaginatedGQL::query(ctx, kind, &page).await
+        EventLogPaginatedGQL::query(ctx, user, kind, &page).await
     }
 
     /// The user created event, use `watchUserCreated` to get a real-time stream instead.

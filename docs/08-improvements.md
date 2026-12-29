@@ -24,19 +24,6 @@ The most useful first.
 
 Not planned: comments, chat and sharing files. Groups have Discord and Drive for that.
 
-## Users page for admins
-
-It has a search, filters and a list by name.
-
-- **Sort** by the newest too, not only by name.
-- **More about each user** in the list: in how many servers they are, and how they can log in (Discord, password,
-  passkey). Not the email address.
-- **A page for each user**: their servers and rights, their roles in projects, and their entries in the event log.
-- **When they were last active**. This is not saved yet, only when a passkey was used. One date for each user that
-  changes at most once a day is enough.
-- **Clean up** those who never logged in and are in no server or project anymore. Show them first, and never remove them
-  automatically.
-
 ## Everything else
 
 - **Predict the next release** of a project, from how fast the server usually is, or from the project itself.

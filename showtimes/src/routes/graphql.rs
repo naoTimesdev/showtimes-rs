@@ -116,6 +116,14 @@ fn get_token_or_bearer(headers: &HeaderMap, config: &Config) -> Option<(SessionK
     })
 }
 
+/// Remember that this user is active, nobody has to know if that fails
+async fn seen(db: &DatabaseShared, user: User) -> User {
+    if let Err(err) = users::set_active(db, &user).await {
+        tracing::warn!("Failed to save when {} was active: {err}", user.id);
+    }
+    user
+}
+
 /// Get the user that a service with the master key acts for.
 ///
 /// The header is either `ID <ULID>` or `Discord <Discord ID>`. Someone unknown is a user without
@@ -129,14 +137,20 @@ async fn load_orchestrated_user(db: &DatabaseShared, header: &HeaderValue) -> GQ
                 .await
                 .db_error(GQLErrorCode::UserRequestFails)?
                 .pop();
-            Ok(user.unwrap_or_else(|| User::stub_with_id(id)))
+            Ok(match user {
+                Some(user) => seen(db, user).await,
+                None => User::stub_with_id(id),
+            })
         }
         Some(("Discord", id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
             let user = users::find_by_discord_ids(db, &[id.to_string()])
                 .await
                 .db_error(GQLErrorCode::UserRequestFails)?
                 .pop();
-            Ok(user.unwrap_or_else(|| User::stub_with_discord_id(id)))
+            Ok(match user {
+                Some(user) => seen(db, user).await,
+                None => User::stub_with_discord_id(id),
+            })
         }
         _ => GQLError::new(
             "Invalid X-Orchestrator header",
@@ -172,9 +186,10 @@ async fn load_user(state: &ShowtimesState, session: &ShowtimesUserSession) -> GQ
         }
     };
 
-    user.db_error(GQLErrorCode::UserRequestFails)?
-        .pop()
-        .ok_or_else(|| GQLError::new("User not found", GQLErrorCode::UserNotFound).into())
+    match user.db_error(GQLErrorCode::UserRequestFails)?.pop() {
+        Some(user) => Ok(seen(&state.db, user).await),
+        None => GQLError::new("User not found", GQLErrorCode::UserNotFound).into(),
+    }
 }
 
 /// Get the user that makes this request

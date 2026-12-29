@@ -18,6 +18,7 @@ pub struct UserGQL {
     kind: showtimes_db::m::UserKind,
     api_key: Vec<showtimes_db::m::APIKey>,
     registered: bool,
+    last_active: Option<jiff::Timestamp>,
     email: Option<String>,
     email_verified: bool,
     has_password: bool,
@@ -27,6 +28,16 @@ pub struct UserGQL {
     updated: jiff::Timestamp,
     disallow_server_fetch: bool,
     requester: Option<ServerQueryUser>,
+}
+
+/// How much someone is part of
+#[derive(SimpleObject)]
+#[graphql(name = "UserWorkGQL")]
+pub struct UserWorkGQL {
+    /// The number of servers they are a member of
+    servers: u64,
+    /// The number of projects they have a role in
+    projects: u64,
 }
 
 /// The API key and the capabilities associated with it
@@ -81,19 +92,17 @@ impl UserGQL {
     }
 
     /// If there is a password to log in with, this will be `null` if you're not *this* user.
-    async fn has_password(&self) -> Option<bool> {
-        self.is_private_visible().then_some(self.has_password)
+    /// Admins can see it too.
+    async fn has_password(&self, ctx: &async_graphql::Context<'_>) -> Option<bool> {
+        self.is_visible_to_staff(ctx).then_some(self.has_password)
     }
 
     /// The connected Discord user, this will be `null` if you're not *this* user.
     async fn discord(&self, ctx: &async_graphql::Context<'_>) -> Option<DiscordUserGQL> {
         // The bot needs this for everyone, also inside of a server or project
-        let is_staff = ctx
-            .data_opt::<showtimes_db::m::User>()
-            .is_some_and(|user| user.kind != UserKind::User);
         self.discord
             .as_ref()
-            .filter(|_| is_staff || self.is_private_visible())
+            .filter(|_| self.is_visible_to_staff(ctx))
             .map(|discord| DiscordUserGQL {
                 id: discord.id.clone(),
                 username: discord.username.clone(),
@@ -107,12 +116,37 @@ impl UserGQL {
         self.registered
     }
 
+    /// When they used Showtimes the last time, about a day exact. This will be `null` if you're not *this* user.
+    /// Admins can see it too.
+    async fn last_active(&self, ctx: &async_graphql::Context<'_>) -> Option<DateTimeGQL> {
+        self.last_active
+            .filter(|_| self.is_visible_to_staff(ctx))
+            .map(DateTimeGQL::from)
+    }
+
+    /// In how many servers and projects they are, this will be `null` if you're not *this* user.
+    /// Admins can see it too.
+    async fn work(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<UserWorkGQL>> {
+        if !self.is_visible_to_staff(ctx) {
+            return Ok(None);
+        }
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        let (servers, projects) = showtimes_db::users::count_work(db, self.id)
+            .await
+            .db_error(GQLErrorCode::UserRequestFails)?;
+        Ok(Some(UserWorkGQL { servers, projects }))
+    }
+
     /// The passkeys to log in with, this will be `null` if you're not *this* user.
+    /// Admins can see them too.
     async fn passkeys(
         &self,
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<Option<Vec<PasskeyGQL>>> {
-        if !self.is_private_visible() {
+        if !self.is_visible_to_staff(ctx) {
             return Ok(None);
         }
         let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
@@ -191,6 +225,7 @@ impl From<&showtimes_db::m::User> for UserGQL {
             kind: user.kind,
             api_key: user.api_key.clone(),
             registered: user.registered,
+            last_active: user.last_active,
             email: user.email.clone(),
             email_verified: user.email_verified_at.is_some(),
             has_password: user.password_hash.is_some(),
@@ -240,6 +275,13 @@ impl UserGQL {
         self.requester.is_some_and(|requester| {
             requester.id() == self.id || requester.kind() != showtimes_db::m::UserKind::User
         })
+    }
+
+    /// For what says something about the account, but nothing that has to stay secret
+    fn is_visible_to_staff(&self, ctx: &async_graphql::Context<'_>) -> bool {
+        ctx.data_opt::<showtimes_db::m::User>()
+            .is_some_and(|user| user.kind != UserKind::User)
+            || self.is_private_visible()
     }
 
     /// A GQL context for user with server fetch disabled

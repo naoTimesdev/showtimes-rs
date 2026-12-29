@@ -264,10 +264,13 @@ pub struct LogEntry {
 ///
 /// With a `server`, only those that belong to that one. Without it, all of them: only for admins of Showtimes.
 ///
+/// With a `user`, only what they did and what is about their account.
+///
 /// Always the newest first, `page` only says where to start and how many.
 pub async fn log(
     db: &DatabaseShared,
     server: Option<Ulid>,
+    user: Option<Ulid>,
     kind: Option<m::EventKind>,
     page: &Page,
 ) -> sqlx::Result<(Vec<LogEntry>, u64)> {
@@ -278,6 +281,16 @@ pub async fn log(
     if let Some(server) = server.map(ulid_to_uuid) {
         query.push(" AND server_id = ").push_bind(server);
         count.push(" AND server_id = ").push_bind(server);
+    }
+    if let Some(user) = user.map(|user| user.to_string()) {
+        for query in [&mut query, &mut count] {
+            query
+                .push(" AND (actor = ")
+                .push_bind(user.clone())
+                .push(" OR (kind LIKE 'user\\_%' AND data->>'id' = ")
+                .push_bind(user.clone())
+                .push("))");
+        }
     }
     if let Some(kind) = kind {
         query.push(" AND kind = ").push_bind(kind.to_name());

@@ -79,6 +79,9 @@ impl FromRow<'_, PgRow> for User {
                 .map(|at| at.to_jiff()),
             password_hash: row.try_get("password_hash")?,
             registered: row.try_get("registered")?,
+            last_active: row
+                .try_get::<Option<jiff_sqlx::Timestamp>, _>("last_active")?
+                .map(|at| at.to_jiff()),
             created: row.timestamp("created")?,
             updated: row.timestamp("updated")?,
         })
@@ -95,6 +98,8 @@ pub struct UserFilter {
     pub registered: Option<bool>,
     /// Only those who are more than a normal user, or only normal users
     pub admin: Option<bool>,
+    /// Only those who never logged in and have nothing to do with any server or project
+    pub unused: bool,
 }
 
 impl UserFilter {
@@ -122,6 +127,14 @@ impl UserFilter {
         }
         if let Some(admin) = self.admin {
             query.push(" AND (t.kind <> 'user') = ").push_bind(admin);
+        }
+        if self.unused {
+            // Someone who was just added gets their role in the next request
+            query.push(
+                " AND NOT t.registered AND t.kind = 'user' AND t.created < now() - interval '1 day'
+                AND NOT EXISTS (SELECT 1 FROM server_members m WHERE m.user_id = t.id)
+                AND NOT EXISTS (SELECT 1 FROM project_roles r WHERE r.assignee_id = t.id)",
+            );
         }
     }
 }
@@ -162,6 +175,33 @@ pub async fn set_avatar(
     .execute(db)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Remember that the user is active now, unless that is known for today already
+pub async fn set_active(db: impl PgExecutor<'_>, user: &User) -> sqlx::Result<()> {
+    let day = jiff::SignedDuration::from_hours(24);
+    let now = jiff::Timestamp::now();
+    if user.last_active.is_some_and(|last| now - day < last) {
+        return Ok(());
+    }
+    sqlx::query("UPDATE users SET last_active = $2 WHERE id = $1")
+        .bind(ulid_to_uuid(user.id))
+        .bind(jiff_sqlx::Timestamp::from(now))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// In how many servers someone is, and in how many projects they have a role
+pub async fn count_work(db: impl PgExecutor<'_>, id: Ulid) -> sqlx::Result<(u64, u64)> {
+    let (servers, projects): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM server_members WHERE user_id = $1),
+            (SELECT count(DISTINCT project_id) FROM project_roles WHERE assignee_id = $1)",
+    )
+    .bind(ulid_to_uuid(id))
+    .fetch_one(db)
+    .await?;
+    Ok((servers as u64, projects as u64))
 }
 
 /// Count the users matching a filter
@@ -412,6 +452,15 @@ pub async fn merge(db: &mut PgConnection, keep: Ulid, gone: Ulid) -> sqlx::Resul
         .bind(gone)
         .execute(&mut *db)
         .await?;
+    sqlx::query(
+        "UPDATE users SET last_active = greatest(
+            last_active, (SELECT g.last_active FROM users g WHERE g.id = $2)
+        ) WHERE id = $1",
+    )
+    .bind(keep)
+    .bind(gone)
+    .execute(&mut *db)
+    .await?;
     sqlx::query("UPDATE user_passkeys SET user_id = $1 WHERE user_id = $2")
         .bind(keep)
         .bind(gone)

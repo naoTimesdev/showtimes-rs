@@ -261,6 +261,8 @@ pub struct User {
     /// False for a placeholder: someone known from an import or from
     /// the bot, that never logged in.
     pub registered: bool,
+    /// When they used Showtimes the last time, about a day exact. Only [`crate::users::set_active`] changes it.
+    pub last_active: Option<jiff::Timestamp>,
     pub created: jiff::Timestamp,
     pub updated: jiff::Timestamp,
 }
@@ -281,6 +283,7 @@ impl User {
             email: None,
             email_verified_at: None,
             password_hash: None,
+            last_active: None,
             created: now,
             updated: now,
         }

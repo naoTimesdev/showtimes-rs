@@ -200,6 +200,8 @@ pub struct ProjectFilter {
     /// Only projects with this text in the title or in an alias
     pub search: Option<String>,
     pub status: Option<ProjectStatus>,
+    /// Only projects where this user has a role
+    pub staff: Option<Ulid>,
     /// Without archived projects, those cannot change
     pub todo: Option<ProjectTodo>,
 }
@@ -239,6 +241,12 @@ impl ProjectFilter {
         }
         if let Some(status) = &self.status {
             query.push(" AND t.status = ").push_bind(enum_text(status)?);
+        }
+        if let Some(staff) = self.staff {
+            query
+                .push(" AND EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = ")
+                .push_bind(ulid_to_uuid(staff))
+                .push(")");
         }
         if let Some(todo) = self.todo {
             query.push(

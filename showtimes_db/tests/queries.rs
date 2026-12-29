@@ -12,7 +12,7 @@ use showtimes_db::{
     projects::{self, ProjectFilter, ProjectStats, ProjectTodo},
     rss, servers, users,
 };
-use showtimes_shared::ulid::Ulid;
+use showtimes_shared::{ulid::Ulid, ulid_to_uuid};
 
 async fn user(db: &DatabaseShared, name: &str) -> User {
     let discord = DiscordUser::new(format!("discord-{name}"), name);
@@ -542,6 +542,82 @@ async fn users_can_be_filtered(db: DatabaseShared) {
         let total = users::count(&db, &filter).await.unwrap();
         assert_eq!(total, expected.len() as u64);
     }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn unused_users_have_nothing_to_do(db: DatabaseShared) {
+    let make = async |name: &str, registered: bool, days: i32| {
+        let mut made = user(&db, name).await;
+        made.registered = registered;
+        let mut conn = db.acquire().await.unwrap();
+        users::save(&mut conn, &mut made).await.unwrap();
+        sqlx::query("UPDATE users SET created = now() - make_interval(days => $2) WHERE id = $1")
+            .bind(ulid_to_uuid(made.id))
+            .bind(days)
+            .execute(&db)
+            .await
+            .unwrap();
+        made
+    };
+    let unused = make("unused", false, 2).await;
+    make("logged in", true, 2).await;
+    make("just added", false, 0).await;
+    let member = make("member", false, 2).await;
+    let staff = make("staff", false, 2).await;
+    let owner = ServerUser::new(member.id, UserPrivilege::Owner);
+    let srv = server(&db, "server", vec![owner]).await;
+    let mut show = project(&db, &srv, "Show", 1).await;
+    show.assignees[0].set_actor(Some(staff.id));
+    show.assignees[1].set_actor(Some(staff.id));
+    save(&db, &mut show).await;
+    project(&db, &srv, "Other", 1).await;
+
+    let filter = users::UserFilter {
+        unused: true,
+        ..Default::default()
+    };
+    let found = users::list(&db, &filter, &Page::default()).await.unwrap();
+    assert_eq!(found.iter().map(|u| u.id).collect::<Vec<_>>(), [unused.id]);
+
+    let work = async |user: &User| users::count_work(&db, user.id).await.unwrap();
+    assert_eq!(work(&unused).await, (0, 0));
+    assert_eq!(work(&member).await, (1, 0));
+    // Two roles in the same project
+    assert_eq!(work(&staff).await, (0, 1));
+    let filter = ProjectFilter {
+        staff: Some(staff.id),
+        ..Default::default()
+    };
+    let found = projects::list(&db, &filter, &Page::default())
+        .await
+        .unwrap();
+    assert_eq!(found.iter().map(|p| p.id).collect::<Vec<_>>(), [show.id]);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn activity_is_saved_once_a_day(db: DatabaseShared) {
+    let mut alice = user(&db, "alice").await;
+    let id = alice.id;
+    let load = async || {
+        let mut found = users::find_by_ids(&db, &[id]).await.unwrap();
+        found.pop().unwrap()
+    };
+    assert_eq!(load().await.last_active, None);
+    users::set_active(&db, &alice).await.unwrap();
+    let today = load().await;
+    assert!(today.last_active.is_some());
+    users::set_active(&db, &today).await.unwrap();
+    assert_eq!(load().await.last_active, today.last_active);
+
+    // Saving something else does not change it
+    let mut conn = db.acquire().await.unwrap();
+    users::save(&mut conn, &mut alice).await.unwrap();
+    assert_eq!(load().await.last_active, today.last_active);
+
+    let mut old = today.clone();
+    old.last_active = Some(jiff::Timestamp::UNIX_EPOCH);
+    users::set_active(&db, &old).await.unwrap();
+    assert!(load().await.last_active > today.last_active);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

@@ -363,6 +363,19 @@ impl MutationRoot {
         accounts::delete_user(ctx, user, id.map(|id| *id), current_password).await
     }
 
+    /// Delete everyone who never logged in and is in no server or project, this cannot be undone
+    ///
+    /// The same ones as `users(unused: true)`, and the answer is how many.
+    #[graphql(
+        name = "deleteUnusedUsers",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::Admin, APIKeyVerify::NotAllowed)"
+    )]
+    async fn delete_unused_users(&self, ctx: &Context<'_>) -> async_graphql::Result<u64> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::delete_unused_users(ctx, user).await
+    }
+
     /// Disconnect/logout from Showtimes, this can also be used to revoke OAuth2 token
     #[graphql(guard = "AuthUserMinimumGuard::new(UserKindGQL::User)")]
     async fn disconnect(

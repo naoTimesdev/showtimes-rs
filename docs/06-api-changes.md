@@ -54,7 +54,11 @@ The rules are in [09](09-accounts-and-login.md).
 - `projects` has a `status` argument.
 - `projects` has a `todo` argument for the current episode: `MINE` if a role of the user is not done, `RELEASE` if all of
   them are. Archived projects are never in it.
-- `users` has `registered` and `admin` arguments.
+- `users` has `registered`, `admin` and `unused` arguments. Unused ones never logged in and are in no server or project,
+  `deleteUnusedUsers` deletes all of them.
+- `UserGQL` has `lastActive`, and `work` with the number of `servers` and `projects`. Admins can see both of anyone, and
+  also `hasPassword` and `passkeys`.
+- `servers` has a `member` argument that only works for admins, `projects` has `staff`, and `events { log }` has `user`.
 - `ProjectProgressGQL.scheduledManually` tells that someone chose the date. `syncMetadata` does not change those.
   With `followSource: true` in the `progress` of `updateProject` it does again, also in the same update. If the source has
   no date for that episode, nothing changes. `unsetSchedule: true` removes the date.

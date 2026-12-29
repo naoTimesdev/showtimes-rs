@@ -128,7 +128,9 @@ async fn the_log_has_every_kind_and_starts_with_the_newest(db: DatabaseShared) {
         entries.iter().filter_map(id).collect()
     };
 
-    let (first, total) = showtimes_events::log(&db, None, None, &page).await.unwrap();
+    let (first, total) = showtimes_events::log(&db, None, None, None, &page)
+        .await
+        .unwrap();
     assert_eq!((about(&first), total), (ids[..3].to_vec(), 4));
     assert_eq!(first[0].event.kind(), EventKind::UserDeleted);
     assert_eq!((first[0].event.actor(), first[0].server_id), (None, None));
@@ -136,13 +138,27 @@ async fn the_log_has_every_kind_and_starts_with_the_newest(db: DatabaseShared) {
 
     // The cursor is the first one of its page
     page.cursor = Some(first[2].event.id());
-    let (rest, total) = showtimes_events::log(&db, None, None, &page).await.unwrap();
+    let (rest, total) = showtimes_events::log(&db, None, None, None, &page)
+        .await
+        .unwrap();
     assert_eq!((about(&rest), total), (ids[2..].to_vec(), 4));
 
     page.cursor = None;
     let kind = Some(EventKind::UserDeleted);
-    let (users, total) = showtimes_events::log(&db, None, kind, &page).await.unwrap();
+    let (users, total) = showtimes_events::log(&db, None, None, kind, &page)
+        .await
+        .unwrap();
     assert_eq!((about(&users), total), (vec![user], 1));
+
+    // What is about them, and what they did to others
+    let mut events = Events::new(Some(user.to_string()));
+    let other = User::new("other".to_string(), None);
+    events.push(EventKind::UserDeleted, UserDeletedEvent::from(&other));
+    events.commit(db.begin().await.unwrap()).await.unwrap();
+    let (theirs, total) = showtimes_events::log(&db, None, Some(user), None, &page)
+        .await
+        .unwrap();
+    assert_eq!((about(&theirs), total), (vec![other.id, user], 2));
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -179,7 +195,7 @@ async fn the_log_can_read_every_kind(db: DatabaseShared) {
     }
     events.commit(db.begin().await.unwrap()).await.unwrap();
 
-    let (log, _) = showtimes_events::log(&db, None, None, &Page::default())
+    let (log, _) = showtimes_events::log(&db, None, None, None, &Page::default())
         .await
         .unwrap();
     assert_eq!(log.len(), kinds.len());

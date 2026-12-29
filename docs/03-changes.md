@@ -207,4 +207,7 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
 - A date can be removed, and an episode can follow the source of its project again. A new project can start on another day
   than its source says, everything after the first episode moves with it.
 - The API can list only the projects with something to do, and filter users by who logged in before and who is an admin.
+- Admins can see when someone used Showtimes the last time (`0006_user_activity.sql`), about a day exact. It also counts
+  if they used the bot. They can see everything about one user on a page: servers, roles and event log. They can delete
+  everyone at once who never logged in and is in no server or project, but not those who were added in the last day.
 - Events remember if they came through a service with the master key, like the bot, or directly from someone.

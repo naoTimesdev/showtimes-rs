@@ -34,10 +34,11 @@ impl EventLogPaginatedGQL {
     /// Query the whole log, only for admins of Showtimes
     pub async fn query(
         ctx: &Context<'_>,
+        user: Option<UlidGQL>,
         kind: Option<EventKindGQL>,
         page: &Page,
     ) -> async_graphql::Result<Self> {
-        Self::load(ctx, None, kind, page, |_| false).await
+        Self::load(ctx, None, user.map(|id| *id), kind, page, |_| false).await
     }
 
     /// Query the log of one server, only for its admins.
@@ -65,20 +66,22 @@ impl EventLogPaginatedGQL {
             .map(|user| user.id.to_string())
             .collect();
         let is_outsider = |actor: &str| !people.contains(actor);
-        Self::load(ctx, Some(*id), kind, page, is_outsider).await
+        Self::load(ctx, Some(*id), None, kind, page, is_outsider).await
     }
 
     async fn load(
         ctx: &Context<'_>,
         server: Option<Ulid>,
+        user: Option<Ulid>,
         kind: Option<EventKindGQL>,
         page: &Page,
         is_outsider: impl Fn(&str) -> bool,
     ) -> async_graphql::Result<Self> {
         let db = ctx.data_unchecked::<DatabaseShared>();
-        let (mut entries, total) = showtimes_events::log(db, server, kind.map(Into::into), page)
-            .await
-            .db_error(GQLErrorCode::EventAdvanceFailure)?;
+        let (mut entries, total) =
+            showtimes_events::log(db, server, user, kind.map(Into::into), page)
+                .await
+                .db_error(GQLErrorCode::EventAdvanceFailure)?;
 
         let per_page = page.limit.map_or(entries.len(), |limit| limit as usize - 1);
         // The extra entry is where the next page starts

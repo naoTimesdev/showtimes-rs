@@ -94,6 +94,8 @@ impl QueryRoot {
             validator(chars_max_length = 128)
         )]
         search: Option<String>,
+        #[graphql(desc = "Only servers of this member, only admins can ask for someone else")]
+        member: Option<showtimes_gql_common::UlidGQL>,
         #[graphql(
             name = "perPage",
             desc = "The number of servers to return, default to 20",
@@ -109,7 +111,11 @@ impl QueryRoot {
 
         let filter = ServerFilter {
             ids: ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
-            member: (user.kind == UserKind::User).then_some(user.id),
+            // Others only see their own servers, also when they ask for the ones of someone else
+            member: match user.kind {
+                UserKind::User => Some(user.id),
+                _ => member.map(|id| *id),
+            },
             integration: integration.map(|i| IntegrationId::new(i.id, i.kind.into())),
             search: search
                 .map(|s| s.trim().to_string())
@@ -151,6 +157,9 @@ impl QueryRoot {
             desc = "Only projects where this still has to be done for the current episode, never archived ones"
         )]
         todo: Option<ProjectTodoGQL>,
+        #[graphql(desc = "Only projects where this user has a role")] staff: Option<
+            showtimes_gql_common::UlidGQL,
+        >,
         #[graphql(
             desc = "Remove pagination limit, this only works if you're an Admin",
             default
@@ -167,6 +176,7 @@ impl QueryRoot {
             member: is_user.then_some(user.id),
             search,
             status: status.map(Into::into),
+            staff: staff.map(|id| *id),
             todo: todo.map(|todo| match todo {
                 ProjectTodoGQL::Mine => ProjectTodo::By(user.id),
                 ProjectTodoGQL::Release => ProjectTodo::Release,
@@ -200,6 +210,11 @@ impl QueryRoot {
         #[graphql(desc = "Only users who are more than a normal one, or only normal ones")]
         admin: Option<bool>,
         #[graphql(
+            desc = "Only users who never logged in and are in no server or project, added more than a day ago",
+            default
+        )]
+        unused: bool,
+        #[graphql(
             name = "perPage",
             desc = "The number of users to return, default to 20",
             validator(minimum = 2, maximum = 100)
@@ -215,6 +230,7 @@ impl QueryRoot {
             search,
             registered,
             admin,
+            unused,
         };
         let page = sort.unwrap_or_default().into_page(cursor, per_page);
 

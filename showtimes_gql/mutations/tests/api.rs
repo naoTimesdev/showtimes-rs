@@ -692,6 +692,75 @@ async fn todo_lists_and_chosen_dates(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn admins_can_clean_up_and_look_up_users(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let mut admin = api.user("admin").await;
+    admin.kind = UserKind::Admin;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    sqlx::query(
+        "INSERT INTO users (id, username, registered, created, updated)
+        SELECT uuidv7(), 'ghost', false, now() - interval '1 week', now() FROM generate_series(1, 3)",
+    )
+    .execute(&api.db)
+    .await
+    .unwrap();
+    // One of them is still needed
+    sqlx::query(
+        "UPDATE project_roles SET assignee_id = (SELECT id FROM users WHERE username = 'ghost' LIMIT 1)
+        WHERE key = 'TL'",
+    )
+    .execute(&api.db)
+    .await
+    .unwrap();
+
+    let delete = "mutation { deleteUnusedUsers }";
+    assert_eq!(api.run(&owner, delete).await, Err(1005));
+    let done = api.run(&admin, delete).await.unwrap();
+    assert_eq!(done["deleteUnusedUsers"], 2);
+    let done = api.run(&admin, delete).await.unwrap();
+    assert_eq!(done["deleteUnusedUsers"], 0);
+    let left = "{ users { nodes { username } } }";
+    let left = api.run(&admin, left).await.unwrap();
+    let names = left["users"]["nodes"].as_array().unwrap();
+    assert_eq!(names.iter().filter(|u| u["username"] == "ghost").count(), 1);
+
+    // The servers of someone else are only for admins
+    let servers = async |asks: &User, member: &User| {
+        let query = format!(
+            r#"{{ servers(member: "{}") {{ nodes {{ id }} }} }}"#,
+            member.id
+        );
+        let found = api.run(asks, &query).await.unwrap();
+        found["servers"]["nodes"].as_array().unwrap().len()
+    };
+    assert_eq!(servers(&admin, &owner).await, 1);
+    assert_eq!(servers(&admin, &admin).await, 0);
+    let stranger = api.user("stranger").await;
+    assert_eq!(servers(&stranger, &owner).await, 0);
+
+    // How much someone does is private
+    let query = format!(
+        r#"{{ projects(ids: ["{}"]) {{ nodes {{ assignees {{ user {{ work {{ projects }} lastActive }} }} }} }} }}"#,
+        project.id
+    );
+    let found = api.run(&owner, &query).await.unwrap();
+    let person = &found["projects"]["nodes"][0]["assignees"][0]["user"];
+    assert_eq!(*person, json!({ "work": null, "lastActive": null }));
+    let query = format!(
+        r#"{{ users(ids: ["{}"]) {{ nodes {{ work {{ servers projects }} hasPassword passkeys {{ id }} email apiKey {{ id }} }} }} }}"#,
+        owner.id
+    );
+    let found = api.run(&admin, &query).await.unwrap();
+    let work = json!({ "servers": 1, "projects": 0 });
+    let expected = json!({
+        "work": work, "hasPassword": false, "passkeys": [], "email": null, "apiKey": null
+    });
+    assert_eq!(found["users"]["nodes"][0], expected);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_release_can_have_a_link(db: DatabaseShared) {
     let api = Api::new(db);
     let [(owner, project), (_, other)] = api.collaboration().await;
