@@ -61,7 +61,7 @@ toml = { version = "1.2", default-features = false, features = ["parse", "preser
 fastnomicon = { git = "https://github.com/naoTimesdev/fastnomicon.git", version = "0.2.0", default-features = false }
 
 # Async/Futures
-tokio = { version = "1.55", features = ["full", "tracing"] }
+tokio = { version = "1.55.1", features = ["full", "tracing"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3", default-features = false, features = ["std"] }
@@ -121,9 +121,9 @@ sqlx = { version = "0.9", default-features = false, features = [
     "uuid",
 ] }
 jiff-sqlx = { version = "1", features = ["postgres"] }
-redis = { version = "1.8", default-features = false, features = ["connection-manager", "tokio-comp"] }
+redis = { version = "1.8.6", default-features = false, features = ["connection-manager", "tokio-comp"] }
 argon2 = "0.6"
-lettre = { version = "0.11", default-features = false, features = [
+lettre = { version = "0.11.27", default-features = false, features = [
     "aws-lc-rs",
     "builder",
     "rustls-platform-verifier",
@@ -144,7 +144,7 @@ reqwest = { version = "0.13", default-features = false, features = [
     "rustls",
     "system-proxy",
 ] }
-feed-rs = { version = "3.1", features = ["sanitize"] }
+feed-rs = { version = "3.1.1", features = ["sanitize"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 pulldown-cmark-escape = "0.11"
 htmd = "0.8"
@@ -161,7 +161,7 @@ debug = false
 
 # Release profile for standard release mode for development purpose
 [profile.release]
-lto = "fat"
+lto = "thin"
 opt-level = 3
 codegen-units = 16
 incremental = false
