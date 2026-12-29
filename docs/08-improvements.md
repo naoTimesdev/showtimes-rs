@@ -10,13 +10,6 @@ The most useful first.
   - The filters "My tasks" and "Ready to release" of the project list only look at the current episode of a project, so
     three episodes that wait for the same person look like one.
   - The oldest first, with a button on each row to mark it as done.
-- **Release dates**. The date of one episode can be changed in "Edit episode", by those who manage the project.
-  - Follow the source again for a date that was set by hand. Now an update leaves it alone forever.
-  - Move several episodes at once, like "everything from episode 5 is a week later". Now it is one by one.
-  - Check and change the first date while adding a project. It is only asked for when AniList does not have it.
-  - Allow removing a date, for something that is delayed without a new one.
-- **The usual staff**. A new project has nobody in it. Copy the staff of another project, or save who usually does what
-  for a server.
 - **Tell the next person that it is their turn**. The bot announces progress, but does not mention anyone.
   - When a role is done, mention who comes next. When all of them are done, mention who can release it.
   - Each server chooses the order of the roles, several can be at the same time. Everyone can turn it off for
@@ -26,8 +19,6 @@ The most useful first.
   progress for two weeks, or a role without anyone. Maybe also as a weekly message of the bot.
 - **Someone else for one episode**, when who has the role cannot do it. Now it is the staff of the whole project or
   nobody.
-- **Undo** right after marking something as done or released. A release that was announced already stays on Discord, so
-  say that.
 - **A calendar** of what comes out this week, also as an address for the calendar on a phone. That address needs its own
   key, since calendar apps cannot log in.
 

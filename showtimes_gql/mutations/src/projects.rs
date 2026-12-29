@@ -8,8 +8,8 @@ use jiff::ToSpan;
 use showtimes_db::{
     collabs,
     m::{
-        ImageMetadata, IntegrationId, IntegrationType, Project, ProjectStatus, User, UserKind,
-        UserPrivilege,
+        ImageMetadata, IntegrationId, IntegrationType, Project, ProjectProgress, ProjectStatus,
+        User, UserKind, UserPrivilege,
     },
     projects,
     sqlx::PgConnection,
@@ -60,6 +60,8 @@ pub struct ProjectCreateMetadataInputGQL {
     #[graphql(name = "totalCount")]
     total_count: Option<i32>,
     /// Override start date of the series or project
+    ///
+    /// If the source knows when everything comes out, then only the day matters: all of it moves with the first one
     #[graphql(name = "startDate")]
     start_date: Option<DateTimeGQL>,
 }
@@ -216,6 +218,14 @@ pub struct ProjectProgressUpdateInputGQL {
     /// The scheduled release/airing date of the item.
     #[graphql(name = "scheduledAt")]
     scheduled_at: Option<DateTimeGQL>,
+    /// Remove the date, when set to `true` this will take precedence over `scheduledAt`
+    #[graphql(name = "unsetSchedule")]
+    unset_schedule: Option<bool>,
+    /// Let `syncMetadata` change the date again, also when it is in the same update
+    ///
+    /// Nothing changes if that update shows that the source has no date for it
+    #[graphql(name = "followSource")]
+    follow_source: Option<bool>,
     /// Delay reason, set `unsetDelay` to `true` to remove
     #[graphql(name = "delayReason", validator(min_length = 1))]
     delay_reason: Option<String>,
@@ -850,6 +860,8 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
             number: _,
             finished,
             scheduled_at: None,
+            unset_schedule: None,
+            follow_source: None,
             title: None,
             delay_reason,
             unset_delay,
@@ -1081,6 +1093,9 @@ pub async fn mutate_projects_create(
             showtimes_db::m::ProjectProgress::new_with_roles(item.number as u64, false, &all_roles);
         progress.set_scheduled_at(item.aired_at);
         all_progress.push(progress);
+    }
+    if let Some(start) = &input.metadata.start_date {
+        move_start(&mut all_progress, **start);
     }
 
     let mut project = showtimes_db::m::Project::new(&metadata.title, metadata.kind, srv.id)
@@ -1322,6 +1337,28 @@ pub(crate) async fn dominant_color(content: Vec<u8>) -> async_graphql::Result<Op
     Ok(colors.ok().and_then(|colors| colors.first().copied()))
 }
 
+/// Let a new project start on another day than its source says, at the same time of the day
+fn move_start(progress: &mut [ProjectProgress], start: jiff::Timestamp) {
+    let day = |date: jiff::Timestamp| date.to_zoned_datetime(JST_TZ.clone()).date();
+    let Some(first) = progress.iter().find_map(|item| item.scheduled_at) else {
+        if let Some(item) = progress.first_mut() {
+            item.schedule_manually(Some(start));
+        }
+        return;
+    };
+    let days = (day(start) - day(first)).get_days();
+    if days == 0 {
+        return;
+    }
+    for item in progress {
+        if let Some(date) = item.scheduled_at {
+            let moved = date.to_zoned_datetime(JST_TZ.clone());
+            let moved = moved.saturating_add(days.days());
+            item.schedule_manually(Some(moved.timestamp()));
+        }
+    }
+}
+
 /// Follow the source of the project, but keep what someone chose or started already
 fn sync_progress(project: &mut Project, source: &[ExternalMediaFetchProgressResult]) {
     for item in source {
@@ -1475,6 +1512,18 @@ fn update_single_project(
         }
     }
 
+    for item in input.progress.iter().flatten() {
+        let is_known = metadata.is_none_or(|metadata| {
+            let mut source = metadata.progress.iter();
+            source.any(|e| e.number as u64 == item.number && e.aired_at.is_some())
+        });
+        if item.follow_source == Some(true)
+            && is_known
+            && let Some(db_item) = project.find_progress_mut(item.number)
+        {
+            db_item.scheduled_manually = false;
+        }
+    }
     if let Some(metadata) = metadata {
         sync_progress(project, &metadata.progress);
     }
@@ -1484,8 +1533,10 @@ fn update_single_project(
         let Some(db_item) = project.find_progress_mut(item.number) else {
             continue;
         };
-        if let Some(scheduled_at) = &item.scheduled_at {
-            db_item.schedule_manually(**scheduled_at);
+        if let Some(true) = item.unset_schedule {
+            db_item.schedule_manually(None);
+        } else if let Some(scheduled_at) = &item.scheduled_at {
+            db_item.schedule_manually(Some(**scheduled_at));
         }
         if let Some(true) = item.unset_delay {
             db_item.clear_delay_reason();
@@ -1775,7 +1826,7 @@ fn add_progress(project: &mut showtimes_db::m::Project, items: &[ProgressCreateI
             .map(str::to_string);
         match (project.find_progress_mut(item.number), &item.scheduled_at) {
             (Some(existing), Some(scheduled_at)) => {
-                existing.schedule_manually(**scheduled_at);
+                existing.schedule_manually(Some(**scheduled_at));
                 if title.is_some() {
                     existing.title = title;
                 }
@@ -1788,7 +1839,7 @@ fn add_progress(project: &mut showtimes_db::m::Project, items: &[ProgressCreateI
             (None, Some(scheduled_at)) => {
                 project.add_progress_with_number(item.number);
                 if let Some(created) = project.find_progress_mut(item.number) {
-                    created.schedule_manually(**scheduled_at);
+                    created.schedule_manually(Some(**scheduled_at));
                     created.title = title;
                 }
             }
@@ -1844,8 +1895,8 @@ mod tests {
         for number in 1..=6 {
             project.add_progress_with_number_and_date(number, at(1));
         }
-        project.progress[1].schedule_manually(at(2));
-        project.progress[4].schedule_manually(at(5));
+        project.progress[1].schedule_manually(Some(at(2)));
+        project.progress[4].schedule_manually(Some(at(5)));
         let started = showtimes_db::m::RoleStatus::new("TL", true).unwrap();
         project.progress[5].statuses = vec![started];
 
@@ -1863,5 +1914,45 @@ mod tests {
             dates.collect::<Vec<_>>(),
             expected.map(|(number, day)| (number, Some(at(day))))
         );
+    }
+
+    #[test]
+    fn a_new_project_can_start_on_another_day() {
+        let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap();
+        let make = |dates: &[Option<&str>]| {
+            let items = dates.iter().enumerate().map(|(index, date)| {
+                let mut item = ProjectProgress::new(index as u64 + 1, false);
+                item.set_scheduled_at(date.map(at));
+                item
+            });
+            items.collect::<Vec<_>>()
+        };
+        let dates = |items: &[ProjectProgress]| {
+            let dates = items.iter().map(|i| (i.scheduled_at, i.scheduled_manually));
+            dates.collect::<Vec<_>>()
+        };
+
+        // The next day in Japan already
+        let known = [
+            Some("2026-01-05T15:30:00Z"),
+            None,
+            Some("2026-01-12T15:30:00Z"),
+        ];
+        let mut items = make(&known);
+        move_start(&mut items, at("2026-01-06T00:00:00Z"));
+        assert_eq!(items, make(&known));
+        move_start(&mut items, at("2026-01-08T00:00:00Z"));
+        assert_eq!(
+            dates(&items),
+            [
+                (Some(at("2026-01-07T15:30:00Z")), true),
+                (None, false),
+                (Some(at("2026-01-14T15:30:00Z")), true),
+            ]
+        );
+
+        let mut items = make(&[None]);
+        move_start(&mut items, at("2026-01-08T00:00:00Z"));
+        assert_eq!(dates(&items), [(Some(at("2026-01-08T00:00:00Z")), true)]);
     }
 }

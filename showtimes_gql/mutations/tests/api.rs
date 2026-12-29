@@ -668,6 +668,24 @@ async fn todo_lists_and_chosen_dates(db: DatabaseShared) {
     assert_eq!(progress[0]["scheduledManually"], true);
     assert_eq!(progress[1]["scheduledManually"], false);
 
+    // Removed on purpose, so an update does not bring it back
+    let removed = "number: 1, unsetSchedule: true";
+    api.run(&owner, &set_progress(&project, removed))
+        .await
+        .unwrap();
+    let query = query.replace("scheduledManually", "scheduledAt scheduledManually");
+    let found = api.run(&owner, &query).await.unwrap();
+    let item = &found["projects"]["nodes"][0]["progress"][0];
+    assert_eq!(item["scheduledAt"], Value::Null);
+    assert_eq!(item["scheduledManually"], true);
+    let follow = "number: 1, followSource: true";
+    api.run(&owner, &set_progress(&project, follow))
+        .await
+        .unwrap();
+    let found = api.run(&owner, &query).await.unwrap();
+    let item = &found["projects"]["nodes"][0]["progress"][0];
+    assert_eq!(item["scheduledManually"], false);
+
     // Filtering users is still only for admins
     let users = "{ users(registered: true) { nodes { id } } }";
     assert_eq!(api.run(&owner, users).await, Err(1005));

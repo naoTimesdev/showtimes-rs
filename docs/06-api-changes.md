@@ -56,6 +56,10 @@ The rules are in [09](09-accounts-and-login.md).
   them are. Archived projects are never in it.
 - `users` has `registered` and `admin` arguments.
 - `ProjectProgressGQL.scheduledManually` tells that someone chose the date. `syncMetadata` does not change those.
+  With `followSource: true` in the `progress` of `updateProject` it does again, also in the same update. If the source has
+  no date for that episode, nothing changes. `unsetSchedule: true` removes the date.
+- The `startDate` of `createProject` also works if the source knows the dates already: everything moves by as many days as
+  the first one. The time of the day stays. It was ignored before.
 - `projects(unpaged:)` is optional.
 - `projects` also returns projects where the user has a role, without being a member of the server.
 - `discordGuilds` lists the Discord servers that the user owns, and if they are `registered` here. It fails with `1027`

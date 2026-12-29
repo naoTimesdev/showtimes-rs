@@ -534,9 +534,9 @@ impl ProjectProgress {
         self.scheduled_at = scheduled_at;
     }
 
-    /// Set the date that someone chose, an update from the source leaves it alone.
-    pub fn schedule_manually(&mut self, scheduled_at: jiff::Timestamp) {
-        self.scheduled_at = Some(scheduled_at);
+    /// Set the date that someone chose, or that there is none. An update from the source leaves it alone.
+    pub fn schedule_manually(&mut self, scheduled_at: Option<jiff::Timestamp>) {
+        self.scheduled_at = scheduled_at;
         self.scheduled_manually = true;
     }
 
