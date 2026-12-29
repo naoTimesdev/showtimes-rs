@@ -76,7 +76,7 @@ CI publishes an image for x86-64 after each push that passes:
 | `sha-1a2b3c4` | One commit, to go back to it |
 
 Set `SHOWTIMES_IMAGE` in `.env` to one of them, then update with `docker compose up -d --pull always`. The other
-settings are in there too, see the [README](../README.md#docker).
+settings are in there too, see [self-hosting](self-hosting.md).
 
 The importer is in it too. Stop the server first, and the dumps have to be readable for the user with the ID 1000:
 

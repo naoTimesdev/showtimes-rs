@@ -1,6 +1,7 @@
 # showtimes-rs modernization: index
 
-Start here if you are picking this work up in a fresh session.
+Start here if you are picking this work up in a fresh session. For visitors there are the [README](../README.md),
+[self-hosting](self-hosting.md) and the [API guide](api.md): keep them up to date too.
 
 | Doc | What it holds |
 |---|---|

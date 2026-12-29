@@ -81,4 +81,5 @@ Run clippy, fmt and the tests before every commit that touches code.
 ## Docs
 
 Update the matching file in `docs/` in the same commit as the change: `03` for what changed, `04` for bugs found or
-fixed, `06` for anything the bot or UI will notice.
+fixed, `06` for anything the bot or UI will notice. `README.md`, `docs/self-hosting.md` and `docs/api.md` are for visitors:
+change them when a setting, a step or something they describe changes.

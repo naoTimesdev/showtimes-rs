@@ -1,43 +1,63 @@
 # showtimes-rs
 
-A big rewrite in progress...
+The backend of [naoTimes](https://naoti.me) Showtimes. It keeps track of what a fansub group is working on: the projects,
+who does which role, and how far each episode is.
 
-## Requirements
+The [web panel](https://github.com/naoTimesdev/ui) and the naoTimes Discord bot both use the GraphQL API of this server.
+You can use it for your own programs too.
 
-The following project was built with the following requirements in mind:
-- Rust `1.101.0` or newer
-- PostgreSQL 18
-- Redis/Valkey 7.x or newer (Redis (Labs) 7.4+ CE is NOT supported/recommended)
-- `nasm` to build on x86-64
-- S3-compatible storage (e.g. MinIO, AWS S3, Wasabi, etc.) [`Optional`]
+- **Projects**: anime, movies, manga, novels, visual novels and games, with their data from AniList, TMDB and VNDB
+- **Progress**: the roles of every episode, custom roles, delays, release links and a calendar
+- **Groups**: members with their own privileges, and an event log of who changed what
+- **Collaborations**: one project shared between groups, with the same progress everywhere
+- **RSS**: new posts of a feed, sent to Discord by the bot
+- **Accounts**: log in with Discord, an email address or a passkey
 
-### MSRV
+## Documentation
 
-The minimum supported Rust version is `1.101.0`
+| Guide | For |
+|---|---|
+| [Using naoTimes](https://naoti.me/docs/) (Indonesian) | Groups that use the bot and the panel |
+| [API](docs/api.md) | Programs that read or change your projects |
+| [Self-hosting](docs/self-hosting.md) | Running your own server |
 
-## Usages
-1. Clone the repository
-2. Do configuration using `config.toml` file (see `config.toml.example` for reference)
-3. Build the binary with `cargo build --locked --release --bin showtimes`
-   - Or use the `--profile production` flag for a more optimized build
-4. Run the binary with: `./target/release/showtimes`
-   - Or in Windows: `.\target\release\showtimes.exe`
-   - For production build, use `./target/production/showtimes` (or `.\target\production\showtimes.exe`)
-   - On macOS and Windows, use `cargo run` or run `python3 scripts/copy-aws-fips.py release` (or `production`) first: the binary needs the FIPS crypto library next to it
-5. Access the API at `http://127.0.0.1:5560` by default
+If you only want to use Showtimes, you do not need to host anything: open [panel.naoti.me](https://panel.naoti.me).
 
-### Docker
+## Docker
 
-1. Copy `.env.example` to `.env`, and set the port, the login of the database and where to keep the data
-2. Copy `config.toml.example` to `config.toml`. Its `host`, `port` and `[database]` are not used here
-   - The user with the ID 1000 has to be able to read it, the server runs as that one
-3. Run `docker compose up -d`. This starts the published image, or run `docker compose build` first to use your own
+```bash
+git clone https://github.com/naoTimesdev/showtimes-rs.git
+cd showtimes-rs
+cp .env.example .env                 # set POSTGRES_PASSWORD
+cp config.toml.example config.toml   # replace every placeholder
+docker compose up -d
+curl http://127.0.0.1:5560/_/health
+```
 
-The databases and images are in `./data`. To move to another machine, run `docker compose down` and copy that folder
-with `.env` and `config.toml`. Keep the owners of the files, like with `sudo rsync -a`.
+The server does not start while `config.toml` still has the placeholders of the example. The
+[self-hosting guide](docs/self-hosting.md) explains each of them.
+
+## Building from source
+
+You need Rust 1.101 or newer, `clang`, `cmake` and Go, and `nasm` on x86-64. To run it you also need PostgreSQL 18 and
+Valkey.
+
+```bash
+cargo build --locked --release --bin showtimes
+./target/release/showtimes   # reads config.toml from the current folder
+```
+
+Use `--profile production` instead of `--release` for a smaller and faster binary that takes longer to build.
+
+On macOS and Windows the binary needs the FIPS crypto library next to it. Use `cargo run --release --bin showtimes`, or run
+`python3 scripts/copy-aws-fips.py release` after building.
+
+## Contributing
+
+[AGENTS.md](AGENTS.md) has the layout of the code, the commands to run before a commit and the rules. How things work
+inside, and why, is in the [working notes](docs/00-README.md).
 
 ## License
 
-This project has been dual-licensed under the [MPL 2.0](https://github.com/naoTimesdev/showtimes-rs/blob/master/LICENSE-MPL) and [AGPL 3.0 only](https://github.com/naoTimesdev/showtimes-rs/blob/master/LICENSE-AGPL) license. Anyone is free to use and redistribute this project and make sure to link back to the original project. More info: [Mozilla Public License 2.0](https://www.tldrlegal.com/license/mozilla-public-license-2-0-mpl-2) and [GNU Affero General Public License v3](https://www.tldrlegal.com/license/gnu-affero-general-public-license-v3-agpl-3-0)
-
-Please refer to each crates for their respective licenses used since this project is a monorepo.
+The server (`showtimes`) and its GraphQL crates (`showtimes_gql/*`) are licensed under the
+[AGPL 3.0 only](LICENSE-AGPL), all other crates under the [MPL 2.0](LICENSE-MPL).
