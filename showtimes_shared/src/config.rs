@@ -498,7 +498,7 @@ impl Config {
                 bail_verify!(NoDefaultOrNull, "VNDB API key")
             }
 
-            if vndb == "your-valid-access-token-for-vndb" {
+            if vndb == "your-valid-token-for-vndb" {
                 bail_verify!(NoDefaultOrNull, "VNDB API key")
             }
         }
@@ -665,6 +665,37 @@ mod tests {
 
         // It has placeholders that must be replaced before it can be used
         assert!(config.verify().is_err());
+    }
+
+    #[test]
+    fn every_placeholder_is_refused() {
+        let placeholders = [
+            r#"master_key = "masterkey"#,
+            DEFAULT_ENCRYPTION_KEY,
+            DEFAULT_SECRET,
+            r#"ui_url = "https://your.naotimes.ui.instance"#,
+            "00000000000000000000",
+            "supersecretdiscordclientsecret",
+            r#"redirect_url = "https://your.naotimes.ui.instance"#,
+            "your-valid-token-for-vndb",
+            "your-valid-access-token-for-tmdb",
+        ];
+        let verify = |kept: Option<&str>| {
+            let mut text = include_str!("../../config.toml.example").to_string();
+            for placeholder in placeholders.into_iter().filter(|p| Some(*p) != kept) {
+                assert!(text.contains(placeholder), "{placeholder}");
+                let real = match placeholder.split_once(" = ") {
+                    Some((key, _)) => format!(r#"{key} = "https://example.com"#),
+                    None => "real".to_string(),
+                };
+                text = text.replace(placeholder, &real);
+            }
+            toml::from_str::<Config>(&text).unwrap().verify()
+        };
+        assert!(verify(None).is_ok());
+        for placeholder in placeholders {
+            assert!(verify(Some(placeholder)).is_err(), "{placeholder}");
+        }
     }
 
     #[test]
