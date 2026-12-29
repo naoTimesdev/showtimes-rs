@@ -125,6 +125,17 @@ impl S3Fs {
         }
     }
 
+    async fn head(&self, key: &str) -> FsResult<reqwest::Response> {
+        let head_action = HeadObject::new(&self.bucket, Some(&self.credentials), key);
+        let signed_url = head_action.sign(ONE_HOUR);
+
+        self.client
+            .head(signed_url)
+            .send()
+            .await
+            .map_err(|e| e.to_fserror(FsErrorSource::S3))
+    }
+
     pub(crate) async fn file_stat(
         &self,
         base_key: impl Into<String> + std::marker::Send,
@@ -136,15 +147,9 @@ impl S3Fs {
         let key = make_file_path(&base_key.into(), &filename, parent_id, kind.clone())?;
 
         tracing::debug!("Checking file stat for: {}", &key);
-        let head_action = HeadObject::new(&self.bucket, Some(&self.credentials), &key);
-        let signed_url = head_action.sign(ONE_HOUR);
-
         let response = self
-            .client
-            .head(signed_url)
-            .send()
-            .await
-            .map_err(|e| e.to_fserror(FsErrorSource::S3))?
+            .head(&key)
+            .await?
             .error_for_status()
             .map_err(|e| e.to_fserror(FsErrorSource::S3))?;
 
@@ -199,13 +204,17 @@ impl S3Fs {
         parent_id: Option<&str>,
         kind: Option<FsFileKind>,
     ) -> FsResult<bool> {
-        let base_key: String = base_key.into();
-        let filename: String = filename.into();
-        let key = make_file_path(&base_key, &filename, parent_id, kind.clone())?;
+        let key = make_file_path(&base_key.into(), &filename.into(), parent_id, kind)?;
         tracing::debug!("Checking file existence for: {}", &key);
-        let result = self.file_stat(base_key, filename, parent_id, kind).await?;
+        let response = self.head(&key).await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        response
+            .error_for_status()
+            .map_err(|e| e.to_fserror(FsErrorSource::S3))?;
 
-        Ok(result.size > 0)
+        Ok(true)
     }
 
     pub(crate) async fn file_stream_upload<R>(
@@ -573,5 +582,40 @@ impl S3Fs {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// A bucket where the status of every file is its key
+    async fn bucket() -> S3Fs {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..length]).to_string();
+                let status = request.split('/').nth(3).unwrap();
+                let answer = format!("HTTP/1.1 {status} A\r\nConnection: close\r\n\r\n");
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let bucket = Bucket::new(url.parse().unwrap(), S3PathStyle::Path, "a", "b").unwrap();
+        S3Fs::new(bucket, S3FsCredentials::new("a", "b")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_not_an_error() {
+        let fs = bucket().await;
+        let exists = async |key: &str| fs.file_exists(key, "cover.png", None, None).await;
+        assert!(exists("200").await.unwrap());
+        assert!(!exists("404").await.unwrap());
+        // This does not tell if it is there
+        assert!(exists("500").await.is_err());
+        assert!(exists("403").await.is_err());
     }
 }

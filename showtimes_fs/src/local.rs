@@ -89,9 +89,9 @@ impl LocalFs {
         let path = self.directory.join(&key);
 
         tracing::debug!("Checking file existence for: {}", &key);
-        let is_exists = (tokio::fs::try_exists(&path).await).unwrap_or(false);
-
-        Ok(is_exists)
+        tokio::fs::try_exists(&path)
+            .await
+            .map_err(|e| e.to_fserror(FsErrorSource::Local))
     }
 
     pub(crate) async fn file_stream_upload<R>(
