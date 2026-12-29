@@ -4,16 +4,24 @@ Nothing here has to hold up the cut-off.
 
 ## Managing projects
 
-Both need the bot.
+- **Tell the next person that it is their turn**. The bot announces progress, but does not mention anyone. Waits until the
+  bot has proven itself on real Discord.
+  - A server has a list of steps, each with one or more roles, like `TL + ENC`, `TLC`, `ED + TM`, `TS`, `QC`. Without one
+    nobody is mentioned, so every server chooses this. It is a new column of `servers`, changed in the settings of the UI.
+  - A role is open once every role in the steps before it is done. The listener of the bot knows what just changed, so it
+    mentions who has the roles that opened with that. When all are done, that is the QC, who can release it.
+  - The substitute is mentioned instead of who has the role. Roles that are in no step are left out, and nobody is
+    mentioned for silent changes, for undoing something, or if they did the step before themselves.
+  - Mentions go in the text of the announcement that is sent anyway: in an embed they do not notify anyone. Only these
+    people can be notified by it.
+  - Everyone can turn it off for themselves, in the profile of the UI and with a command, as many only use Discord.
+- **Copy the whole setup for the next season**: custom roles and staff can be copied from another project. The aliases, the
+  Discord role and the collaboration cannot.
 
-- **Tell the next person that it is their turn**. The bot announces progress, but does not mention anyone.
-  - When a role is done, mention who comes next. When all of them are done, mention who can release it.
-  - Each server chooses the order of the roles, several can be at the same time. Everyone can turn it off for
-    themselves, and nobody is mentioned for silent changes.
-  - First try that on Discord.
-- **What is stuck** as a weekly message of the bot. The website has a list of it.
+Not planned:
 
-Not planned: comments, chat and sharing files. Groups have Discord and Drive for that.
+- Comments, chat and sharing files. Groups have Discord and Drive for that.
+- What is stuck as a weekly message of the bot. The website has a list of it.
 
 ## Everything else
 
@@ -27,12 +35,11 @@ Not planned: comments, chat and sharing files. Groups have Discord and Drive for
 - **Give premium time automatically**, like from a payment or donation service. By hand it works, with `/ntpremium` of the
   bot. Give it its own limited key instead of the master key, and save the ID of the payment, so that one that is sent
   twice only counts once.
-- **Webhooks**: `showtimes_webhooks` and the webhook model exist, but nothing sends them.
+- **Discord webhooks**, to post progress for groups that do not want the bot. `showtimes_webhooks` and the webhook model
+  exist, but nothing sends them.
 - **Several server instances**: live events stay inside one process. PostgreSQL `LISTEN/NOTIFY` or Valkey streams would
   allow more than one.
 - **Change the encryption key without losing the Discord tokens**, with the old key next to the new one for a while.
-- **Accounts with only a passkey**: registering needs a password or Discord for now.
-- **Emails in Indonesian**: the two emails for accounts are only in English.
 - **Full UI parity**: see [07](07-ui-backlog.md).
 - **PostgreSQL extensions**: none are needed at the current size, and all but `pg_trgm` need a custom database image.
   - `pg_trgm` is used by the project search. It does not help with searches shorter than 3 characters: those read every
