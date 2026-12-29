@@ -196,6 +196,16 @@ pub struct AnilistMedia {
     pub is_adult: bool,
 }
 
+impl AnilistMedia {
+    /// How many episodes, chapters or volumes a project for it has, novels are counted in volumes
+    pub fn total_count(&self) -> Option<i32> {
+        match self.format {
+            AnilistMediaFormat::Novel => self.volumes,
+            _ => self.episodes.or(self.chapters),
+        }
+    }
+}
+
 /// The information of the page
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "camelCase")]

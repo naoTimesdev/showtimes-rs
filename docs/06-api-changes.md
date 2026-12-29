@@ -79,7 +79,8 @@ The rules are in [09](09-accounts-and-login.md).
 - The `startDate` of `createProject` also works if the source knows the dates already: everything moves by as many days as
   the first one. The time of the day stays. It was ignored before.
 - The `totalCount` of `createProject` also works if the source knows how many there are, and for TMDB and VNDB. It was
-  ignored before. It has to be from 1 to 2000. `ExternalSearch.totalCount` has the chapters of a manga that is finished.
+  ignored before. It has to be from 1 to 2000. `ExternalSearch.totalCount` has the chapters of a manga and the
+  volumes of a novel that is finished. New projects for novels used the chapters before.
 - `projects(integrations: [{id, kind}])` finds the projects for these IDs on Anilist, TMDB or VNDB.
 - `projects(unpaged:)` is optional.
 - `projects` also returns projects where the user has a role, without being a member of the server.

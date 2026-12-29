@@ -522,7 +522,7 @@ async fn fetch_metadata_via_anilist(
             episode_count
         }
         showtimes_metadata::m::AnilistMediaType::Manga => anilist_info
-            .chapters
+            .total_count()
             .unwrap_or_else(|| input.total_count.unwrap_or(0)),
     };
 
