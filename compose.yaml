@@ -12,7 +12,7 @@ services:
       - ${DATA_DIR:-./data}/postgres:/var/lib/postgresql
     healthcheck:
       # Over the network, the first start already answers on its socket before it is ready
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${POSTGRES_USER:-showtimes}", "-d", "showtimes"]
       interval: 5s
 
   sh_redis:
