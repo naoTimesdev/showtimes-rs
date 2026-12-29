@@ -13,8 +13,8 @@ use crate::{
     convert::{RowExt, enum_text, required_image, to_uuids},
     integrations::{IntegrationOwner, replace_for_owner},
     m::{
-        ImageMetadata, Poster, Project, ProjectProgress, ProjectStatus, Role, RoleAssignee,
-        RoleStatus,
+        ImageMetadata, IntegrationId, Poster, Project, ProjectProgress, ProjectStatus, Role,
+        RoleAssignee, RoleStatus,
     },
     page::{Page, SortBy},
 };
@@ -333,6 +333,8 @@ pub struct ProjectFilter {
     pub staff: Option<Ulid>,
     /// Without archived projects, those cannot change
     pub todo: Option<ProjectTodo>,
+    /// Only projects with one of these integrations
+    pub integrations: Option<Vec<IntegrationId>>,
 }
 
 impl ProjectFilter {
@@ -378,6 +380,16 @@ impl ProjectFilter {
         if let Some(todo) = self.todo {
             query.push(" AND t.status <> 'archived' AND ");
             todo.push_to(query, CURRENT_ITEM);
+        }
+        if let Some(integrations) = &self.integrations {
+            let kinds = integrations.iter().map(|i| enum_text(i.kind()));
+            let external_ids = integrations.iter().map(|i| i.id().to_string());
+            query
+                .push(" AND EXISTS (SELECT 1 FROM project_integrations pi JOIN integrations i ON i.id = pi.integration_id JOIN unnest(")
+                .push_bind(kinds.collect::<sqlx::Result<Vec<_>>>()?)
+                .push("::text[], ")
+                .push_bind(external_ids.collect::<Vec<_>>())
+                .push("::text[]) AS wanted (kind, external_id) ON i.kind = wanted.kind AND i.external_id = wanted.external_id WHERE pi.project_id = t.id)");
         }
         Ok(())
     }

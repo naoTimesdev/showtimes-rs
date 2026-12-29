@@ -161,6 +161,11 @@ impl QueryRoot {
             showtimes_gql_common::UlidGQL,
         >,
         #[graphql(
+            desc = "Only projects with one of these integrations, like an ID on Anilist",
+            validator(max_items = 100)
+        )]
+        integrations: Option<Vec<showtimes_gql_common::IntegrationFilterGQL>>,
+        #[graphql(
             desc = "Remove pagination limit, this only works if you're an Admin",
             default
         )]
@@ -177,6 +182,11 @@ impl QueryRoot {
             search,
             status: status.map(Into::into),
             staff: staff.map(|id| *id),
+            integrations: integrations.map(|list| {
+                let list = list.into_iter();
+                list.map(|i| IntegrationId::new(i.id, i.kind.into()))
+                    .collect()
+            }),
             todo: todo.map(|todo| todo.into_filter(user.id)),
         };
         let mut page = sort.unwrap_or_default().into_page(cursor, per_page);

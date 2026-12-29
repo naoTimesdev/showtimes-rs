@@ -466,6 +466,26 @@ async fn project_filters_combine(db: DatabaseShared) {
     };
     assert_eq!(find(status(ProjectStatus::Active)).await, [one.id]);
     assert!(find(status(ProjectStatus::Paused)).await.is_empty());
+
+    // The same work in two servers, and one from another source with the same ID
+    let mut one = one;
+    let integration = |kind| IntegrationId::new("7", kind);
+    one.integrations = vec![integration(IntegrationType::ProviderAnilist)];
+    save(&db, &mut one).await;
+    three.integrations = vec![integration(IntegrationType::ProviderAnilist)];
+    save(&db, &mut three).await;
+    let mut two = two;
+    two.integrations = vec![integration(IntegrationType::ProviderVndb)];
+    save(&db, &mut two).await;
+    let wanted = |member| projects::ProjectFilter {
+        member,
+        integrations: Some(vec![integration(IntegrationType::ProviderAnilist)]),
+        ..none()
+    };
+    assert_eq!(find(wanted(None)).await, [one.id, three.id]);
+    // Nobody finds out that another server has it
+    assert_eq!(find(wanted(Some(alice.id))).await, [one.id]);
+    assert!(find(wanted(Some(bob.id))).await.is_empty());
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

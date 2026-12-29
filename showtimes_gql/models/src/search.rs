@@ -124,7 +124,7 @@ impl ExternalSearch {
             description: media.description.clone(),
             release_date: media.start_date.map(|d| d.into()),
             image: media.cover_image.get_image(),
-            total_count: media.episodes.map(|e| e as u32),
+            total_count: media.episodes.or(media.chapters).map(|e| e as u32),
             source: ExternalSearchSource::Anilist,
             nsfw: media.is_adult,
         }

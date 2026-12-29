@@ -78,6 +78,9 @@ The rules are in [09](09-accounts-and-login.md).
   no date for that episode, nothing changes. `unsetSchedule: true` removes the date.
 - The `startDate` of `createProject` also works if the source knows the dates already: everything moves by as many days as
   the first one. The time of the day stays. It was ignored before.
+- The `totalCount` of `createProject` also works if the source knows how many there are, and for TMDB and VNDB. It was
+  ignored before. It has to be from 1 to 2000. `ExternalSearch.totalCount` has the chapters of a manga that is finished.
+- `projects(integrations: [{id, kind}])` finds the projects for these IDs on Anilist, TMDB or VNDB.
 - `projects(unpaged:)` is optional.
 - `projects` also returns projects where the user has a role, without being a member of the server.
 - `discordGuilds` lists the Discord servers that the user owns, and if they are `registered` here. It fails with `1027`

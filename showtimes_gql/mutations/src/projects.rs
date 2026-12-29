@@ -55,8 +55,9 @@ pub struct ProjectCreateMetadataInputGQL {
     kind: ExternalSearchSource,
     /// Override total item count (episodes, chapters, volumes, etc.)
     ///
-    /// The data will be extrapolated automatically
-    #[graphql(name = "totalCount")]
+    /// Without it, there are as many as the source says. The rest of a series comes out weekly, and of anything else it
+    /// has no date
+    #[graphql(name = "totalCount", validator(minimum = 1, maximum = 2000))]
     total_count: Option<i32>,
     /// Override start date of the series or project
     ///
@@ -1029,11 +1030,15 @@ pub async fn mutate_projects_create(
     let all_assignees = usr_loader.load_many(assignee_keys).await?;
 
     // Fetch metadata
-    let metadata = match input.metadata.kind {
+    let mut metadata = match input.metadata.kind {
         ExternalSearchSource::Anilist => fetch_metadata_via_anilist(ctx, &input.metadata).await?,
         ExternalSearchSource::Vndb => fetch_metadata_via_vndb(ctx, &input.metadata).await?,
         ExternalSearchSource::TMDb => fetch_metadata_via_tmdb(ctx, &input.metadata).await?,
     };
+    if let Some(count) = input.metadata.total_count {
+        let is_weekly = matches!(metadata.kind, showtimes_db::m::ProjectType::Series);
+        set_count(&mut metadata.progress, count as u32, is_weekly);
+    }
 
     let all_roles = match &input.roles {
         Some(roles) => {
@@ -1330,6 +1335,23 @@ pub(crate) async fn dominant_color(content: Vec<u8>) -> async_graphql::Result<Op
     })
     .await?;
     Ok(colors.ok().and_then(|colors| colors.first().copied()))
+}
+
+/// Let a new project have as many items as someone chose, whatever its source says
+fn set_count(items: &mut Vec<ExternalMediaFetchProgressResult>, count: u32, is_weekly: bool) {
+    items.retain(|item| item.number <= count);
+    let last = items.last().map_or(0, |item| item.number);
+    let mut date = items.last().and_then(|item| item.aired_at);
+    for number in last + 1..=count {
+        date = date.filter(|_| is_weekly).map(|date| {
+            let next = date.to_zoned_datetime(JST_TZ.clone());
+            next.saturating_add(1.weeks()).timestamp()
+        });
+        items.push(ExternalMediaFetchProgressResult {
+            number,
+            aired_at: date,
+        });
+    }
 }
 
 /// Let a new project start on another day than its source says, at the same time of the day
@@ -1903,6 +1925,28 @@ mod tests {
             Some(("Same".into(), vec![]))
         );
         assert_eq!(pick_title([None, None, None]), None);
+    }
+
+    #[test]
+    fn a_new_project_has_the_chosen_count() {
+        let at = |day: i64| unix_to_timestamp(day * 86_400);
+        let count = |days: &[i64], count, is_weekly| {
+            let items = days.iter().zip(1..);
+            let mut items: Vec<_> = items
+                .map(|(day, number)| ExternalMediaFetchProgressResult {
+                    number,
+                    aired_at: Some(at(*day)),
+                })
+                .collect();
+            set_count(&mut items, count, is_weekly);
+            let items = items.into_iter().map(|item| (item.number, item.aired_at));
+            items.collect::<Vec<_>>()
+        };
+        assert_eq!(count(&[1, 8, 15], 1, true), [(1, Some(at(1)))]);
+        let expected = [(1, Some(at(1))), (2, Some(at(8))), (3, Some(at(15)))];
+        assert_eq!(count(&[1], 3, true), expected);
+        assert_eq!(count(&[1, 8, 15], 3, true), expected);
+        assert_eq!(count(&[1], 2, false), [(1, Some(at(1))), (2, None)]);
     }
 
     #[test]
