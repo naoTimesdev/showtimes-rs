@@ -1322,6 +1322,30 @@ pub(crate) async fn dominant_color(content: Vec<u8>) -> async_graphql::Result<Op
     Ok(colors.ok().and_then(|colors| colors.first().copied()))
 }
 
+/// Follow the source of the project, but keep what someone chose or started already
+fn sync_progress(project: &mut Project, source: &[ExternalMediaFetchProgressResult]) {
+    for item in source {
+        let number = item.number as u64;
+        match (project.find_progress_mut(number), item.aired_at) {
+            // The source not knowing a date does not make the old one wrong
+            (Some(known), Some(scheduled_at)) if !known.scheduled_manually => {
+                known.set_scheduled_at(Some(scheduled_at));
+            }
+            (Some(_), _) => {}
+            (None, Some(scheduled_at)) => {
+                project.add_progress_with_number_and_date(number, scheduled_at);
+            }
+            (None, None) => project.add_progress_with_number(number),
+        }
+    }
+    project.progress.retain(|item| {
+        item.is_progressing()
+            || item.is_finished()
+            || item.scheduled_manually
+            || source.iter().any(|e| e.number as u64 == item.number)
+    });
+}
+
 /// Update a single project
 ///
 /// This will mutate the project in-place so it can be saved later.
@@ -1451,37 +1475,8 @@ fn update_single_project(
         }
     }
 
-    if let Some(metadata_res) = metadata {
-        // Update the metadata
-        for item in &metadata_res.progress {
-            let number = item.number as u64;
-            match (project.find_progress_mut(number), item.aired_at) {
-                (Some(db_item), scheduled_at) => db_item.set_scheduled_at(scheduled_at),
-                (None, Some(scheduled_at)) => {
-                    project.add_progress_with_number_and_date(number, scheduled_at)
-                }
-                (None, None) => project.add_progress_with_number(number),
-            }
-        }
-
-        // Reverse side, check if we need to remove items
-        let mut to_be_removed: Vec<u64> = vec![];
-        for item in &project.progress {
-            if item.is_progressing() || item.is_finished() {
-                continue;
-            }
-            let find_item = metadata_res
-                .progress
-                .iter()
-                .find(|e| (e.number as u64) == item.number);
-            if find_item.is_none() {
-                to_be_removed.push(item.number);
-            }
-        }
-
-        for remove_num in to_be_removed {
-            project.remove_progress(remove_num);
-        }
+    if let Some(metadata) = metadata {
+        sync_progress(project, &metadata.progress);
     }
 
     // Update progress
@@ -1490,7 +1485,7 @@ fn update_single_project(
             continue;
         };
         if let Some(scheduled_at) = &item.scheduled_at {
-            db_item.set_scheduled_at(Some(**scheduled_at));
+            db_item.schedule_manually(**scheduled_at);
         }
         if let Some(true) = item.unset_delay {
             db_item.clear_delay_reason();
@@ -1780,7 +1775,7 @@ fn add_progress(project: &mut showtimes_db::m::Project, items: &[ProgressCreateI
             .map(str::to_string);
         match (project.find_progress_mut(item.number), &item.scheduled_at) {
             (Some(existing), Some(scheduled_at)) => {
-                existing.set_scheduled_at(Some(**scheduled_at));
+                existing.schedule_manually(**scheduled_at);
                 if title.is_some() {
                     existing.title = title;
                 }
@@ -1791,8 +1786,9 @@ fn add_progress(project: &mut showtimes_db::m::Project, items: &[ProgressCreateI
                 }
             }
             (None, Some(scheduled_at)) => {
-                project.add_progress_with_number_and_date(item.number, **scheduled_at);
+                project.add_progress_with_number(item.number);
                 if let Some(created) = project.find_progress_mut(item.number) {
+                    created.schedule_manually(**scheduled_at);
                     created.title = title;
                 }
             }
@@ -1833,4 +1829,39 @@ pub async fn mutate_projects_progress_remove(
         Ok(())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sync_keeps_what_someone_chose() {
+        let at = |day: i64| unix_to_timestamp(day * 86_400);
+        let kind = showtimes_db::m::ProjectType::Series;
+        let mut project = Project::new("Show", kind, ulid_serializer::default()).unwrap();
+        project.progress.clear();
+        for number in 1..=6 {
+            project.add_progress_with_number_and_date(number, at(1));
+        }
+        project.progress[1].schedule_manually(at(2));
+        project.progress[4].schedule_manually(at(5));
+        let started = showtimes_db::m::RoleStatus::new("TL", true).unwrap();
+        project.progress[5].statuses = vec![started];
+
+        // The source moved 1 and 2, does not know the date of 3, and has a new 7 but not 4, 5 and 6
+        let source = [(1, Some(9)), (2, Some(9)), (3, None), (7, Some(9))];
+        let source = source.map(|(number, day)| ExternalMediaFetchProgressResult {
+            number,
+            aired_at: day.map(at),
+        });
+        sync_progress(&mut project, &source);
+
+        let dates = project.progress.iter().map(|p| (p.number, p.scheduled_at));
+        let expected = [(1, 9), (2, 2), (3, 1), (5, 5), (6, 1), (7, 9)];
+        assert_eq!(
+            dates.collect::<Vec<_>>(),
+            expected.map(|(number, day)| (number, Some(at(day))))
+        );
+    }
 }

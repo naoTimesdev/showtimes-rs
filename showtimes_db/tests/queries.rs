@@ -260,7 +260,7 @@ async fn projects_round_trip(db: DatabaseShared) {
     original.aliases.push("Alias".to_string());
     original.status = ProjectStatus::Paused;
     let item = original.find_progress_mut(2).unwrap();
-    item.set_scheduled_at_from_unix(1_700_000_000).unwrap();
+    item.schedule_manually(jiff::Timestamp::from_second(1_700_000_000).unwrap());
     item.set_delay_reason("sick");
     item.statuses[0].set_finished(true);
     item.set_finished(true);

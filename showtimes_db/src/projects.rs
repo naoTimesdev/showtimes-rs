@@ -40,6 +40,7 @@ const SELECT: &str = "SELECT t.*, coalesce((
         'number', p.number,
         'finished', p.finished,
         'scheduled_at', p.scheduled_at,
+        'scheduled_manually', p.scheduled_manually,
         'delay_reason', p.delay_reason,
         'title', p.title,
         'release_url', p.release_url,
@@ -78,6 +79,7 @@ struct ProgressRow<'a> {
     number: u64,
     finished: bool,
     scheduled_at: Option<jiff::Timestamp>,
+    scheduled_manually: bool,
     delay_reason: Option<&'a str>,
     title: Option<&'a str>,
     release_url: Option<&'a str>,
@@ -130,6 +132,7 @@ impl FromRow<'_, PgRow> for Project {
             number: u64,
             finished: bool,
             scheduled_at: Option<jiff::Timestamp>,
+            scheduled_manually: bool,
             delay_reason: Option<String>,
             title: Option<String>,
             release_url: Option<String>,
@@ -151,6 +154,7 @@ impl FromRow<'_, PgRow> for Project {
                 number: item.number,
                 finished: item.finished,
                 scheduled_at: item.scheduled_at,
+                scheduled_manually: item.scheduled_manually,
                 statuses,
                 delay_reason: item.delay_reason,
                 title: item.title,
@@ -504,6 +508,7 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
             number: item.number,
             finished: item.finished,
             scheduled_at: item.scheduled_at,
+            scheduled_manually: item.scheduled_manually,
             delay_reason: item.delay_reason.as_deref(),
             title: item.title.as_deref(),
             release_url: item.release_url.as_deref(),
@@ -519,19 +524,24 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
     .await?;
     sqlx::query(
         "INSERT INTO project_progress AS old
-            (project_id, number, finished, scheduled_at, delay_reason, title, release_url)
-        SELECT $1, p.number, p.finished, p.scheduled_at, p.delay_reason, p.title, p.release_url
+            (
+                project_id, number, finished, scheduled_at, delay_reason, title, release_url,
+                scheduled_manually
+            )
+        SELECT $1, p.number, p.finished, p.scheduled_at, p.delay_reason, p.title, p.release_url,
+            p.scheduled_manually
         FROM jsonb_to_recordset($2) AS p
             (
                 number bigint, finished boolean, scheduled_at timestamptz,
-                delay_reason text, title text, release_url text
+                delay_reason text, title text, release_url text, scheduled_manually boolean
             )
         ON CONFLICT (project_id, number) DO UPDATE SET
             finished = excluded.finished,
             scheduled_at = excluded.scheduled_at,
             delay_reason = excluded.delay_reason,
             title = excluded.title,
-            release_url = excluded.release_url
+            release_url = excluded.release_url,
+            scheduled_manually = excluded.scheduled_manually
         WHERE old IS DISTINCT FROM excluded",
     )
     .bind(id)

@@ -52,6 +52,7 @@ The rules are in [09](09-accounts-and-login.md).
 
 - `projects` has a `search` argument: part of the title or of an alias, ignoring case and full-width or half-width forms.
 - `projects` has a `status` argument.
+- `ProjectProgressGQL.scheduledManually` tells that someone chose the date. `syncMetadata` does not change those.
 - `projects(unpaged:)` is optional.
 - `projects` also returns projects where the user has a role, without being a member of the server.
 - `discordGuilds` lists the Discord servers that the user owns, and if they are `registered` here. It fails with `1027`

@@ -1,7 +1,6 @@
 # 08 - Improvements not in this work
 
-Nothing here has to hold up the cut-off. Only the first part of "My tasks" and the release dates that get lost are
-wrong today, so those are the best to have before it.
+Nothing here has to hold up the cut-off.
 
 ## Managing projects
 
@@ -13,10 +12,8 @@ The most useful first.
   - They also only look at the current episode of a project, so three episodes that wait for the same person look like
     one.
   - The oldest first, with a button on each row to mark it as done.
-- **Release dates that stay corrected**. The date of one episode can be changed in "Edit episode", but only by those who
-  manage the project.
-  - Wrong today: "Update from AniList" (or TMDb, VNDB) replaces every date, also the ones that were corrected by hand.
-    It removes a date when the source has none. Remember which dates were set by hand, and leave those alone.
+- **Release dates**. The date of one episode can be changed in "Edit episode", by those who manage the project.
+  - Follow the source again for a date that was set by hand. Now an update leaves it alone forever.
   - Move several episodes at once, like "everything from episode 5 is a week later". Now it is one by one.
   - Check and change the first date while adding a project. It is only asked for when AniList does not have it.
   - Allow removing a date, for something that is delayed without a new one.

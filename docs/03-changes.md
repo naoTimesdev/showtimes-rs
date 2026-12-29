@@ -201,4 +201,7 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
   passkeys. It only says what changed, never the password or address. New accounts say how they were made, deleted and
   merged ones keep their name, and collaborations say with which servers. Feeds that are turned off because premium ended
   are in it too, and saving something without a change is not anymore.
+- An update from AniList, TMDb or VNDB leaves dates alone that someone chose, and episodes with such a date
+  (`0005_manual_dates.sql`). It also does not remove a date anymore when the source has none. For dates that were chosen
+  before this, nobody knows that they were.
 - Events remember if they came through a service with the master key, like the bot, or directly from someone.

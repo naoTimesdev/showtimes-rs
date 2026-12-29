@@ -274,6 +274,8 @@ pub struct ProjectProgressGQL {
     finished: bool,
     /// The scheduled release/airing date of the item.
     scheduled_at: Option<DateTimeGQL>,
+    /// Someone chose the date, so `syncMetadata` does not change it.
+    scheduled_manually: bool,
     /// The list of roles and their status for the item.
     statuses: Vec<RoleStatusGQL>,
     /// The delay reason for this item.
@@ -703,6 +705,7 @@ impl ProjectProgressGQL {
             number: progress.number,
             finished: progress.finished,
             scheduled_at: progress.scheduled_at.map(|d| d.into()),
+            scheduled_manually: progress.scheduled_manually,
             delay_reason: progress.delay_reason.clone(),
             title: progress.title.clone(),
             release_url: progress.release_url.clone(),

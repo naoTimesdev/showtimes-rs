@@ -467,6 +467,9 @@ pub struct ProjectProgress {
     pub finished: bool,
     /// The scheduled release/airing date of the item.
     pub scheduled_at: Option<jiff::Timestamp>,
+    /// Someone chose the date, so it does not follow the source of the project anymore.
+    #[serde(default)]
+    pub scheduled_manually: bool,
     /// The list of role statuses for the item.
     pub statuses: Vec<RoleStatus>,
     /// The delay reason of the item.
@@ -485,6 +488,7 @@ impl ProjectProgress {
             number,
             finished,
             scheduled_at: None,
+            scheduled_manually: false,
             statuses: vec![],
             delay_reason: None,
             title: None,
@@ -497,6 +501,7 @@ impl ProjectProgress {
             number,
             finished,
             scheduled_at: None,
+            scheduled_manually: false,
             statuses: roles.iter().map(RoleStatus::from).collect(),
             delay_reason: None,
             title: None,
@@ -509,6 +514,7 @@ impl ProjectProgress {
             number: self.number,
             finished: self.finished,
             scheduled_at: self.scheduled_at,
+            scheduled_manually: self.scheduled_manually,
             delay_reason: self.delay_reason.clone(),
             title: self.title.clone(),
             release_url: self.release_url.clone(),
@@ -526,6 +532,12 @@ impl ProjectProgress {
 
     pub fn set_scheduled_at(&mut self, scheduled_at: Option<jiff::Timestamp>) {
         self.scheduled_at = scheduled_at;
+    }
+
+    /// Set the date that someone chose, an update from the source leaves it alone.
+    pub fn schedule_manually(&mut self, scheduled_at: jiff::Timestamp) {
+        self.scheduled_at = Some(scheduled_at);
+        self.scheduled_manually = true;
     }
 
     pub fn set_scheduled_at_from_unix(&mut self, scheduled_at: i64) -> SHDbResult<()> {
@@ -584,6 +596,7 @@ impl PartialEq for ProjectProgress {
         self.number == other.number
             && self.finished == other.finished
             && self.scheduled_at == other.scheduled_at
+            && self.scheduled_manually == other.scheduled_manually
             && self.compare_statuses(other)
             && self.delay_reason == other.delay_reason
             && self.title == other.title
