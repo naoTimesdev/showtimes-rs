@@ -16,7 +16,6 @@
 - **Change the encryption key without losing the Discord tokens**, with the old key next to the new one for a while.
 - **Accounts with only a passkey**: registering needs a password or Discord for now.
 - **Emails in Indonesian**: the two emails for accounts are only in English.
-- **Log changes of the email and password**: they are not in the event log, since events are shared with others.
 - **Full UI parity**: see [07](07-ui-backlog.md).
 - **PostgreSQL extensions**: none are needed at the current size, and all but `pg_trgm` need a custom database image.
   - `pg_trgm` is used by the project search. It does not help with searches shorter than 3 characters: those read every
