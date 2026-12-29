@@ -480,6 +480,23 @@ impl ProjectGQL {
         Ok(actual_progress)
     }
 
+    /// Every part of a movie that has 2 to 20 of them, these are worked on at the same time.
+    ///
+    /// For everything else this is `null`, see `progress`.
+    async fn parts(&self) -> async_graphql::Result<Option<Vec<ProjectProgressGQL>>> {
+        let is_movie = matches!(self.kind, showtimes_db::m::ProjectType::Movies);
+        if !is_movie || !(2..=20).contains(&self.progress.len()) {
+            return Ok(None);
+        }
+        let mut parts = self
+            .progress
+            .iter()
+            .map(|p| ProjectProgressGQL::from_db(p.clone(), self.roles.clone()))
+            .collect::<async_graphql::Result<Vec<_>>>()?;
+        parts.sort_by_key(|part| part.number);
+        Ok(Some(parts))
+    }
+
     /// The project assignees or people that are working on it
     async fn assignees(&self) -> async_graphql::Result<Vec<RoleAssigneeGQL>> {
         let mut assignees = vec![];

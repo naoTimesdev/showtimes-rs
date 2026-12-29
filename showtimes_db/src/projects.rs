@@ -378,8 +378,16 @@ impl ProjectFilter {
             push_staff(query, staff);
         }
         if let Some(todo) = self.todo {
-            query.push(" AND t.status <> 'archived' AND ");
-            todo.push_to(query, CURRENT_ITEM);
+            // The parts of a movie are worked on at the same time, everything else in order
+            query
+                .push(
+                    " AND t.status <> 'archived' AND EXISTS (SELECT 1 FROM project_progress i
+                    WHERE i.project_id = t.id AND NOT i.finished AND (t.kind = 'movies' OR i.number = ",
+                )
+                .push(CURRENT_ITEM)
+                .push(") AND ");
+            todo.push_to(query, "i.number");
+            query.push(")");
         }
         if let Some(integrations) = &self.integrations {
             let kinds = integrations.iter().map(|i| enum_text(i.kind()));

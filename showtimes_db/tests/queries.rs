@@ -531,6 +531,18 @@ async fn projects_with_something_to_do(db: DatabaseShared) {
     assert_eq!(find(ProjectTodo::By(alice.id)).await, [open.id, next.id]);
     assert!(find(ProjectTodo::By(bob.id)).await.is_empty());
     assert_eq!(find(ProjectTodo::Release).await, [ready.id, next_ready.id]);
+
+    // The second part of a movie does not wait for the first one
+    let mut movie = make("Movie", [1, 0], false).await;
+    movie.kind = ProjectType::Movies;
+    save(&db, &mut movie).await;
+    let expected = [open.id, next.id, movie.id];
+    assert_eq!(find(ProjectTodo::By(alice.id)).await, expected);
+    let mut movie = make("Other movie", [0, roles], false).await;
+    movie.kind = ProjectType::Movies;
+    save(&db, &mut movie).await;
+    let expected = [ready.id, next_ready.id, movie.id];
+    assert_eq!(find(ProjectTodo::Release).await, expected);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

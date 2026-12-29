@@ -270,6 +270,14 @@ These need `bot_token` under `[discord]` in the config, the same token as the bo
   most 150 characters, and optional: a `body` in Markdown with at most 10000, a `http` or `https` `link`, and
   `publishedAt`. The error codes are `8000` to `8014`.
 
+## Movies in parts
+
+- `createProject` makes every part of a movie that AniList knows, on the same day. Send `totalCount: 1` for one release.
+- `ProjectGQL.parts` has every part of a movie with 2 to 20 of them, and is `null` for everything else.
+- With `todo`, `projects` looks at every part of a movie that is not released, not only at the first one.
+- `syncMetadata` never adds or removes parts of a movie.
+- `ExternalSearch.synonyms` are other titles from AniList, the names of the parts are often in there.
+
 ## Images
 
 - `ImageMetadataGQL.url` of a default image, `/invalids/<server or project>/default.png`, now works on the server too.

@@ -167,6 +167,9 @@ pub struct AnilistMedia {
     pub id_mal: Option<i32>,
     /// The title of the media in different languages
     pub title: AnilistMediaTitle,
+    /// Other titles of the media, only the search asks for them
+    #[serde(default)]
+    pub synonyms: Vec<String>,
     /// The cover image of the media in different sizes
     #[serde(rename = "coverImage")]
     pub cover_image: AnilistCoverImage,

@@ -78,6 +78,10 @@ pub struct ExternalSearch {
     title: String,
     /// All the titles of the media
     titles: ExternalSearchTitle,
+    /// Other titles, only Anilist has them.
+    ///
+    /// For a movie in parts, the names of the parts are often in here.
+    synonyms: Vec<String>,
     /// The format of the media
     format: ProjectTypeGQL,
     /// The description of the media
@@ -116,6 +120,7 @@ impl ExternalSearch {
                 native: media.title.native.clone(),
                 romanized: media.title.romaji.clone(),
             },
+            synonyms: media.synonyms.clone(),
             // Not known yet is not the same as a single one
             format: media
                 .format
@@ -154,6 +159,7 @@ impl ExternalSearch {
                 native: media.original_title.clone(),
                 romanized: None,
             },
+            synonyms: vec![],
             format: ProjectTypeGQL::Movies,
             description: media.overview.clone(),
             release_date,
@@ -191,6 +197,7 @@ impl ExternalSearch {
                 native: native_title,
                 romanized: romaji_title,
             },
+            synonyms: vec![],
             format: ProjectTypeGQL::VisualNovel,
             description: media.description.clone(),
             release_date: rls_date,

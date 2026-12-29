@@ -216,3 +216,6 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
 - Everyone can create an address for a calendar app (`0008_calendars.sql`). It has its own key, because those cannot
   log in. The key is not in the logs of the API, but it can be in those of a reverse proxy.
 - Events remember if they came through a service with the master key, like the bot, or directly from someone.
+- A movie can be worked on in parts, like an anthology. A new one from AniList gets all its parts, on the same day. The
+  parts are worked on at the same time, so each of them counts for what someone still has to do. An update from AniList
+  never adds or removes parts, because someone chose if it is released as one movie.

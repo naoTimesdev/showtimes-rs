@@ -82,6 +82,8 @@ query Current {
 }
 ```
 
+A movie in parts is not worked on in order. `parts` has all of them, and is `null` for everything else.
+
 `projects` can also be filtered:
 
 | Argument | Only projects |

@@ -552,7 +552,8 @@ async fn fetch_metadata_via_anilist(
         }
     };
 
-    if merged_episodes.is_empty() && est_episode > 0 {
+    let is_movie = matches!(anilist_info.format, AnilistMediaFormat::Movie);
+    if merged_episodes.is_empty() && est_episode > 0 && !is_movie {
         // Extrapolate the episodes, we separate the episode start date by 1 week
         let mut current_time = start_time.to_zoned_datetime(JST_TZ.clone());
         for i in 1..=est_episode {
@@ -632,6 +633,14 @@ async fn fetch_metadata_via_anilist(
                     number: 1,
                     aired_at: Some(start_time),
                 });
+            }
+            // The schedule has a movie once, also when it has parts
+            if is_movie {
+                set_count(
+                    &mut merged_episodes,
+                    est_episode as u32,
+                    showtimes_db::m::ProjectType::Movies,
+                );
             }
         }
     }
@@ -1036,8 +1045,7 @@ pub async fn mutate_projects_create(
         ExternalSearchSource::TMDb => fetch_metadata_via_tmdb(ctx, &input.metadata).await?,
     };
     if let Some(count) = input.metadata.total_count {
-        let is_weekly = matches!(metadata.kind, showtimes_db::m::ProjectType::Series);
-        set_count(&mut metadata.progress, count as u32, is_weekly);
+        set_count(&mut metadata.progress, count as u32, metadata.kind);
     }
 
     let all_roles = match &input.roles {
@@ -1338,15 +1346,24 @@ pub(crate) async fn dominant_color(content: Vec<u8>) -> async_graphql::Result<Op
 }
 
 /// Let a new project have as many items as someone chose, whatever its source says
-fn set_count(items: &mut Vec<ExternalMediaFetchProgressResult>, count: u32, is_weekly: bool) {
+fn set_count(
+    items: &mut Vec<ExternalMediaFetchProgressResult>,
+    count: u32,
+    kind: showtimes_db::m::ProjectType,
+) {
     items.retain(|item| item.number <= count);
     let last = items.last().map_or(0, |item| item.number);
     let mut date = items.last().and_then(|item| item.aired_at);
     for number in last + 1..=count {
-        date = date.filter(|_| is_weekly).map(|date| {
-            let next = date.to_zoned_datetime(JST_TZ.clone());
-            next.saturating_add(1.weeks()).timestamp()
-        });
+        date = match kind {
+            showtimes_db::m::ProjectType::Series => date.map(|date| {
+                let next = date.to_zoned_datetime(JST_TZ.clone());
+                next.saturating_add(1.weeks()).timestamp()
+            }),
+            // All parts are in the cinema at once
+            showtimes_db::m::ProjectType::Movies => date,
+            _ => None,
+        };
         items.push(ExternalMediaFetchProgressResult {
             number,
             aired_at: date,
@@ -1378,6 +1395,8 @@ fn move_start(progress: &mut [ProjectProgress], start: jiff::Timestamp) {
 
 /// Follow the source of the project, but keep what someone chose or started already
 fn sync_progress(project: &mut Project, source: &[ExternalMediaFetchProgressResult]) {
+    // Someone chose if a movie is worked on in parts
+    let has_fixed_count = matches!(project.kind, showtimes_db::m::ProjectType::Movies);
     for item in source {
         let number = item.number as u64;
         match (project.find_progress_mut(number), item.aired_at) {
@@ -1386,6 +1405,7 @@ fn sync_progress(project: &mut Project, source: &[ExternalMediaFetchProgressResu
                 known.set_scheduled_at(Some(scheduled_at));
             }
             (Some(_), _) => {}
+            (None, _) if has_fixed_count => {}
             (None, Some(scheduled_at)) => {
                 project.add_progress_with_number_and_date(number, scheduled_at);
             }
@@ -1393,7 +1413,8 @@ fn sync_progress(project: &mut Project, source: &[ExternalMediaFetchProgressResu
         }
     }
     project.progress.retain(|item| {
-        item.is_progressing()
+        has_fixed_count
+            || item.is_progressing()
             || item.is_finished()
             || item.scheduled_manually
             || source.iter().any(|e| e.number as u64 == item.number)
@@ -1930,7 +1951,8 @@ mod tests {
     #[test]
     fn a_new_project_has_the_chosen_count() {
         let at = |day: i64| unix_to_timestamp(day * 86_400);
-        let count = |days: &[i64], count, is_weekly| {
+        use showtimes_db::m::ProjectType::{LightNovel, Movies, Series};
+        let count = |days: &[i64], count, kind| {
             let items = days.iter().zip(1..);
             let mut items: Vec<_> = items
                 .map(|(day, number)| ExternalMediaFetchProgressResult {
@@ -1938,15 +1960,18 @@ mod tests {
                     aired_at: Some(at(*day)),
                 })
                 .collect();
-            set_count(&mut items, count, is_weekly);
+            set_count(&mut items, count, kind);
             let items = items.into_iter().map(|item| (item.number, item.aired_at));
             items.collect::<Vec<_>>()
         };
-        assert_eq!(count(&[1, 8, 15], 1, true), [(1, Some(at(1)))]);
+        assert_eq!(count(&[1, 8, 15], 1, Series), [(1, Some(at(1)))]);
         let expected = [(1, Some(at(1))), (2, Some(at(8))), (3, Some(at(15)))];
-        assert_eq!(count(&[1], 3, true), expected);
-        assert_eq!(count(&[1, 8, 15], 3, true), expected);
-        assert_eq!(count(&[1], 2, false), [(1, Some(at(1))), (2, None)]);
+        assert_eq!(count(&[1], 3, Series), expected);
+        assert_eq!(count(&[1, 8, 15], 3, Series), expected);
+        let expected = [(1, Some(at(1))), (2, None)];
+        assert_eq!(count(&[1], 2, LightNovel), expected);
+        let expected = [(1, Some(at(1))), (2, Some(at(1)))];
+        assert_eq!(count(&[1], 2, Movies), expected);
     }
 
     #[test]
@@ -1977,6 +2002,28 @@ mod tests {
             dates.collect::<Vec<_>>(),
             expected.map(|(number, day)| (number, Some(at(day))))
         );
+    }
+
+    #[test]
+    fn a_sync_keeps_the_parts_of_a_movie() {
+        let at = |day: i64| unix_to_timestamp(day * 86_400);
+        let sync = |parts: u64, source: u32| {
+            let kind = showtimes_db::m::ProjectType::Movies;
+            let mut project = Project::new("Movie", kind, ulid_serializer::default()).unwrap();
+            project.progress.clear();
+            for number in 1..=parts {
+                project.add_progress_with_number_and_date(number, at(1));
+            }
+            let source = (1..=source).map(|number| ExternalMediaFetchProgressResult {
+                number,
+                aired_at: Some(at(2)),
+            });
+            sync_progress(&mut project, &source.collect::<Vec<_>>());
+            let items = project.progress.iter();
+            items.map(|p| p.scheduled_at).collect::<Vec<_>>()
+        };
+        assert_eq!(sync(1, 3), [Some(at(2))]);
+        assert_eq!(sync(3, 1), [Some(at(2)), Some(at(1)), Some(at(1))]);
     }
 
     #[test]

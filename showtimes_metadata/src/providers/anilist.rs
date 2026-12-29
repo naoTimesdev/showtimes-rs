@@ -189,6 +189,7 @@ impl AnilistProvider {
                         native
                         english
                     }
+                    synonyms
                     coverImage {
                         medium
                         large
