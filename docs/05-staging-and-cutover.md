@@ -85,6 +85,15 @@ docker compose stop showtimes
 docker compose run --rm -v ./_dumps:/showtimes/_dumps:ro showtimes showtimes import-legacy _dumps/mongo/naotimesdb_dev
 ```
 
+### Making a version
+
+1. CI has to pass on `master`.
+2. Change `version` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and commit both.
+3. `git tag -s v1.2.3 -m v1.2.3`, with the same version, then `git push origin master v1.2.3`. CI publishes the image.
+
+Versions to try on staging end with `-rc.1`, `-rc.2` and so on. Set `SHOWTIMES_IMAGE` to the exact version in
+production, not to `latest`: that one changes with every push.
+
 ### Caddy and Cloudflare
 
 The UI and the API can share one address, then there is only one name and one certificate. `ui_url`, `DOMAIN_URL` and

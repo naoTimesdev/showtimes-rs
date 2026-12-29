@@ -3529,7 +3529,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "showtimes"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "ab_glyph",
  "async-graphql-axum",
@@ -3570,7 +3570,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-db"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -3590,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-derive"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "convert_case",
  "proc-macro2",
@@ -3601,7 +3601,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-events"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -3620,7 +3620,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-fs"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "futures-util",
  "jiff",
@@ -3634,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-gql-common"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-graphql",
  "fastnomicon",
@@ -3650,7 +3650,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-gql-events"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-graphql",
  "serde",
@@ -3662,7 +3662,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-gql-events-models"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-graphql",
  "serde",
@@ -3677,7 +3677,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-gql-models"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-graphql",
  "jiff",
@@ -3696,7 +3696,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-gql-mutations"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-graphql",
  "aws-lc-rs",
@@ -3729,7 +3729,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-gql-queries"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-graphql",
  "showtimes-db",
@@ -3743,7 +3743,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-gql-subscriptions"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-graphql",
  "futures-util",
@@ -3757,7 +3757,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-i18n"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "fluent-templates",
  "showtimes-i18n",
@@ -3765,7 +3765,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-metadata"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "gambaran",
@@ -3781,7 +3781,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-predictor"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "jiff",
  "serde_json",
@@ -3792,7 +3792,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-rss"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "feed-rs",
  "htmd",
@@ -3809,7 +3809,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-session"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -3828,7 +3828,7 @@ dependencies = [
 
 [[package]]
 name = "showtimes-shared"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "serde",
  "tokio",
