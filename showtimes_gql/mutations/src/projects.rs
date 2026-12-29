@@ -1,7 +1,4 @@
-use std::{
-    collections::VecDeque,
-    sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use async_graphql::{
     CustomValidator, Enum, InputObject, MaybeUndefined, Upload, dataloader::DataLoader,
@@ -398,6 +395,18 @@ struct ExternalMediaFetchResult {
     poster_url: Option<String>,
 }
 
+/// The first of the English, romanized and original title, and the others as aliases
+fn pick_title(titles: [Option<String>; 3]) -> Option<(String, Vec<String>)> {
+    let mut found: Vec<String> = Vec::new();
+    for title in titles.into_iter().flatten() {
+        if !title.trim().is_empty() && !found.contains(&title) {
+            found.push(title);
+        }
+    }
+    let mut found = found.into_iter();
+    Some((found.next()?, found.collect()))
+}
+
 fn unix_to_timestamp(unix: i64) -> jiff::Timestamp {
     jiff::Timestamp::from_second(unix).unwrap()
 }
@@ -451,29 +460,18 @@ async fn fetch_metadata_via_anilist(
         ));
     }
 
-    let ani_title = anilist_info.title.clone();
-    let mut rest_titles: VecDeque<String> = VecDeque::new();
-    if let Some(romaji_title) = ani_title.romaji {
-        rest_titles.push_back(romaji_title);
-    }
-    if let Some(eng_title) = ani_title.english {
-        rest_titles.push_back(eng_title);
-    }
-    if let Some(native_title) = ani_title.native {
-        rest_titles.push_back(native_title);
-    }
-
-    // Remove the title from the rest of the titles
-    let first_title = rest_titles.pop_front().ok_or_else(|| {
-        GQLError::new(
-            "No title found from metadata".to_string(),
-            GQLErrorCode::MetadataError,
-        )
-        .extend(|e| {
-            e.set("id", id_fetch);
-            e.set("source", "anilist");
-        })
-    })?;
+    let titles = anilist_info.title.clone();
+    let (title, aliases) =
+        pick_title([titles.english, titles.romaji, titles.native]).ok_or_else(|| {
+            GQLError::new(
+                "No title found from metadata".to_string(),
+                GQLErrorCode::MetadataError,
+            )
+            .extend(|e| {
+                e.set("id", id_fetch);
+                e.set("source", "anilist");
+            })
+        })?;
 
     let mut merged_episodes: Vec<ExternalMediaFetchProgressResult> = vec![];
     let mut current_page = 1;
@@ -657,10 +655,10 @@ async fn fetch_metadata_via_anilist(
     let poster_url = anilist_info.cover_image.get_image();
 
     Ok(ExternalMediaFetchResult {
-        title: first_title,
+        title,
         integrations,
         progress: merged_episodes,
-        aliases: rest_titles.into_iter().collect(),
+        aliases,
         kind: media_kind,
         poster_url,
     })
@@ -706,28 +704,15 @@ async fn fetch_metadata_via_vndb(
         showtimes_db::m::IntegrationType::ProviderVndb,
     )];
 
-    let mut all_titles: Vec<String> = vec![];
-    if let Some(main_title) = vndb_info.get_main_title() {
-        all_titles.push(main_title);
-    }
-    if let Some(eng_title) = vndb_info.get_english_title() {
-        all_titles.push(eng_title);
-    }
-    if let Some(original_title) = vndb_info.get_original_title() {
-        all_titles.push(original_title.title);
-        if let Some(latinized) = original_title.latin {
-            all_titles.push(latinized);
-        }
-    }
-
-    // Deduplicate the titles
-    all_titles.dedup();
-
-    // Convert to VecDeque
-    let mut all_titles: VecDeque<String> = all_titles.into_iter().collect();
-
-    // Remove the title from the rest of the titles
-    let first_title = all_titles.pop_front().ok_or_else(|| {
+    let original = vndb_info.get_original_title();
+    let (title, aliases) = pick_title([
+        vndb_info.get_english_title(),
+        original.as_ref().and_then(|title| title.latin.clone()),
+        original
+            .map(|title| title.title)
+            .or_else(|| vndb_info.get_main_title()),
+    ])
+    .ok_or_else(|| {
         GQLError::new(
             "No title found from metadata".to_string(),
             GQLErrorCode::MetadataError,
@@ -745,13 +730,13 @@ async fn fetch_metadata_via_vndb(
     let poster_url = vndb_info.image.url;
 
     Ok(ExternalMediaFetchResult {
-        title: first_title,
+        title,
         integrations,
         progress: vec![ExternalMediaFetchProgressResult {
             number: 1,
             aired_at,
         }],
-        aliases: all_titles.into_iter().collect(),
+        aliases,
         kind: showtimes_db::m::ProjectType::VisualNovel,
         poster_url: Some(poster_url),
     })
@@ -792,26 +777,22 @@ async fn fetch_metadata_via_tmdb(
         showtimes_db::m::IntegrationType::ProviderTmdb,
     )];
 
-    let mut all_titles: VecDeque<String> = VecDeque::new();
-
-    if let Some(title) = tmdb_info.title.clone() {
-        all_titles.push_back(title);
-    }
-    if let Some(orig_title) = tmdb_info.original_title.clone() {
-        all_titles.push_back(orig_title);
-    }
-
     let poster_url = tmdb_info.poster_url();
 
-    // Remove the title from the rest of the titles
-    let first_title = all_titles.pop_front().ok_or_else(|| {
+    // The first one is in English, and TMDb has no romanized titles
+    let (title, aliases) = pick_title([
+        tmdb_info.title.clone(),
+        None,
+        tmdb_info.original_title.clone(),
+    ])
+    .ok_or_else(|| {
         GQLError::new(
             "No title found from metadata".to_string(),
             GQLErrorCode::MetadataError,
         )
         .extend(|e| {
             e.set("id", input_id);
-            e.set("source", "vndb");
+            e.set("source", "tmdb");
         })
     })?;
 
@@ -820,13 +801,13 @@ async fn fetch_metadata_via_tmdb(
         .and_then(|d| fuzzy_yyyy_mm_dd_to_timestamp(&d));
 
     Ok(ExternalMediaFetchResult {
-        title: first_title,
+        title,
         integrations,
         progress: vec![ExternalMediaFetchProgressResult {
             number: 1,
             aired_at,
         }],
-        aliases: all_titles.into_iter().collect(),
+        aliases,
         kind: showtimes_db::m::ProjectType::Movies,
         poster_url,
     })
@@ -1908,6 +1889,21 @@ pub async fn mutate_projects_progress_remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_titles_come_first() {
+        let pick = |titles: [&str; 3]| pick_title(titles.map(|t| Some(t.to_string())));
+        let expected = ("English".to_string(), vec!["Romaji".into(), "原題".into()]);
+        assert_eq!(pick(["English", "Romaji", "原題"]), Some(expected));
+        // Without one, and the same title twice
+        let expected = ("Romaji".to_string(), vec!["原題".to_string()]);
+        assert_eq!(pick(["", "Romaji", "原題"]), Some(expected));
+        assert_eq!(
+            pick(["Same", "Same", "Same"]),
+            Some(("Same".into(), vec![]))
+        );
+        assert_eq!(pick_title([None, None, None]), None);
+    }
 
     #[test]
     fn a_sync_keeps_what_someone_chose() {

@@ -135,6 +135,9 @@ The rules are in [09](09-accounts-and-login.md).
 - `createSession` needs an admin or the master key.
 - `updateProject` fails with `3007` when it adds a role that exists already.
 - `createProject` takes the ID of VNDB with or without the `v`.
+- New projects have the English title of AniList, TMDb or VNDB, without one the romanized title, and then the original.
+  The others are aliases. `search` uses the same order, unless `preferTitle` says something else. Projects that exist
+  already keep their title.
 - `createServer` has no `owners` input anymore. The owner is whoever makes the request. With the master key and without
   `X-Orchestrator`, `owner` says who it is.
 - `DISCORD_GUILD` can only be added to a server by the owner of that Discord server, and every Discord server has one

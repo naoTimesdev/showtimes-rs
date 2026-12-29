@@ -20,7 +20,7 @@ type VNDBProviderShared = Arc<VndbProvider>;
 #[derive(Enum, Debug, Copy, Clone, Eq, PartialEq, Default)]
 #[graphql(rename_items = "SCREAMING_SNAKE_CASE")]
 pub enum ExternalSearchTitlePrefer {
-    /// Use the english title
+    /// Use the english title, then the romanized one, then the native one
     #[default]
     English,
     /// Use the native title
@@ -215,8 +215,8 @@ fn get_title(
 ) -> Option<String> {
     match prefer {
         ExternalSearchTitlePrefer::English => english
-            .or_else(|| native.clone())
-            .or_else(|| romaji.clone()),
+            .or_else(|| romaji.clone())
+            .or_else(|| native.clone()),
         ExternalSearchTitlePrefer::Native => native
             .or_else(|| english.clone())
             .or_else(|| romaji.clone()),
