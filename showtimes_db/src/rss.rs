@@ -24,6 +24,7 @@ impl FromRow<'_, PgRow> for RSSFeed {
             display: row.json("display")?,
             last_mod: row.try_get("last_mod")?,
             etag: row.try_get("etag")?,
+            failures: row.try_get("failures")?,
             creator: row.ulid("server_id")?,
             created: row.timestamp("created")?,
             updated: row.timestamp("updated")?,
@@ -90,14 +91,15 @@ pub async fn save(db: &mut PgConnection, feed: &mut RSSFeed) -> sqlx::Result<()>
     let id = ulid_to_uuid(feed.id);
     sqlx::query(
         "INSERT INTO rss_feeds (
-            id, server_id, url, enabled, display, last_mod, etag, created, updated
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            id, server_id, url, enabled, display, last_mod, etag, failures, created, updated
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         ON CONFLICT (id) DO UPDATE SET
             url = excluded.url,
             enabled = excluded.enabled,
             display = excluded.display,
             last_mod = excluded.last_mod,
             etag = excluded.etag,
+            failures = excluded.failures,
             updated = excluded.updated",
     )
     .bind(id)
@@ -107,6 +109,7 @@ pub async fn save(db: &mut PgConnection, feed: &mut RSSFeed) -> sqlx::Result<()>
     .bind(Json(&feed.display))
     .bind(&feed.last_mod)
     .bind(&feed.etag)
+    .bind(feed.failures)
     .bind(jiff_sqlx::Timestamp::from(feed.created))
     .bind(jiff_sqlx::Timestamp::from(feed.updated))
     .execute(&mut *db)
@@ -126,6 +129,35 @@ pub async fn set_fetched(
         .bind(ulid_to_uuid(id))
         .bind(last_mod)
         .bind(etag)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Count a failed fetch, and disable the feed once there are `limit` in a row.
+///
+/// Returns if that happened. Nothing is counted if someone changed the address in the meantime.
+pub async fn add_failure(
+    db: impl PgExecutor<'_>,
+    feed: &RSSFeed,
+    limit: i32,
+) -> sqlx::Result<bool> {
+    let enabled: Option<bool> = sqlx::query_scalar(
+        "UPDATE rss_feeds SET failures = failures + 1, enabled = failures + 1 < $3
+        WHERE id = $1 AND url = $2 AND enabled RETURNING enabled",
+    )
+    .bind(ulid_to_uuid(feed.id))
+    .bind(feed.url.as_str())
+    .bind(limit)
+    .fetch_optional(db)
+    .await?;
+    Ok(enabled == Some(false))
+}
+
+/// Forget the failed fetches, because it works again
+pub async fn clear_failures(db: impl PgExecutor<'_>, id: Ulid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE rss_feeds SET failures = 0 WHERE id = $1")
+        .bind(ulid_to_uuid(id))
         .execute(db)
         .await?;
     Ok(())

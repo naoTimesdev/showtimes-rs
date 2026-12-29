@@ -98,20 +98,34 @@ pub async fn watch_predictor(
 /// How many feeds are fetched at the same time
 const CONCURRENT_FEEDS: usize = 16;
 
+/// A feed that only failed for this long is disabled. Sites are often back after a few hours.
+const GIVE_UP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Fetch the feeds over and over, until the task is stopped
 pub async fn run_rss(state: SharedShowtimesState, is_premium: bool, every: Duration) {
     let mut timer = tokio::time::interval(every);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // Counted instead of timed, the time that the server was off says nothing about a feed
+    let max_failures = max_failures(every);
 
     loop {
         timer.tick().await;
-        if let Err(err) = fetch_feeds(&state, is_premium).await {
+        if let Err(err) = fetch_feeds(&state, is_premium, max_failures).await {
             tracing::error!("Failed to get the RSS feeds (is_premium? {is_premium}): {err}");
         }
     }
 }
 
-async fn fetch_feeds(state: &ShowtimesState, is_premium: bool) -> color_eyre::Result<()> {
+fn max_failures(every: Duration) -> i32 {
+    let fetches = GIVE_UP_AFTER.as_secs() / every.as_secs().max(1);
+    i32::try_from(fetches).unwrap_or(i32::MAX).max(10)
+}
+
+async fn fetch_feeds(
+    state: &ShowtimesState,
+    is_premium: bool,
+    max_failures: i32,
+) -> color_eyre::Result<()> {
     let limit = if is_premium {
         state.config.rss.premium_limit.unwrap_or(5)
     } else {
@@ -122,7 +136,7 @@ async fn fetch_feeds(state: &ShowtimesState, is_premium: bool) -> color_eyre::Re
     tracing::debug!("Fetching {} RSS feeds", feeds.len());
     stream::iter(feeds)
         .for_each_concurrent(CONCURRENT_FEEDS, |feed| async move {
-            if let Err(err) = fetch_feed(state, &feed).await {
+            if let Err(err) = fetch_feed(state, &feed, max_failures).await {
                 tracing::error!("Error processing RSS feed `{}`: {err}", feed.url);
             }
         })
@@ -131,7 +145,11 @@ async fn fetch_feeds(state: &ShowtimesState, is_premium: bool) -> color_eyre::Re
     Ok(())
 }
 
-async fn fetch_feed(state: &ShowtimesState, feed: &RSSFeed) -> color_eyre::Result<()> {
+async fn fetch_feed(
+    state: &ShowtimesState,
+    feed: &RSSFeed,
+    max_failures: i32,
+) -> color_eyre::Result<()> {
     let is_known = state.rss_manager.has_feed(feed.id).await?;
 
     let mut headers = HeaderMap::new();
@@ -144,7 +162,22 @@ async fn fetch_feed(state: &ShowtimesState, feed: &RSSFeed) -> color_eyre::Resul
         }
     }
 
-    let Some(parsed) = showtimes_rss::parse_feed(feed.url.as_str(), Some(headers)).await? else {
+    let parsed = match showtimes_rss::parse_feed(feed.url.as_str(), Some(headers)).await {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            if rss::add_failure(&state.db, feed, max_failures).await? {
+                tracing::warn!(
+                    "RSS feed `{}` failed {max_failures} times in a row, it is disabled now",
+                    feed.url
+                );
+            }
+            return Err(err.into());
+        }
+    };
+    if feed.failures > 0 {
+        rss::clear_failures(&state.db, feed.id).await?;
+    }
+    let Some(parsed) = parsed else {
         return Ok(());
     };
 
@@ -181,4 +214,17 @@ async fn fetch_feed(state: &ShowtimesState, feed: &RSSFeed) -> color_eyre::Resul
     .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feeds_are_given_up_after_a_day() {
+        assert_eq!(max_failures(Duration::from_secs(300)), 288);
+        assert_eq!(max_failures(Duration::from_secs(120)), 720);
+        // Never after only a few
+        assert_eq!(max_failures(Duration::from_secs(7 * 24 * 60 * 60)), 10);
+    }
 }

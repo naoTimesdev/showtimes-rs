@@ -183,5 +183,7 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
   `sibling_role_med` unseen-role fallback), wired live DB features (`prev_lag_hours`, `prev_med_3_hours`,
   `time_since_last_role_h`, `server_workload`), added admin-only `predictorInfo`, and documented systemd timer / Docker
   cron setup in [10](10-predictor.md).
+- An RSS feed that only failed for a day, like with a 404, is disabled and not fetched anymore
+  (`0003_rss_failures.sql`). It is enabled again with a working address, or by hand.
 - Added admin-only `serverInfo` query (`version`, `commit`, `startedAt`) so the dashboard can show version info and
   live uptime.

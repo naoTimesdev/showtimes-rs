@@ -121,6 +121,8 @@ pub struct RSSFeed {
     pub last_mod: Option<String>,
     /// Last E-Tag of the RSS feed
     pub etag: Option<String>,
+    /// How often fetching it failed in a row. One that failed too often is disabled.
+    pub failures: i32,
     /// The feed creator (server ID)
     pub creator: showtimes_shared::ulid::Ulid,
     pub created: jiff::Timestamp,
@@ -139,6 +141,7 @@ impl RSSFeed {
             display: RSSFeedDisplay::default(),
             last_mod: None,
             etag: None,
+            failures: 0,
             creator,
             created: cur_time,
             updated: cur_time,

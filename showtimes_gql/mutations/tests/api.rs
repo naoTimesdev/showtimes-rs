@@ -834,6 +834,70 @@ async fn premium_decides_how_many_feeds_are_enabled(db: DatabaseShared) {
     assert_eq!(log, expected.map(|seconds| (admin.clone(), seconds)));
 }
 
+/// The address of a feed that works, on this machine
+async fn working_feed() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let _ = stream.read(&mut [0; 1024]).await;
+            let feed = r#"<rss version="2.0"><channel><title>A</title></channel></rss>"#;
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{feed}",
+                feed.len()
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    format!("http://127.0.0.1:{port}/rss")
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_feed_that_was_given_up_can_be_fixed(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let working = working_feed().await;
+
+    // Returns if it is enabled after the change, and how many failures are left
+    let update = async |failures: i32, others: usize, input: String| {
+        sqlx::query("DELETE FROM rss_feeds")
+            .execute(&api.db)
+            .await
+            .unwrap();
+        let mut conn = api.db.acquire().await.unwrap();
+        for number in 0..others {
+            let url = format!("https://example.com/{number}").parse().unwrap();
+            let mut other = RSSFeed::new(url, server.id);
+            rss::save(&mut conn, &mut other).await.unwrap();
+        }
+        let mut feed = RSSFeed::new("https://example.com/gone".parse().unwrap(), server.id);
+        feed.enabled = false;
+        feed.failures = failures;
+        rss::save(&mut conn, &mut feed).await.unwrap();
+
+        let query = format!(
+            r#"mutation {{ updateRssFeed(id: "{}", input: {{ {input} }}) {{ id }} }}"#,
+            feed.id
+        );
+        api.run(&owner, &query).await.unwrap();
+        let feed = rss::find_by_ids(&api.db, &[feed.id]).await.unwrap();
+        (feed[0].enabled, feed[0].failures)
+    };
+    let new_url = format!(r#"url: "{working}""#);
+
+    assert_eq!(update(9, 0, new_url.clone()).await, (true, 0));
+    assert_eq!(update(9, 0, "enable: true".to_string()).await, (true, 0));
+    // Other changes do not fix it
+    let message = r#"display: { message: "A" }"#.to_string();
+    assert_eq!(update(9, 0, message).await, (false, 9));
+    // Someone disabled this one on purpose
+    assert_eq!(update(0, 0, new_url.clone()).await, (false, 0));
+    // The limit still counts
+    assert_eq!(update(9, 2, new_url).await, (false, 0));
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn staff_can_only_do_their_own_part(db: DatabaseShared) {
     let api = Api::new(db);

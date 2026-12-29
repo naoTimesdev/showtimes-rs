@@ -122,6 +122,8 @@ The rules are in [09](09-accounts-and-login.md).
 - Updating or removing an integration that does not exist is an error.
 - Accepting an invite for a project that already is in a collaboration is an error.
 - The limit of enabled feeds for each server now works, and `previewRssFeed` needs access to the server.
+- `enabled` of a feed turns `false` by itself once every fetch failed for a day. `updateRssFeed` with `enable: true` tries
+  again, and a working `url` enables it too if the server has a place left.
 - `previewRssFeed` gets the feed if the server has not seen a new post yet, previews the saved display without an
   `input`, and lists what templates can use in `fields`. `previewRssUrl` does the same for an address that is not added
   yet.

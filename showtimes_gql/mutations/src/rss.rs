@@ -381,15 +381,21 @@ pub async fn mutate_rss_feed_update(
             .into();
         }
         feed.enabled = enable;
+        feed.failures = 0;
     }
 
-    if let Some(url) = new_url
-        && url != feed.url
-    {
-        feed.url = url;
-        // These belong to the old address
-        feed.last_mod = None;
-        feed.etag = None;
+    if let Some(url) = new_url {
+        // It was given up after too many failures, and this address was just fetched
+        if !feed.enabled && feed.failures > 0 {
+            feed.enabled = feeds.iter().filter(|f| f.enabled).count() < limit.limit;
+        }
+        feed.failures = 0;
+        if url != feed.url {
+            feed.url = url;
+            // These belong to the old address
+            feed.last_mod = None;
+            feed.etag = None;
+        }
     }
 
     if let Some(display) = &input.display {

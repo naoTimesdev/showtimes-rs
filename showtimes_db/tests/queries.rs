@@ -730,6 +730,33 @@ async fn active_feeds_depend_on_premium(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn feeds_that_keep_failing_are_disabled(db: DatabaseShared) {
+    let owner = server(&db, "owner", vec![]).await;
+    let mut feed = RSSFeed::new("https://example.com/1".parse().unwrap(), owner.id);
+    let mut conn = db.acquire().await.unwrap();
+    rss::save(&mut conn, &mut feed).await.unwrap();
+    let fail = async |feed: &RSSFeed| rss::add_failure(&db, feed, 2).await.unwrap();
+
+    // Only failures in a row count
+    assert!(!fail(&feed).await);
+    rss::clear_failures(&db, feed.id).await.unwrap();
+    assert!(!fail(&feed).await);
+
+    // A fetch of the old address says nothing about the new one
+    let mut moved = feed.clone();
+    moved.url = "https://example.com/2".parse().unwrap();
+    assert!(!fail(&moved).await);
+    assert_eq!(rss::find_active(&db, false, 5).await.unwrap().len(), 1);
+
+    assert!(fail(&feed).await);
+    assert!(rss::find_active(&db, false, 5).await.unwrap().is_empty());
+    let feed = rss::find_by_ids(&db, &[feed.id]).await.unwrap().remove(0);
+    assert_eq!((feed.enabled, feed.failures), (false, 2));
+    // Told only once
+    assert!(!fail(&feed).await);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn invites_are_found_from_both_sides(db: DatabaseShared) {
     let first = server(&db, "first", vec![]).await;
     let second = server(&db, "second", vec![]).await;
