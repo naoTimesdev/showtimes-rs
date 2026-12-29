@@ -2,9 +2,13 @@
 
 use async_graphql::{ComplexObject, Enum, Object, SimpleObject, dataloader::DataLoader};
 use errors::GQLError;
+use showtimes_db::{
+    DatabaseShared,
+    projects::{ItemFilter, ProjectFilter, ProjectTodo, list_items},
+};
 use showtimes_derive::EnumName;
 use showtimes_gql_common::data_loader::{
-    ServerDataLoader, ServerSyncIds, ServerSyncLoader, UserDataLoader,
+    ProjectDataLoader, ServerDataLoader, ServerSyncIds, ServerSyncLoader, UserDataLoader,
 };
 use showtimes_gql_common::*;
 
@@ -78,6 +82,20 @@ pub enum ProjectTodoGQL {
     Mine,
     /// Every role is done, so it can be released
     Release,
+    /// It was scheduled more than 3 days ago, nothing in the project changed for 2 weeks, or there
+    /// is a role that nobody does
+    Stuck,
+}
+
+impl ProjectTodoGQL {
+    /// The same for the database, when `user` asks
+    pub fn into_filter(self, user: showtimes_shared::ulid::Ulid) -> ProjectTodo {
+        match self {
+            Self::Mine => ProjectTodo::By(user),
+            Self::Release => ProjectTodo::Release,
+            Self::Stuck => ProjectTodo::Stuck,
+        }
+    }
 }
 
 /// Status of the active release-time prediction model
@@ -214,19 +232,43 @@ impl Ord for RoleGQL {
 
 /// The status of a progress item for a role on the project
 #[derive(SimpleObject, Clone)]
-#[graphql(name = "RoleStatusGQL")]
+#[graphql(name = "RoleStatusGQL", complex)]
 pub struct RoleStatusGQL {
     /// The role information
     role: RoleGQL,
     /// The status of the role
     finished: bool,
+    #[graphql(skip)]
+    substitute_id: Option<showtimes_shared::ulid::Ulid>,
+}
+
+#[ComplexObject]
+impl RoleStatusGQL {
+    /// Someone else who does it only in this item, `null` if it is who has the role in the project
+    async fn substitute(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<UserGQL>> {
+        load_staff(ctx, self.substitute_id).await
+    }
+}
+
+async fn load_staff(
+    ctx: &async_graphql::Context<'_>,
+    id: Option<showtimes_shared::ulid::Ulid>,
+) -> async_graphql::Result<Option<UserGQL>> {
+    let Some(id) = id else { return Ok(None) };
+    let loader = ctx.data_unchecked::<DataLoader<UserDataLoader>>();
+    let user = loader.load_one(id).await?;
+    Ok(user.map(|user| UserGQL::from(user).with_disable_server_fetch()))
 }
 
 impl RoleStatusGQL {
-    fn with_role(role: &showtimes_db::m::Role, finished: bool) -> Self {
+    fn with_role(role: &showtimes_db::m::Role, status: &showtimes_db::m::RoleStatus) -> Self {
         RoleStatusGQL {
             role: role.into(),
-            finished,
+            finished: status.finished(),
+            substitute_id: status.substitute,
         }
     }
 }
@@ -255,20 +297,7 @@ impl RoleAssigneeGQL {
         &self,
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<Option<UserGQL>> {
-        match self.user {
-            None => Ok(None),
-            Some(user) => {
-                let loader = ctx.data_unchecked::<DataLoader<UserDataLoader>>();
-
-                match loader.load_one(user).await? {
-                    Some(user) => {
-                        let user_map: UserGQL = user.into();
-                        Ok(Some(user_map.with_disable_server_fetch()))
-                    }
-                    None => Ok(None),
-                }
-            }
-        }
+        load_staff(ctx, self.user).await
     }
 }
 
@@ -294,6 +323,59 @@ pub struct ProjectProgressGQL {
     title: Option<String>,
     /// Where the release can be found.
     release_url: Option<String>,
+}
+
+/// A progress item together with its project
+#[derive(SimpleObject)]
+#[graphql(name = "ProjectItemGQL")]
+pub struct ProjectItemGQL {
+    /// The project that it belongs to
+    project: ProjectGQL,
+    /// The item
+    progress: ProjectProgressGQL,
+}
+
+/// Progress items of many projects
+#[derive(SimpleObject)]
+#[graphql(name = "ProjectItemsGQL")]
+pub struct ProjectItemsGQL {
+    /// The oldest first, and those without a date last
+    nodes: Vec<ProjectItemGQL>,
+    /// How many there are, also more than the limit
+    total: u64,
+}
+
+impl ProjectItemsGQL {
+    /// Query items, `projects` must already limit this to what the user may see
+    pub async fn query(
+        ctx: &async_graphql::Context<'_>,
+        projects: &ProjectFilter,
+        items: &ItemFilter,
+        limit: u32,
+    ) -> async_graphql::Result<Self> {
+        let db = ctx.data_unchecked::<DatabaseShared>();
+        let (found, total) = list_items(db, projects, items, limit)
+            .await
+            .db_error(GQLErrorCode::ProjectRequestFails)?;
+        let loader = ctx.data_unchecked::<DataLoader<ProjectDataLoader>>();
+        let projects = loader.load_many(found.iter().map(|(id, _)| *id)).await?;
+
+        let mut nodes = Vec::with_capacity(found.len());
+        for (id, number) in found {
+            // One that was deleted just now is left out
+            let Some(project) = projects.get(&id) else {
+                continue;
+            };
+            let Some(item) = project.find_progress(number) else {
+                continue;
+            };
+            nodes.push(ProjectItemGQL {
+                project: ProjectGQL::from(project),
+                progress: ProjectProgressGQL::from_db(item.clone(), project.roles.clone())?,
+            });
+        }
+        Ok(Self { nodes, total })
+    }
 }
 
 /// The project information
@@ -550,19 +632,20 @@ impl ProjectGQL {
         let server_id = self.creator.to_string();
         let kind = project_type_key(self.kind);
 
-        let user_by_role: std::collections::HashMap<&str, String> = self
-            .assignees
-            .iter()
-            .filter_map(|a| Some((a.key(), a.actor()?.to_string())))
-            .collect();
-        let remaining_roles: Vec<(&str, Option<&str>)> = item
+        let remaining: Vec<(&str, Option<String>)> = item
             .statuses
             .iter()
             .filter(|s| !s.finished())
             .map(|s| {
-                let uid = user_by_role.get(s.key()).map(String::as_str);
-                (s.key(), uid)
+                let mut assignees = self.assignees.iter();
+                let assignee = assignees.find(|a| a.key() == s.key());
+                let user = s.substitute.or_else(|| assignee?.actor());
+                (s.key(), user.map(|id| id.to_string()))
             })
+            .collect();
+        let remaining_roles: Vec<(&str, Option<&str>)> = remaining
+            .iter()
+            .map(|(key, user)| (*key, user.as_deref()))
             .collect();
         let total_roles = item.statuses.len().max(1);
         let remaining_ratio = remaining_roles.len() as f64 / total_roles as f64;
@@ -706,7 +789,7 @@ impl ProjectProgressGQL {
         // XXX: Since `.try_collect()` is still nightly only :pensive:
         for status in &progress.statuses {
             let role = get_role(&roles, status.key())?;
-            statuses.push(RoleStatusGQL::with_role(role, status.finished()));
+            statuses.push(RoleStatusGQL::with_role(role, status));
         }
 
         statuses.sort_by(|a, b| a.role.cmp(&b.role));

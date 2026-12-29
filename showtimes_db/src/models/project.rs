@@ -309,6 +309,9 @@ impl Role {
 pub struct RoleStatus {
     key: String,
     finished: bool,
+    /// Someone else who does it only here, instead of who has the role in the project
+    #[serde(default, with = "showtimes_shared::ulid_opt_serializer")]
+    pub substitute: Option<showtimes_shared::ulid::Ulid>,
 }
 
 impl RoleStatus {
@@ -317,7 +320,11 @@ impl RoleStatus {
         let key: String = key.into();
         validate_key(&key)?;
 
-        Ok(RoleStatus { key, finished })
+        Ok(RoleStatus {
+            key,
+            finished,
+            substitute: None,
+        })
     }
 
     /// Getter for the key
@@ -343,7 +350,9 @@ impl RoleStatus {
 
 impl PartialEq for RoleStatus {
     fn eq(&self, other: &Self) -> bool {
-        self.key() == other.key() && self.finished() == other.finished()
+        self.key() == other.key()
+            && self.finished() == other.finished()
+            && self.substitute == other.substitute
     }
 }
 
@@ -354,6 +363,7 @@ impl From<Role> for RoleStatus {
         RoleStatus {
             key: role.key().to_string(),
             finished: false,
+            substitute: None,
         }
     }
 }
@@ -363,6 +373,7 @@ impl From<&Role> for RoleStatus {
         RoleStatus {
             key: role.key().to_string(),
             finished: false,
+            substitute: None,
         }
     }
 }
@@ -907,6 +918,13 @@ impl Project {
 
         // Compare inner roles
         roles == other_roles
+    }
+
+    /// Who does a role in this item: the substitute, or who has it in the project
+    pub fn who_does(&self, status: &RoleStatus) -> Option<showtimes_shared::ulid::Ulid> {
+        let mut assignees = self.assignees.iter();
+        let assignee = assignees.find(|assignee| assignee.key() == status.key());
+        status.substitute.or_else(|| assignee?.actor())
     }
 
     /// Compare assignees list with other project assignees.

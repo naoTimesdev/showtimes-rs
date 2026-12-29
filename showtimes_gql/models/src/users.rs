@@ -156,6 +156,22 @@ impl UserGQL {
         Ok(Some(passkeys.into_iter().map(PasskeyGQL::from).collect()))
     }
 
+    /// If there is an address for a calendar app, this will be `null` if you're not *this* user.
+    #[graphql(name = "hasCalendar")]
+    async fn has_calendar(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<bool>> {
+        if !self.is_private_visible() {
+            return Ok(None);
+        }
+        let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
+        let exists = showtimes_db::calendars::exists(db, self.id)
+            .await
+            .db_error(GQLErrorCode::UserRequestFails)?;
+        Ok(Some(exists))
+    }
+
     /// The user's avatar
     async fn avatar(&self) -> Option<ImageMetadataGQL> {
         self.avatar.clone().map(|a| a.into())

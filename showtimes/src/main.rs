@@ -305,6 +305,8 @@ async fn main() -> color_eyre::Result<()> {
             get(routes::oauth2::oauth2_discord_authorize),
         )
         .layer(TraceLayer::new_for_http())
+        // After the layer above, so that the key in the address is not in the logs
+        .route("/calendar/{file}", get(routes::calendar::user_calendar))
         .layer(
             CorsLayer::new()
                 .allow_origin(ui_origin)

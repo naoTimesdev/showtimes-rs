@@ -210,4 +210,9 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
 - Admins can see when someone used Showtimes the last time (`0006_user_activity.sql`), about a day exact. It also counts
   if they used the bot. They can see everything about one user on a page: servers, roles and event log. They can delete
   everyone at once who never logged in and is in no server or project, but not those who were added in the last day.
+- Someone else can do a role in only one episode (`0007_substitutes.sql`). There they can do the same as who has the
+  role in the project, and they can see the project. The list of staff does not change.
+- The API can list episodes of every project at once: what someone still has to do, what is stuck, or a range of dates.
+- Everyone can create an address for a calendar app (`0008_calendars.sql`). It has its own key, because those cannot
+  log in. The key is not in the logs of the API, but it can be in those of a reverse proxy.
 - Events remember if they came through a service with the master key, like the bot, or directly from someone.

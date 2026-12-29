@@ -133,7 +133,8 @@ impl UserFilter {
             query.push(
                 " AND NOT t.registered AND t.kind = 'user' AND t.created < now() - interval '1 day'
                 AND NOT EXISTS (SELECT 1 FROM server_members m WHERE m.user_id = t.id)
-                AND NOT EXISTS (SELECT 1 FROM project_roles r WHERE r.assignee_id = t.id)",
+                AND NOT EXISTS (SELECT 1 FROM project_roles r WHERE r.assignee_id = t.id)
+                AND NOT EXISTS (SELECT 1 FROM project_progress_statuses s WHERE s.substitute_id = t.id)",
             );
         }
     }
@@ -196,7 +197,10 @@ pub async fn set_active(db: impl PgExecutor<'_>, user: &User) -> sqlx::Result<()
 pub async fn count_work(db: impl PgExecutor<'_>, id: Ulid) -> sqlx::Result<(u64, u64)> {
     let (servers, projects): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM server_members WHERE user_id = $1),
-            (SELECT count(DISTINCT project_id) FROM project_roles WHERE assignee_id = $1)",
+            (SELECT count(*) FROM (
+                SELECT project_id FROM project_roles WHERE assignee_id = $1
+                UNION SELECT project_id FROM project_progress_statuses WHERE substitute_id = $1
+            ) work)",
     )
     .bind(ulid_to_uuid(id))
     .fetch_one(db)
@@ -244,6 +248,11 @@ pub async fn find_by_server(db: impl PgExecutor<'_>, server: Ulid) -> sqlx::Resu
         .push(
             " UNION SELECT r.assignee_id FROM project_roles r
             JOIN projects p ON p.id = r.project_id WHERE p.server_id = ",
+        )
+        .push_bind(server)
+        .push(
+            " UNION SELECT s.substitute_id FROM project_progress_statuses s
+            JOIN projects p ON p.id = s.project_id WHERE s.substitute_id IS NOT NULL AND p.server_id = ",
         )
         .push_bind(server)
         .push(") ORDER BY lower(t.username), t.id")
@@ -412,7 +421,8 @@ pub async fn merge(db: &mut PgConnection, keep: Ulid, gone: Ulid) -> sqlx::Resul
     // Someone who changes these at the same time would save the old members or roles again
     for table in [
         "servers t WHERE EXISTS (SELECT 1 FROM server_members m WHERE m.server_id = t.id AND m.user_id = $1)",
-        "projects t WHERE EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = $1)",
+        "projects t WHERE EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = $1)
+            OR EXISTS (SELECT 1 FROM project_progress_statuses s WHERE s.project_id = t.id AND s.substitute_id = $1)",
     ] {
         QueryBuilder::<Postgres>::new("SELECT 1 FROM ")
             .push(table)
@@ -448,6 +458,11 @@ pub async fn merge(db: &mut PgConnection, keep: Ulid, gone: Ulid) -> sqlx::Resul
     .execute(&mut *db)
     .await?;
     sqlx::query("UPDATE project_roles SET assignee_id = $1 WHERE assignee_id = $2")
+        .bind(keep)
+        .bind(gone)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("UPDATE project_progress_statuses SET substitute_id = $1 WHERE substitute_id = $2")
         .bind(keep)
         .bind(gone)
         .execute(&mut *db)

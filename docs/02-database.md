@@ -36,6 +36,7 @@ The schema is in `showtimes_db/migrations/`, with comments. The server applies m
 | Discord access and refresh tokens | `users` | Encrypted, AES-256-GCM |
 | Passwords | `users.password_hash` | Argon2id hash |
 | API keys | `user_api_keys.key_hash` | HMAC-SHA-384 hash |
+| Addresses of calendars | `user_calendars.key_hash` | The same hash as for API keys |
 | Passkeys | `user_passkeys` | As they are: public keys are not secret |
 | Session and refresh tokens | Valkey, `showtimes:session:hashed`, `…:refresh:hashed` | SHA-256 hash |
 | Tokens that work once: emails, merging, passkeys | Valkey, `showtimes:token:*` | SHA-256 hash |

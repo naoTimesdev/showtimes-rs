@@ -116,7 +116,7 @@ panel.example.com {
 		resolvers 1.1.1.1
 	}
 
-	@api path /graphql /graphql/* /_/* /images/* /invalids/* /oauth2/*
+	@api path /graphql /graphql/* /_/* /calendar/* /images/* /invalids/* /oauth2/*
 	reverse_proxy @api 127.0.0.1:5560 {
 		header_up X-Forwarded-For {client_ip}
 	}

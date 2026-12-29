@@ -8,7 +8,7 @@ use async_graphql::{Context, Object, dataloader::DataLoader};
 use showtimes_db::{
     DatabaseShared,
     m::{APIKeyCapability, IntegrationId, UserKind},
-    projects::{ProjectFilter, ProjectTodo},
+    projects::{ItemFilter, ProjectFilter},
     servers::ServerFilter,
     users::UserFilter,
 };
@@ -24,7 +24,7 @@ use showtimes_gql_events_models::{log::EventLogPaginatedGQL, prelude::EventKindG
 use showtimes_gql_models::{
     common::PaginatedGQL,
     news::NewsGQL,
-    projects::{PredictorInfoGQL, ProjectGQL, ProjectStatusGQL, ProjectTodoGQL},
+    projects::{PredictorInfoGQL, ProjectGQL, ProjectItemsGQL, ProjectStatusGQL, ProjectTodoGQL},
     search::QuerySearchRoot,
     servers::{DiscordGuildGQL, ServerGQL, ServerPreviewGQL},
     stats::{StatsGQL, StatsProjectsGQL},
@@ -177,10 +177,7 @@ impl QueryRoot {
             search,
             status: status.map(Into::into),
             staff: staff.map(|id| *id),
-            todo: todo.map(|todo| match todo {
-                ProjectTodoGQL::Mine => ProjectTodo::By(user.id),
-                ProjectTodoGQL::Release => ProjectTodo::Release,
-            }),
+            todo: todo.map(|todo| todo.into_filter(user.id)),
         };
         let mut page = sort.unwrap_or_default().into_page(cursor, per_page);
         if unpaged && !is_user {
@@ -235,6 +232,56 @@ impl QueryRoot {
         let page = sort.unwrap_or_default().into_page(cursor, per_page);
 
         PaginatedGQL::users(ctx, &filter, &page).await
+    }
+
+    /// Progress items of every active project that you can see, the oldest first
+    #[graphql(
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::QueryProjects))"
+    )]
+    #[allow(clippy::too_many_arguments)]
+    async fn episodes(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(name = "serverIds", desc = "Limit projects to specific server IDs")]
+        server_ids: Option<Vec<showtimes_gql_common::UlidGQL>>,
+        #[graphql(desc = "Only those where this still has to be done")] todo: Option<
+            ProjectTodoGQL,
+        >,
+        #[graphql(desc = "Only those that are released, or only those that are not")]
+        released: Option<bool>,
+        #[graphql(desc = "Only those that are scheduled at this time or later")] from: Option<
+            showtimes_gql_common::DateTimeGQL,
+        >,
+        #[graphql(desc = "Only those that are scheduled before this time")] until: Option<
+            showtimes_gql_common::DateTimeGQL,
+        >,
+        #[graphql(
+            desc = "Also those without a date, when there is a `from` or `until`",
+            default
+        )]
+        unscheduled: bool,
+        #[graphql(
+            desc = "The number of items to return",
+            default = 100,
+            validator(minimum = 1, maximum = 500)
+        )]
+        limit: u32,
+    ) -> async_graphql::Result<ProjectItemsGQL> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+        let projects = ProjectFilter {
+            servers: server_ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
+            member: (user.kind == UserKind::User).then_some(user.id),
+            status: Some(showtimes_db::m::ProjectStatus::Active),
+            ..Default::default()
+        };
+        let items = ItemFilter {
+            todo: todo.map(|todo| todo.into_filter(user.id)),
+            released,
+            from: from.map(|date| *date),
+            until: until.map(|date| *date),
+            unscheduled,
+        };
+        ProjectItemsGQL::query(ctx, &projects, &items, limit).await
     }
 
     /// Get server statistics

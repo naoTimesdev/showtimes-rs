@@ -3,7 +3,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use async_graphql::{CustomValidator, Enum, InputObject, Upload, dataloader::DataLoader};
+use async_graphql::{
+    CustomValidator, Enum, InputObject, MaybeUndefined, Upload, dataloader::DataLoader,
+};
 use jiff::ToSpan;
 use showtimes_db::{
     collabs,
@@ -198,7 +200,11 @@ pub struct ProjectProgressStatusUpdateInputGQL {
     #[graphql(validator(custom = "ValidateRole"))]
     role: String,
     /// The status of the role
-    finished: bool,
+    finished: Option<bool>,
+    /// Someone else who does it only in this item, `null` for who has the role in the project
+    ///
+    /// Only those who manage the project can change it
+    substitute: MaybeUndefined<UlidGQL>,
 }
 
 /// The update information for a progress in the project
@@ -854,10 +860,16 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
         let mut assignees = project.assignees.iter();
         assignees.any(|assignee| assignee.key() == key && assignee.actor() == Some(user))
     };
+    // Who does it only in one item can do the same there
+    let does = |number: u64, key: &str| {
+        let item = project.find_progress(number);
+        let mut statuses = item.iter().flat_map(|item| &item.statuses);
+        has_role(key) || statuses.any(|s| s.key() == key && s.substitute == Some(user))
+    };
 
     items.iter().all(|item| {
         let ProjectProgressUpdateInputGQL {
-            number: _,
+            number,
             finished,
             scheduled_at: None,
             unset_schedule: None,
@@ -877,7 +889,9 @@ fn staff_may_update(project: &Project, user: Ulid, input: &ProjectUpdateInputGQL
             || delay_reason.is_some()
             || unset_delay.is_some()
             || release_url.is_some();
-        (!needs_qc || has_role("QC")) && statuses.all(|status| has_role(&status.role))
+        (!needs_qc || does(*number, "QC"))
+            && statuses
+                .all(|status| status.substitute.is_undefined() && does(*number, &status.role))
     })
 }
 
@@ -1558,7 +1572,20 @@ fn update_single_project(
         for status in item.statuses.iter().flatten() {
             let mut statuses = db_item.statuses.iter_mut();
             if let Some(status_info) = statuses.find(|s| s.key() == status.role) {
-                status_info.set_finished(status.finished);
+                if let Some(finished) = status.finished {
+                    status_info.set_finished(finished);
+                }
+                match &status.substitute {
+                    MaybeUndefined::Undefined => {}
+                    MaybeUndefined::Null => status_info.substitute = None,
+                    MaybeUndefined::Value(id) => {
+                        let found = loaded_users.get(&**id).ok_or_else(|| {
+                            GQLError::new("User not found", GQLErrorCode::UserNotFound)
+                                .extend(|e| e.set("id", id.to_string()))
+                        })?;
+                        status_info.substitute = Some(found.id);
+                    }
+                }
             }
         }
     }
@@ -1626,17 +1653,13 @@ pub async fn mutate_projects_update(
     refuse_archived(&prj_info)?;
 
     // Preload all user if we need to update assignees
-    let mut loaded_users: std::collections::HashMap<
-        showtimes_shared::ulid::Ulid,
-        showtimes_db::m::User,
-    > = std::collections::HashMap::new();
-    if let Some(assignees_update) = &input.assignees {
-        let user_ids_keys = assignees_update
-            .iter()
-            .filter_map(|a| a.id.as_ref().map(|id| **id))
-            .collect::<Vec<showtimes_shared::ulid::Ulid>>();
-        loaded_users = usr_loader.load_many(user_ids_keys).await?;
-    }
+    let assignees = input.assignees.iter().flatten();
+    let assignees = assignees.filter_map(|assignee| assignee.id.as_ref());
+    let statuses = input.progress.iter().flatten();
+    let statuses = statuses.flat_map(|item| item.statuses.iter().flatten());
+    let substitutes = statuses.filter_map(|status| status.substitute.as_opt_ref()?);
+    let user_ids: Vec<Ulid> = assignees.chain(substitutes).map(|id| **id).collect();
+    let loaded_users = usr_loader.load_many(user_ids).await?;
 
     let mut metadata_sync: Option<ExternalMediaFetchResult> = None;
 

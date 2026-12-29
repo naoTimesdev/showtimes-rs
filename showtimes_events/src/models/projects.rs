@@ -158,6 +158,15 @@ pub enum ProjectChange {
         #[serde(with = "showtimes_shared::ulid_opt_serializer")]
         user: Option<Ulid>,
     },
+    /// Someone else does a role in this item, or again who has it in the project: that is without a user
+    ProgressStaffChanged {
+        number: u64,
+        role: String,
+        #[serde(with = "showtimes_shared::ulid_opt_serializer")]
+        old_user: Option<Ulid>,
+        #[serde(with = "showtimes_shared::ulid_opt_serializer")]
+        new_user: Option<Ulid>,
+    },
     /// A progress item is released, or not anymore
     ProgressReleaseChanged {
         number: u64,
@@ -206,6 +215,7 @@ impl ProjectChange {
             | Self::ProgressDelayChanged { number, .. }
             | Self::ProgressRenamed { number, .. }
             | Self::ProgressRoleChanged { number, .. }
+            | Self::ProgressStaffChanged { number, .. }
             | Self::ProgressReleaseChanged { number, .. }
             | Self::ProgressLinkChanged { number, .. } => Some(*number),
             _ => None,
@@ -349,13 +359,22 @@ impl ProjectChange {
             }
             for status in &new_item.statuses {
                 let mut old_statuses = old_item.statuses.iter();
-                let was_finished = old_statuses.any(|s| s.key() == status.key() && s.finished());
-                if was_finished != status.finished() {
+                let old_status = old_statuses.find(|s| s.key() == status.key());
+                let old_user = old_status.and_then(|s| s.substitute);
+                if old_user != status.substitute {
+                    changes.push(Self::ProgressStaffChanged {
+                        number,
+                        role: status.key().to_string(),
+                        old_user,
+                        new_user: status.substitute,
+                    });
+                }
+                if old_status.is_some_and(|s| s.finished()) != status.finished() {
                     changes.push(Self::ProgressRoleChanged {
                         number,
                         role: status.key().to_string(),
                         finished: status.finished(),
-                        user: find_user(new, status.key()),
+                        user: new.who_does(status),
                     });
                 }
             }

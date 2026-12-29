@@ -53,7 +53,21 @@ The rules are in [09](09-accounts-and-login.md).
 - `projects` has a `search` argument: part of the title or of an alias, ignoring case and full-width or half-width forms.
 - `projects` has a `status` argument.
 - `projects` has a `todo` argument for the current episode: `MINE` if a role of the user is not done, `RELEASE` if all of
-  them are. Archived projects are never in it.
+  them are. Archived projects are never in it. `STUCK` is for managers: the current episode was scheduled more than 3 days
+  ago, nothing in the project changed for 2 weeks, or there is a role that nobody does.
+- `episodes(serverIds, todo, released, from, until, unscheduled, limit)` lists episodes of every active project that the
+  user can see, each with its `project`. The oldest first and those without a date last. `todo` looks at every episode
+  here, not only at the current one, except for `STUCK`. There are no pages: at most 500, and `total` has how many there
+  are.
+- `RoleStatusGQL.substitute` is someone else who does the role only in this episode, `null` if it is who has it in the
+  project. So show and mention `substitute` first, then the one from `assignees`.
+- `ProjectProgressStatusUpdateInputGQL` has `substitute`, `null` takes it back. Only who manages the project can change
+  it. `finished` is optional now.
+- The new change `ProgressStaffChangedGQL` in `ProjectChangeGQL` tells about it, in the event log it is
+  `progress_staff_changed`. `ProgressRoleChangedGQL.user` is the substitute if there is one.
+- `createCalendar` returns the path of an iCalendar file for calendar apps, like `/calendar/<key>.ics`. It is only shown
+  once and replaces the one from before. `deleteCalendar` deletes it, and `UserGQL.hasCalendar` tells if there is one. The
+  reverse proxy has to send `/calendar/*` to the API.
 - `users` has `registered`, `admin` and `unused` arguments. Unused ones never logged in and are in no server or project,
   `deleteUnusedUsers` deletes all of them.
 - `UserGQL` has `lastActive`, and `work` with the number of `servers` and `projects`. Admins can see both of anyone, and

@@ -45,7 +45,7 @@ const SELECT: &str = "SELECT t.*, coalesce((
         'title', p.title,
         'release_url', p.release_url,
         'statuses', coalesce((
-            SELECT jsonb_agg(jsonb_build_object('key', s.role_key, 'finished', s.finished) ORDER BY r.position, s.role_key)
+            SELECT jsonb_agg(jsonb_build_object('key', s.role_key, 'finished', s.finished, 'substitute_id', s.substitute_id) ORDER BY r.position, s.role_key)
             FROM project_progress_statuses s
             JOIN project_roles r ON r.project_id = s.project_id AND r.key = s.role_key
             WHERE s.project_id = p.project_id AND s.number = p.number
@@ -91,6 +91,7 @@ struct ProgressStatusRow<'a> {
     number: u64,
     role_key: &'a str,
     finished: bool,
+    substitute_id: Option<Uuid>,
 }
 
 impl FromRow<'_, PgRow> for Project {
@@ -126,6 +127,7 @@ impl FromRow<'_, PgRow> for Project {
         struct RawStatus {
             key: String,
             finished: bool,
+            substitute_id: Option<Uuid>,
         }
         #[derive(Deserialize)]
         struct RawProgress {
@@ -148,7 +150,11 @@ impl FromRow<'_, PgRow> for Project {
             let statuses = item
                 .statuses
                 .into_iter()
-                .map(|s| RoleStatus::new(s.key, s.finished).map_err(invalid_status))
+                .map(|s| {
+                    let mut status = RoleStatus::new(s.key, s.finished).map_err(invalid_status)?;
+                    status.substitute = s.substitute_id.map(uuid_to_ulid);
+                    Ok(status)
+                })
                 .collect::<sqlx::Result<Vec<_>>>()?;
             progress.push(ProjectProgress {
                 number: item.number,
@@ -187,6 +193,126 @@ pub enum ProjectTodo {
     By(Ulid),
     /// Every role is done, so it can be released
     Release,
+    /// Nothing happens with the current item. It was scheduled more than 3 days ago, nothing in the
+    /// project changed for 2 weeks, or there is a role that nobody does.
+    Stuck,
+}
+
+/// The first item that is not released
+const CURRENT_ITEM: &str =
+    "(SELECT min(p.number) FROM project_progress p WHERE p.project_id = t.id AND NOT p.finished)";
+
+impl ProjectTodo {
+    /// Only if this has to be done for the item with the number, that is an expression
+    fn push_to(self, query: &mut QueryBuilder<Postgres>, number: &'static str) {
+        if self == Self::Stuck {
+            // shortcut: any change of the project counts as progress, look at its events if that hides too much
+            query
+                .push(
+                    "EXISTS (SELECT 1 FROM project_progress c WHERE c.project_id = t.id AND c.number = ",
+                )
+                .push(number)
+                .push(" AND c.number = ")
+                .push(CURRENT_ITEM)
+                .push(
+                    " AND (c.scheduled_at < now() - interval '3 days'
+                    OR (t.updated < now() - interval '14 days'
+                        AND (c.scheduled_at IS NULL OR c.scheduled_at < now()))
+                    OR EXISTS (
+                        SELECT 1 FROM project_progress_statuses s
+                        JOIN project_roles r ON r.project_id = s.project_id AND r.key = s.role_key
+                        WHERE s.project_id = t.id AND s.number = c.number AND NOT s.finished
+                        AND coalesce(s.substitute_id, r.assignee_id) IS NULL
+                    )))",
+                );
+            return;
+        }
+        query.push("(SELECT bool_");
+        match self {
+            Self::By(user) => query
+                .push("or(NOT s.finished AND coalesce(s.substitute_id, r.assignee_id) = ")
+                .push_bind(ulid_to_uuid(user))
+                .push(")"),
+            Self::Release | Self::Stuck => query.push("and(s.finished)"),
+        };
+        query
+            .push(
+                " FROM project_progress_statuses s
+                JOIN project_roles r ON r.project_id = s.project_id AND r.key = s.role_key
+                WHERE s.project_id = t.id AND s.number = ",
+            )
+            .push(number)
+            .push(")");
+    }
+}
+
+/// Everyone who has a role in the project, or does one in a single item
+fn push_staff(query: &mut QueryBuilder<Postgres>, user: Ulid) {
+    query
+        .push("(EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = ")
+        .push_bind(ulid_to_uuid(user))
+        .push(") OR EXISTS (SELECT 1 FROM project_progress_statuses s WHERE s.project_id = t.id AND s.substitute_id = ")
+        .push_bind(ulid_to_uuid(user))
+        .push("))");
+}
+
+/// Which progress items to list, conditions are combined with AND
+#[derive(Debug, Clone, Default)]
+pub struct ItemFilter {
+    /// This has to be done for the item, and it is not released
+    pub todo: Option<ProjectTodo>,
+    pub released: Option<bool>,
+    /// Scheduled at this time or later
+    pub from: Option<jiff::Timestamp>,
+    /// Scheduled before this time
+    pub until: Option<jiff::Timestamp>,
+    /// Also those without a date, although `from` or `until` is set
+    pub unscheduled: bool,
+}
+
+/// List the numbers of progress items with their project, and count them all.
+///
+/// The oldest first, and those without a date last.
+pub async fn list_items(
+    db: impl PgExecutor<'_>,
+    projects: &ProjectFilter,
+    items: &ItemFilter,
+    limit: u32,
+) -> sqlx::Result<(Vec<(Ulid, u64)>, u64)> {
+    let mut query = QueryBuilder::new(
+        "SELECT t.id, i.number, count(*) OVER () FROM project_progress i
+        JOIN projects t ON t.id = i.project_id WHERE ",
+    );
+    projects.push_to(&mut query)?;
+    if let Some(todo) = items.todo {
+        query.push(" AND NOT i.finished AND ");
+        todo.push_to(&mut query, "i.number");
+    }
+    if let Some(released) = items.released {
+        query.push(" AND i.finished = ").push_bind(released);
+    }
+    if items.from.is_some() || items.until.is_some() {
+        query.push(" AND ((i.scheduled_at IS NOT NULL");
+        for (compare, date) in [(" >= ", items.from), (" < ", items.until)] {
+            if let Some(date) = date {
+                query
+                    .push(" AND i.scheduled_at")
+                    .push(compare)
+                    .push_bind(jiff_sqlx::Timestamp::from(date));
+            }
+        }
+        query.push(") OR (i.scheduled_at IS NULL AND ");
+        query.push_bind(items.unscheduled).push("))");
+    }
+    query
+        .push(" ORDER BY i.scheduled_at NULLS LAST, t.id, i.number LIMIT ")
+        .push_bind(i64::from(limit));
+
+    let rows: Vec<(Uuid, i64, i64)> = query.build_query_as().fetch_all(db).await?;
+    let total = rows.first().map_or(0, |(_, _, total)| *total as u64);
+    let items = rows.iter();
+    let items = items.map(|(id, number, _)| (uuid_to_ulid(*id), *number as u64));
+    Ok((items.collect(), total))
 }
 
 /// Which projects to list, conditions are combined and empty means everything
@@ -225,9 +351,9 @@ impl ProjectFilter {
             query
                 .push(" AND (EXISTS (SELECT 1 FROM server_members s WHERE s.server_id = t.server_id AND (s.privilege <> 'project_manager' OR EXISTS (SELECT 1 FROM server_member_projects smp WHERE smp.server_id = s.server_id AND smp.user_id = s.user_id AND smp.project_id = t.id)) AND s.user_id = ")
                 .push_bind(ulid_to_uuid(member))
-                .push(") OR EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = ")
-                .push_bind(ulid_to_uuid(member))
-                .push("))");
+                .push(") OR ");
+            push_staff(query, member);
+            query.push(")");
         }
         if let Some(search) = &self.search {
             query
@@ -243,32 +369,12 @@ impl ProjectFilter {
             query.push(" AND t.status = ").push_bind(enum_text(status)?);
         }
         if let Some(staff) = self.staff {
-            query
-                .push(" AND EXISTS (SELECT 1 FROM project_roles r WHERE r.project_id = t.id AND r.assignee_id = ")
-                .push_bind(ulid_to_uuid(staff))
-                .push(")");
+            query.push(" AND ");
+            push_staff(query, staff);
         }
         if let Some(todo) = self.todo {
-            query.push(
-                " AND t.status <> 'archived' AND (
-                    SELECT bool_",
-            );
-            match todo {
-                ProjectTodo::By(user) => query
-                    .push("or(NOT s.finished AND r.assignee_id = ")
-                    .push_bind(ulid_to_uuid(user))
-                    .push(")"),
-                ProjectTodo::Release => query.push("and(s.finished)"),
-            };
-            query.push(
-                " FROM project_progress_statuses s
-                    JOIN project_roles r ON r.project_id = s.project_id AND r.key = s.role_key
-                    WHERE s.project_id = t.id AND s.number = (
-                        SELECT min(p.number) FROM project_progress p
-                        WHERE p.project_id = t.id AND NOT p.finished
-                    )
-                )",
-            );
+            query.push(" AND t.status <> 'archived' AND ");
+            todo.push_to(query, CURRENT_ITEM);
         }
         Ok(())
     }
@@ -598,6 +704,7 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
                 number: item.number,
                 role_key: status.key(),
                 finished: status.finished(),
+                substitute_id: status.substitute.map(ulid_to_uuid),
             })
         })
         .collect();
@@ -613,11 +720,14 @@ pub async fn save(db: &mut PgConnection, project: &mut Project) -> sqlx::Result<
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "INSERT INTO project_progress_statuses AS old (project_id, number, role_key, finished)
-        SELECT $1, s.number, s.role_key, s.finished
-        FROM jsonb_to_recordset($2) AS s (number bigint, role_key text, finished boolean)
+        "INSERT INTO project_progress_statuses AS old
+            (project_id, number, role_key, finished, substitute_id)
+        SELECT $1, s.number, s.role_key, s.finished, s.substitute_id
+        FROM jsonb_to_recordset($2) AS s
+            (number bigint, role_key text, finished boolean, substitute_id uuid)
         ON CONFLICT (project_id, number, role_key) DO UPDATE SET
-            finished = excluded.finished
+            finished = excluded.finished,
+            substitute_id = excluded.substitute_id
         WHERE old IS DISTINCT FROM excluded",
     )
     .bind(id)

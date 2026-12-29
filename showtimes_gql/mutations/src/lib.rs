@@ -174,6 +174,31 @@ impl MutationRoot {
         accounts::reset_password(ctx, token, password).await
     }
 
+    /// Create the address for a calendar app, with every episode that you can see
+    ///
+    /// Returns the path on this server. Anyone who knows it can read the calendar, and this is the
+    /// only time that it is shown. The one from before stops working.
+    #[graphql(
+        name = "createCalendar",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn create_calendar(&self, ctx: &Context<'_>) -> async_graphql::Result<String> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::create_calendar(ctx, user).await
+    }
+
+    /// Delete the address for a calendar app, it stops working right away
+    #[graphql(
+        name = "deleteCalendar",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn delete_calendar(&self, ctx: &Context<'_>) -> async_graphql::Result<OkResponse> {
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+
+        accounts::delete_calendar(ctx, user).await
+    }
+
     /// Start to add a passkey to this account
     #[graphql(
         name = "startPasskeyRegistration",

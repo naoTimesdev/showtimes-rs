@@ -9,7 +9,7 @@ use showtimes_db::{
     news,
     page::{Page, SortBy},
     premiums,
-    projects::{self, ProjectFilter, ProjectStats, ProjectTodo},
+    projects::{self, ItemFilter, ProjectFilter, ProjectStats, ProjectTodo},
     rss, servers, users,
 };
 use showtimes_shared::{ulid::Ulid, ulid_to_uuid};
@@ -511,6 +511,125 @@ async fn projects_with_something_to_do(db: DatabaseShared) {
     assert_eq!(find(ProjectTodo::By(alice.id)).await, [open.id, next.id]);
     assert!(find(ProjectTodo::By(bob.id)).await.is_empty());
     assert_eq!(find(ProjectTodo::Release).await, [ready.id, next_ready.id]);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn someone_else_can_do_one_item(db: DatabaseShared) {
+    let alice = user(&db, "alice").await;
+    let bob = user(&db, "bob").await;
+    let srv = server(&db, "server", vec![]).await;
+    let mut show = project(&db, &srv, "Show", 4).await;
+    show.assignees[0].set_actor(Some(alice.id));
+    let at = |day: i64| jiff::Timestamp::from_second(day * 86_400).ok();
+    show.progress[0].set_scheduled_at(at(2));
+    show.progress[1].set_scheduled_at(at(1));
+    show.progress[1].statuses[0].substitute = Some(bob.id);
+    show.progress[2].set_scheduled_at(at(9));
+    save(&db, &mut show).await;
+    project(&db, &srv, "Other", 2).await;
+
+    let read = reload(&db, show.id).await;
+    assert_eq!(read.progress, show.progress);
+    assert_eq!(read.who_does(&read.progress[1].statuses[0]), Some(bob.id));
+    assert_eq!(read.who_does(&read.progress[0].statuses[0]), Some(alice.id));
+
+    let find = async |user: &User, items: ItemFilter| {
+        let visible = ProjectFilter {
+            member: Some(user.id),
+            ..Default::default()
+        };
+        let items = ItemFilter {
+            todo: Some(ProjectTodo::By(user.id)),
+            ..items
+        };
+        let (found, total) = projects::list_items(&db, &visible, &items, 100)
+            .await
+            .unwrap();
+        assert_eq!(total, found.len() as u64);
+        assert!(found.iter().all(|(id, _)| *id == show.id));
+        found.iter().map(|(_, number)| *number).collect::<Vec<_>>()
+    };
+    let all = ItemFilter::default;
+    // The oldest first, and without a date last
+    assert_eq!(find(&alice, all()).await, [1, 3, 4]);
+    // The substitute sees the project, but only has to do that one
+    assert_eq!(find(&bob, all()).await, [2]);
+    let until = |unscheduled| ItemFilter {
+        until: at(9),
+        unscheduled,
+        ..all()
+    };
+    assert_eq!(find(&alice, until(false)).await, [1]);
+    assert_eq!(find(&alice, until(true)).await, [1, 4]);
+    let from = ItemFilter {
+        from: at(9),
+        ..all()
+    };
+    assert_eq!(find(&alice, from).await, [3]);
+
+    let (found, total) = projects::list_items(&db, &ProjectFilter::default(), &all(), 2)
+        .await
+        .unwrap();
+    assert_eq!((found, total), (vec![(show.id, 2), (show.id, 1)], 6));
+
+    // They keep it with another account
+    let carol = user(&db, "carol").await;
+    let people = users::find_by_server(&db, srv.id).await.unwrap();
+    assert_eq!(
+        people.iter().map(|u| u.id).collect::<Vec<_>>(),
+        [alice.id, bob.id]
+    );
+    assert_eq!(users::count_work(&db, bob.id).await.unwrap(), (0, 1));
+    let mut conn = db.acquire().await.unwrap();
+    users::merge(&mut conn, carol.id, bob.id).await.unwrap();
+    let read = reload(&db, show.id).await;
+    assert_eq!(read.progress[1].statuses[0].substitute, Some(carol.id));
+    users::delete(&db, &[carol.id]).await.unwrap();
+    let read = reload(&db, show.id).await;
+    assert_eq!(read.progress[1].statuses[0].substitute, None);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn stuck_projects_are_found(db: DatabaseShared) {
+    let alice = user(&db, "alice").await;
+    let srv = server(&db, "server", vec![]).await;
+    let hours_ago = |hours: i64| jiff::Timestamp::now().checked_sub(hours.hours()).ok();
+    let add = async |title: &str, scheduled_at: Option<jiff::Timestamp>, all: bool| {
+        let mut show = project(&db, &srv, title, 2).await;
+        let count = show.assignees.len() - usize::from(!all);
+        for assignee in &mut show.assignees[..count] {
+            assignee.set_actor(Some(alice.id));
+        }
+        show.progress[0].set_scheduled_at(scheduled_at);
+        save(&db, &mut show).await;
+        show
+    };
+    let late = add("Late", hours_ago(4 * 24), true).await;
+    let missing = add("Nobody", hours_ago(-24), false).await;
+    let quiet = add("Quiet", None, true).await;
+    let waiting = add("Waiting", hours_ago(-24), true).await;
+    add("Fine", hours_ago(24), true).await;
+    add("New", None, true).await;
+    sqlx::query("UPDATE projects SET updated = now() - interval '15 days' WHERE id = ANY($1)")
+        .bind(vec![ulid_to_uuid(quiet.id), ulid_to_uuid(waiting.id)])
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let items = ItemFilter {
+        todo: Some(ProjectTodo::Stuck),
+        ..Default::default()
+    };
+    let (found, _) = projects::list_items(&db, &ProjectFilter::default(), &items, 10)
+        .await
+        .unwrap();
+    // Only the current item, and not what waits for a date in the future
+    assert_eq!(found, [(late.id, 1), (missing.id, 1), (quiet.id, 1)]);
+    let filter = ProjectFilter {
+        todo: Some(ProjectTodo::Stuck),
+        ..Default::default()
+    };
+    assert_eq!(projects::count(&db, &filter).await.unwrap(), 3);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

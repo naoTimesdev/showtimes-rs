@@ -692,6 +692,116 @@ async fn todo_lists_and_chosen_dates(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn a_substitute_may_only_do_their_episode(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let helper = api.user("helper").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    let set = |number: u32, status: &str| {
+        set_progress(&project, &format!("number: {number}, statuses: [{status}]"))
+    };
+    let tasks = async |user: &User| {
+        let query =
+            "{ episodes(todo: MINE) { total nodes { project { id } progress { number } } } }";
+        api.run(user, query).await.unwrap()["episodes"].take()
+    };
+
+    // Nobody can choose themselves
+    let choose = set(
+        1,
+        &format!(r#"{{ role: "TL", substitute: "{}" }}"#, helper.id),
+    );
+    assert!(api.run(&helper, &choose).await.is_err());
+    assert_eq!(tasks(&helper).await["total"], 0);
+    api.run(&owner, &choose).await.unwrap();
+    let expected = json!({
+        "total": 1,
+        "nodes": [{ "project": { "id": project.id.to_string() }, "progress": { "number": 1 } }],
+    });
+    assert_eq!(tasks(&helper).await, expected);
+
+    let done = |number, role| set(number, &format!(r#"{{ role: "{role}", finished: true }}"#));
+    assert!(api.run(&helper, &done(2, "TL")).await.is_err());
+    assert!(api.run(&helper, &done(1, "QC")).await.is_err());
+    // Also not someone else instead of them
+    let other = set(1, r#"{ role: "TL", finished: true, substitute: null }"#);
+    assert!(api.run(&helper, &other).await.is_err());
+    let release = set_progress(&project, "number: 1, finished: true");
+    assert!(api.run(&helper, &release).await.is_err());
+    api.run(&helper, &done(1, "TL")).await.unwrap();
+    assert_eq!(tasks(&helper).await["total"], 0);
+
+    // The QC of an episode can release it, and no other one
+    let choose = set(
+        1,
+        &format!(r#"{{ role: "QC", substitute: "{}" }}"#, helper.id),
+    );
+    api.run(&owner, &choose).await.unwrap();
+    let other = set_progress(&project, "number: 2, finished: true");
+    assert!(api.run(&helper, &other).await.is_err());
+    api.run(&helper, &release).await.unwrap();
+    // Taking it back keeps what was marked
+    api.run(&owner, &set(1, r#"{ role: "TL", substitute: null }"#))
+        .await
+        .unwrap();
+    let query = format!(
+        r#"{{ projects(ids: ["{}"]) {{ nodes {{ progress {{ statuses {{ role {{ key }} finished substitute {{ id }} }} }} }} }} }}"#,
+        project.id
+    );
+    let found = api.run(&owner, &query).await.unwrap();
+    let status = &found["projects"]["nodes"][0]["progress"][0]["statuses"][0];
+    assert_eq!(
+        *status,
+        json!({ "role": { "key": "TL" }, "finished": true, "substitute": null })
+    );
+    let changes: Vec<String> = sqlx::query_scalar(
+        "SELECT data->>'role' FROM events WHERE change_type = 'progress_staff_changed' ORDER BY id",
+    )
+    .fetch_all(&api.db)
+    .await
+    .unwrap();
+    assert_eq!(changes, ["TL", "QC", "TL"]);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_key_of_a_calendar_is_only_shown_once(db: DatabaseShared) {
+    let api = Api::new(db);
+    let alice = api.user("alice").await;
+    let bob = api.user("bob").await;
+    let has = async |user: &User| {
+        let found = api.run(user, "{ current { user { hasCalendar } } }").await;
+        found.unwrap()["current"]["user"]["hasCalendar"].take()
+    };
+    let created = api
+        .run(&alice, "mutation { createCalendar }")
+        .await
+        .unwrap();
+    let path = created["createCalendar"].as_str().unwrap();
+    let key = path.strip_prefix("/calendar/").unwrap();
+    let key = key.strip_suffix(".ics").unwrap();
+    let stored: String = sqlx::query_scalar("SELECT key_hash FROM user_calendars")
+        .fetch_one(&api.db)
+        .await
+        .unwrap();
+    assert!(!stored.contains(key));
+    assert_eq!(
+        (has(&alice).await, has(&bob).await),
+        (json!(true), json!(false))
+    );
+    // It is no API key
+    let key = showtimes_shared::APIKey::from_string(format!("nsh_{key}")).unwrap();
+    let found = users::find_by_api_keys(&api.db, &[key]).await.unwrap();
+    assert!(found.is_empty());
+
+    let delete = "mutation { deleteCalendar { success } }";
+    api.run(&bob, delete).await.unwrap();
+    assert_eq!(has(&alice).await, true);
+    api.run(&alice, delete).await.unwrap();
+    assert_eq!(has(&alice).await, false);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn admins_can_clean_up_and_look_up_users(db: DatabaseShared) {
     let api = Api::new(db);
     let owner = api.user("owner").await;

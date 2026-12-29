@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_graphql::{Context, InputObject, Json};
 use showtimes_db::{
+    DatabaseShared, calendars,
     encryption::{Cipher, Secret},
     m::{DiscordUser, Passkey, User, UserKind},
     page::Page,
@@ -35,7 +36,7 @@ use showtimes_session::{
     password,
     turnstile::Turnstile,
 };
-use showtimes_shared::{ulid::Ulid, ulid_serializer, ulid_to_uuid};
+use showtimes_shared::{APIKey, ulid::Ulid, ulid_serializer, ulid_to_uuid};
 
 use crate::{begin, events_by, images::add_discord_avatar, users::lock_user};
 
@@ -1285,6 +1286,21 @@ pub async fn finish_passkey_signup(
 
     send_verification(ctx, &user, pending.locale);
     start_session(ctx, &user).await
+}
+
+pub async fn create_calendar(ctx: &Context<'_>, user: &User) -> async_graphql::Result<String> {
+    let key = APIKey::new();
+    calendars::save(ctx.data_unchecked::<DatabaseShared>(), user.id, key)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    Ok(format!("/calendar/{}.ics", key.as_uuid().simple()))
+}
+
+pub async fn delete_calendar(ctx: &Context<'_>, user: &User) -> async_graphql::Result<OkResponse> {
+    calendars::delete(ctx.data_unchecked::<DatabaseShared>(), user.id)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    Ok(OkResponse::ok("Calendar deleted"))
 }
 
 pub async fn remove_passkey(

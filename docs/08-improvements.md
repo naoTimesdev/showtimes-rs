@@ -4,23 +4,14 @@ Nothing here has to hold up the cut-off.
 
 ## Managing projects
 
-The most useful first.
+Both need the bot.
 
-- **My tasks**, one list of everything that someone still has to do, in all of their servers.
-  - The filters "My tasks" and "Ready to release" of the project list only look at the current episode of a project, so
-    three episodes that wait for the same person look like one.
-  - The oldest first, with a button on each row to mark it as done.
 - **Tell the next person that it is their turn**. The bot announces progress, but does not mention anyone.
   - When a role is done, mention who comes next. When all of them are done, mention who can release it.
   - Each server chooses the order of the roles, several can be at the same time. Everyone can turn it off for
     themselves, and nobody is mentioned for silent changes.
-  - Needs the bot, so first try that on Discord.
-- **What is stuck**, for those who manage a server: released by the source days ago and still waiting for a role, no
-  progress for two weeks, or a role without anyone. Maybe also as a weekly message of the bot.
-- **Someone else for one episode**, when who has the role cannot do it. Now it is the staff of the whole project or
-  nobody.
-- **A calendar** of what comes out this week, also as an address for the calendar on a phone. That address needs its own
-  key, since calendar apps cannot log in.
+  - First try that on Discord.
+- **What is stuck** as a weekly message of the bot. The website has a list of it.
 
 Not planned: comments, chat and sharing files. Groups have Discord and Drive for that.
 

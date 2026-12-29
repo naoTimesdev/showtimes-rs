@@ -142,6 +142,8 @@ pub enum ProjectChangeGQL {
     ProgressRenamed(ProgressRenamedGQL),
     /// A role is done with a progress item, or not anymore
     ProgressRoleChanged(ProgressRoleChangedGQL),
+    /// Someone else does a role in this item, or again who has it in the project
+    ProgressStaffChanged(ProgressStaffChangedGQL),
     /// A progress item is released, or not anymore
     ProgressReleaseChanged(ProgressReleaseChangedGQL),
     /// A progress item that was released already can be found somewhere else
@@ -375,6 +377,39 @@ impl ProgressRoleChangedGQL {
     }
 }
 
+/// Someone else does a role in this item, or again who has it in the project
+#[derive(SimpleObject)]
+#[graphql(name = "ProgressStaffChangedGQL", complex)]
+pub struct ProgressStaffChangedGQL {
+    /// The item number
+    number: u64,
+    /// The role key
+    role: String,
+    #[graphql(skip)]
+    old_user_id: Option<Ulid>,
+    #[graphql(skip)]
+    new_user_id: Option<Ulid>,
+}
+
+#[ComplexObject]
+impl ProgressStaffChangedGQL {
+    /// Who did it before, `null` if that was who has the role in the project
+    async fn old_user(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<UserGQL>> {
+        load_user(ctx, self.old_user_id).await
+    }
+
+    /// Who does it now, `null` if that is who has the role in the project
+    async fn new_user(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<UserGQL>> {
+        load_user(ctx, self.new_user_id).await
+    }
+}
+
 /// A progress item is released, or not anymore
 #[derive(SimpleObject)]
 #[graphql(name = "ProgressReleaseChangedGQL")]
@@ -541,6 +576,17 @@ impl From<&ProjectChange> for ProjectChangeGQL {
                 number,
                 old_title,
                 new_title,
+            }),
+            ProjectChange::ProgressStaffChanged {
+                number,
+                role,
+                old_user,
+                new_user,
+            } => Self::ProgressStaffChanged(ProgressStaffChangedGQL {
+                number,
+                role,
+                old_user_id: old_user,
+                new_user_id: new_user,
             }),
             ProjectChange::ProgressRoleChanged {
                 number,
