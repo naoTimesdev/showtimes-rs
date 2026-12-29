@@ -62,7 +62,7 @@ impl Events {
     /// Start collecting events
     ///
     /// # Arguments
-    /// * `actor` - Who makes the change, `None` for the system/Owner
+    /// * `actor` - Who makes the change, `None` for the system and the master key
     pub fn new(actor: Option<String>) -> Self {
         Self {
             actor,

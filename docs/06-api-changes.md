@@ -162,6 +162,7 @@ The rules are in [09](09-accounts-and-login.md).
     one.
   - `serverId` and `server` say where it belongs. `project` and `server` are `null` once they are deleted.
   - Setting something to what it is already makes no event.
+  - `actor` is the ID of owners of Showtimes too, it was `null` before. Now that is only the system and the master key.
 - `events { log(kind, perPage, cursor) }` (admins only, not with an API key) has the events of every kind, the newest
   first and in pages. `data` is what was saved as JSON, in `snake_case` and without the hashes of API keys. `actorUser`,
   `user`, `project` and `server` are `null` once they are deleted. `people` has the names for the user IDs in `data`.

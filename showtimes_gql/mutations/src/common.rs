@@ -287,9 +287,9 @@ pub(crate) async fn begin(
         .db_error(GQLErrorCode::InternalServerError)
 }
 
-/// Start collecting the events of a change made by this user
+/// Start collecting the events of a change made by this user, the master key has no account to name
 pub(crate) fn events_by(user: &User) -> Events {
-    Events::new((user.kind != UserKind::Owner).then(|| user.id.to_string()))
+    Events::new((!user.id.is_nil()).then(|| user.id.to_string()))
 }
 
 /// Get a server, but only if the user has at least this privilege on it

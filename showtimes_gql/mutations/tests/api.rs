@@ -775,6 +775,32 @@ async fn the_log_of_a_server_shows_nothing_of_others(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn the_log_names_owners_but_not_the_master_key(db: DatabaseShared) {
+    let api = Api::new(db);
+    let mut owner = api.user("owner").await;
+    owner.kind = UserKind::Owner;
+    let server = api.server(&owner).await;
+    let master_key = User::stub_owner();
+    for (user, name) in [(&owner, "First"), (&master_key, "Second")] {
+        let rename = format!(
+            r#"mutation {{ updateServer(id: "{}", input: {{ name: "{name}" }}) {{ id }} }}"#,
+            server.id
+        );
+        api.run(user, &rename).await.unwrap();
+    }
+
+    let log = "{ events { log { nodes { actor actorUser { username } } } } }";
+    let shown = api.run(&owner, log).await.unwrap();
+    assert_eq!(
+        shown["events"]["log"]["nodes"],
+        json!([
+            { "actor": null, "actorUser": null },
+            { "actor": owner.id.to_string(), "actorUser": { "username": "owner" } },
+        ])
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn only_admins_of_a_server_can_read_its_log(db: DatabaseShared) {
     let api = Api::new(db);
     let owner = api.user("owner").await;

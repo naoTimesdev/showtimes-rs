@@ -112,6 +112,7 @@ Found by reading the code on 2026-12-25, before the rework. Mark each one **Fixe
 
 | Issue | Where | State |
 |---|---|---|
+| Everything an owner of Showtimes does is in the event log without their name, as if the system did it | `mutations/src/common.rs` | Fixed, after phase 5 |
 | The server crashes at the start when it was built without the history of git, like in Docker | `showtimes/src/main.rs` | Fixed, after phase 5 |
 | The database logs `role "root" does not exist` every 5 seconds in Docker, from its health check | `compose.yaml` | Fixed, after phase 5 |
 | With S3, a file that is not there is an error instead of missing, so a new bucket stops the start of the server and the covers of an import | `showtimes_fs/src/s3.rs` | Fixed, after phase 5 |

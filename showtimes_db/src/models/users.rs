@@ -286,9 +286,10 @@ impl User {
         }
     }
 
-    /// Stub a owner user, this is the user behind the master key
+    /// Stub a owner user, this is the user behind the master key. There is no account of it, so the ID is empty
     pub fn stub_owner() -> Self {
         Self {
+            id: showtimes_shared::ulid::Ulid::nil(),
             kind: UserKind::Owner,
             ..Self::new("Showtimes Administrator".to_string(), None)
         }

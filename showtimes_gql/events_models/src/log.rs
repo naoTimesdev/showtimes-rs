@@ -148,7 +148,7 @@ impl EventLogGQL {
         self.entry.event.timestamp().into()
     }
 
-    /// The ID of who caused the event, `null` for the system/Owner, or if `byOutsider`
+    /// The ID of who caused the event, `null` for the system and the master key, or if `byOutsider`
     async fn actor(&self) -> Option<&str> {
         self.shown_actor()
     }
@@ -159,7 +159,7 @@ impl EventLogGQL {
         self.by_outsider
     }
 
-    /// Who caused the event, `null` for the system/Owner, a deleted user, or if `byOutsider`
+    /// Who caused the event, `null` for the system and the master key, a deleted user, or if `byOutsider`
     #[graphql(name = "actorUser")]
     async fn actor_user(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<UserGQL>> {
         let id = self.shown_actor().and_then(|id| id.parse().ok());
