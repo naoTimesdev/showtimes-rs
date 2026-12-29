@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use showtimes_db::m::{IntegrationId, Poster, Project, ProjectProgress, ProjectStatus};
+use showtimes_db::m::{IntegrationId, Poster, Project, ProjectProgress, ProjectStatus, Role};
 use showtimes_derive::EventModel;
 use showtimes_shared::ulid::Ulid;
 
@@ -92,12 +92,29 @@ pub enum ProjectChange {
     /// There is a new role
     RoleAdded { key: String, name: String },
     /// A role is gone, together with its progress in every item
-    RoleRemoved { key: String, name: String },
+    RoleRemoved {
+        key: String,
+        name: String,
+        /// Who had it, not in events from before this was added
+        #[serde(default, with = "showtimes_shared::ulid_opt_serializer")]
+        user: Option<Ulid>,
+    },
     /// A role has another name
     RoleRenamed {
         key: String,
         old_name: String,
         new_name: String,
+    },
+    /// A role has other names in some languages
+    RoleTranslated {
+        role: String,
+        old_translations: Vec<RoleTranslation>,
+        new_translations: Vec<RoleTranslation>,
+    },
+    /// The roles are in another order. Only has the keys that were there before and after.
+    RolesReordered {
+        old_order: Vec<String>,
+        new_order: Vec<String>,
     },
     /// Someone else does a role now, or nobody
     StaffChanged {
@@ -150,6 +167,20 @@ pub enum ProjectChange {
         /// Where the release can be found
         url: Option<String>,
     },
+    /// A progress item that was released already can be found somewhere else
+    ProgressLinkChanged {
+        number: u64,
+        old_url: Option<String>,
+        new_url: Option<String>,
+    },
+}
+
+/// The name of a role in another language
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs, reason = "the fields say what they are")]
+pub struct RoleTranslation {
+    pub locale: String,
+    pub name: String,
 }
 
 impl ProjectChangedEvent {
@@ -175,7 +206,8 @@ impl ProjectChange {
             | Self::ProgressDelayChanged { number, .. }
             | Self::ProgressRenamed { number, .. }
             | Self::ProgressRoleChanged { number, .. }
-            | Self::ProgressReleaseChanged { number, .. } => Some(*number),
+            | Self::ProgressReleaseChanged { number, .. }
+            | Self::ProgressLinkChanged { number, .. } => Some(*number),
             _ => None,
         }
     }
@@ -215,29 +247,46 @@ impl ProjectChange {
     }
 
     fn find_roles(old: &Project, new: &Project, changes: &mut Vec<Self>) {
-        let find = |project: &Project, key: &str| {
-            let mut roles = project.roles.iter();
-            roles.find(|r| r.key() == key).map(|r| r.name().to_string())
-        };
         for role in &old.roles {
-            if find(new, role.key()).is_none() {
+            if find_role(new, role.key()).is_none() {
                 changes.push(Self::RoleRemoved {
                     key: role.key().to_string(),
                     name: role.name().to_string(),
+                    user: find_user(old, role.key()),
                 });
             }
         }
         for role in &new.roles {
             let (key, name) = (role.key().to_string(), role.name().to_string());
-            match find(old, role.key()) {
-                None => changes.push(Self::RoleAdded { key, name }),
-                Some(old_name) if old_name != name => changes.push(Self::RoleRenamed {
-                    key,
-                    old_name,
+            let old_role = find_role(old, role.key());
+            match old_role {
+                None => changes.push(Self::RoleAdded {
+                    key: key.clone(),
+                    name,
+                }),
+                Some(old_role) if old_role.name() != name => changes.push(Self::RoleRenamed {
+                    key: key.clone(),
+                    old_name: old_role.name().to_string(),
                     new_name: name,
                 }),
                 Some(_) => {}
             }
+            let old_translations = old_role.map(translations).unwrap_or_default();
+            let new_translations = translations(role);
+            if old_translations != new_translations {
+                changes.push(Self::RoleTranslated {
+                    role: key,
+                    old_translations,
+                    new_translations,
+                });
+            }
+        }
+        let (old_order, new_order) = (role_order(old, new), role_order(new, old));
+        if old_order != new_order {
+            changes.push(Self::RolesReordered {
+                old_order,
+                new_order,
+            });
         }
         for assignee in &new.assignees {
             let old_user = find_user(old, assignee.key());
@@ -317,9 +366,37 @@ impl ProjectChange {
                     scheduled_at: new_item.scheduled_at,
                     url: new_item.release_url.clone(),
                 });
+            } else if new_item.finished && old_item.release_url != new_item.release_url {
+                changes.push(Self::ProgressLinkChanged {
+                    number,
+                    old_url: old_item.release_url.clone(),
+                    new_url: new_item.release_url.clone(),
+                });
             }
         }
     }
+}
+
+fn find_role<'a>(project: &'a Project, key: &str) -> Option<&'a Role> {
+    project.roles.iter().find(|r| r.key() == key)
+}
+
+fn translations(role: &Role) -> Vec<RoleTranslation> {
+    let translations = role.translations().iter();
+    translations
+        .map(|(locale, name)| RoleTranslation {
+            locale: locale.clone(),
+            name: name.clone(),
+        })
+        .collect()
+}
+
+/// The keys in the order they are shown, only of the roles that `other` has too
+fn role_order(project: &Project, other: &Project) -> Vec<String> {
+    let mut roles: Vec<_> = project.roles.iter().collect();
+    roles.sort();
+    let keys = roles.into_iter().map(|r| r.key().to_string());
+    keys.filter(|key| find_role(other, key).is_some()).collect()
 }
 
 fn find_user(project: &Project, role: &str) -> Option<Ulid> {

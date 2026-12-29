@@ -30,6 +30,12 @@ pub enum EventKind {
     ProjectChanged,
     /// Project deleted event
     ProjectDeleted,
+    /// Someone added an RSS feed
+    FeedCreated,
+    /// The settings of an RSS feed changed, or it failed too often and is off now
+    FeedUpdated,
+    /// Someone removed an RSS feed
+    FeedDeleted,
     /// Collaboration created event
     CollaborationCreated,
     /// Collaboration accepted event

@@ -7,6 +7,7 @@ use showtimes_db::{
     premiums, rss, servers,
     sqlx::PgConnection,
 };
+use showtimes_events::m::{EventKind, FeedEvent};
 use showtimes_gql_common::{
     DbErrorExt, GQLErrorCode, OkResponse, UlidGQL, data_loader::RSSFeedLoader, errors::GQLError,
 };
@@ -16,8 +17,8 @@ use showtimes_rss::FeedEntryCloned;
 use showtimes_shared::ulid::Ulid;
 
 use crate::{
-    IntegrationActionGQL, IntegrationInputGQL, IntegrationValidator, begin, is_string_set,
-    is_vec_set, server_with_privilege, update_integrations,
+    IntegrationActionGQL, IntegrationInputGQL, IntegrationValidator, begin, events_by,
+    is_string_set, is_vec_set, server_with_privilege, update_integrations,
 };
 
 /// The RSS feed input object for creating a new RSS feed
@@ -328,7 +329,11 @@ pub async fn mutate_rss_feed_create(
     rss::save(&mut tx, &mut feed)
         .await
         .db_error(GQLErrorCode::RSSFeedCreateError)?;
-    tx.commit()
+    let mut events = events_by(ctx, user);
+    let event = FeedEvent::new(&feed);
+    events.push_in(server, None, EventKind::FeedCreated, event);
+    events
+        .commit(tx)
         .await
         .db_error(GQLErrorCode::RSSFeedCreateError)?;
 
@@ -362,6 +367,7 @@ pub async fn mutate_rss_feed_update(
         .position(|feed| feed.id == *id)
         .ok_or_else(|| feed_not_found(*id))?;
     let mut feed = feeds.swap_remove(index);
+    let old = feed.clone();
 
     if let Some(enable) = input.enable {
         // `feeds` only has the other feeds left
@@ -419,7 +425,12 @@ pub async fn mutate_rss_feed_update(
     rss::save(&mut tx, &mut feed)
         .await
         .db_error(GQLErrorCode::RSSFeedUpdateError)?;
-    tx.commit()
+    let mut events = events_by(ctx, user);
+    if let Some(event) = FeedEvent::changed(&old, &feed) {
+        events.push_in(server, None, EventKind::FeedUpdated, event);
+    }
+    events
+        .commit(tx)
         .await
         .db_error(GQLErrorCode::RSSFeedUpdateError)?;
 
@@ -436,7 +447,11 @@ pub async fn mutate_rss_feed_delete(
     rss::delete(&mut tx, feed.id)
         .await
         .db_error(GQLErrorCode::RSSFeedDeleteError)?;
-    tx.commit()
+    let mut events = events_by(ctx, user);
+    let event = FeedEvent::new(&feed);
+    events.push_in(feed.creator, None, EventKind::FeedDeleted, event);
+    events
+        .commit(tx)
         .await
         .db_error(GQLErrorCode::RSSFeedDeleteError)?;
 

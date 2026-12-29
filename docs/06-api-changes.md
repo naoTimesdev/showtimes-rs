@@ -162,12 +162,16 @@ The rules are in [09](09-accounts-and-login.md).
     one.
   - `serverId` and `server` say where it belongs. `project` and `server` are `null` once they are deleted.
   - Setting something to what it is already makes no event.
+  - New: `ProjectRoleTranslatedGQL`, `ProjectRolesReorderedGQL` and `ProgressLinkChangedGQL`, and
+    `ProjectRoleRemovedGQL.user`. Skip the ones you do not know, there can be more later.
   - `actor` is the ID of owners of Showtimes too, it was `null` before. Now that is only the system and the master key.
 - `events { log(kind, perPage, cursor) }` (admins only, not with an API key) has the events of every kind, the newest
   first and in pages. `data` is what was saved as JSON, in `snake_case` and without the hashes of API keys. `actorUser`,
   `user`, `project` and `server` are `null` once they are deleted. `people` has the names for the user IDs in `data`.
   New posts of RSS feeds are not in it. `orchestrated` is `true` if it came from a service with the master key, like the
   bot: for the `actor`, or by itself if there is none. It is `false` for events from before this was saved.
+  `FEED_CREATED`, `FEED_UPDATED` and `FEED_DELETED` are only in the log, they have no query or subscription. The address
+  in them ends at the `?`, private feeds have their key there.
 - `serverEvents(id, kind, perPage, cursor)` is the same for one server, only for its admins and owner, and not with an API
   key.
   - It only has events of that server. A collaboration event belongs to the server that acted: the invite is in the log

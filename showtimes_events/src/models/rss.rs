@@ -2,6 +2,9 @@
 //!
 //! This is custom made and not related to the other events model.
 
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use showtimes_db::m::RSSFeed;
 use showtimes_rss::{FeedEntry, FeedEntryCloned, FeedValue, transform_to_cloned_feed};
 
 /// The event structure that is broadcasted and stored
@@ -85,4 +88,71 @@ impl RSSEvent {
     pub fn timestamp(&self) -> jiff::Timestamp {
         self.timestamp
     }
+}
+
+/// An RSS feed was added, changed or removed
+#[derive(Debug, Clone, Serialize)]
+pub struct FeedEvent {
+    /// The feed ID
+    #[serde(with = "showtimes_shared::ulid_serializer")]
+    id: showtimes_shared::ulid::Ulid,
+    /// The address, without what is after the `?`
+    url: String,
+    /// The settings that are different now, only if it was changed
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    before: Map<String, Value>,
+    /// What these settings are now
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    after: Map<String, Value>,
+}
+
+impl FeedEvent {
+    /// The feed was added or removed
+    pub fn new(feed: &RSSFeed) -> Self {
+        Self {
+            id: feed.id,
+            url: public_url(feed),
+            before: Map::new(),
+            after: Map::new(),
+        }
+    }
+
+    /// The feed was changed, `None` if it still is the same
+    pub fn changed(old: &RSSFeed, new: &RSSFeed) -> Option<Self> {
+        let (mut before, mut after) = (settings(old), settings(new));
+        before.retain(|key, value| after[key] != *value);
+        after.retain(|key, _| before.contains_key(key));
+        (!before.is_empty() || old.url != new.url).then(|| Self {
+            before,
+            after,
+            ..Self::new(new)
+        })
+    }
+}
+
+/// Private feeds often have a key after the `?`, or a login: that must not be in an event
+fn public_url(feed: &RSSFeed) -> String {
+    let url = &feed.url;
+    let port = url.port().map(|port| format!(":{port}"));
+    format!(
+        "{}://{}{}{}{}",
+        url.scheme(),
+        url.host_str().unwrap_or_default(),
+        port.unwrap_or_default(),
+        url.path(),
+        if url.query().is_some() { "?…" } else { "" }
+    )
+}
+
+fn settings(feed: &RSSFeed) -> Map<String, Value> {
+    [
+        ("url", json!(public_url(feed))),
+        ("enabled", json!(feed.enabled)),
+        ("integrations", json!(feed.integrations)),
+        ("message", json!(feed.display.message)),
+        ("embed", json!(feed.display.embed)),
+    ]
+    .map(|(key, value)| (key.to_string(), value))
+    .into_iter()
+    .collect()
 }

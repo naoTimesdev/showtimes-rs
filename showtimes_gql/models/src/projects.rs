@@ -128,6 +128,13 @@ pub struct RoleTranslationGQL {
     name: String,
 }
 
+impl RoleTranslationGQL {
+    /// The name of a role in this language
+    pub fn new(locale: String, name: String) -> Self {
+        Self { locale, name }
+    }
+}
+
 /// The role information on the project
 #[derive(SimpleObject, Clone)]
 #[graphql(name = "RoleGQL", complex)]

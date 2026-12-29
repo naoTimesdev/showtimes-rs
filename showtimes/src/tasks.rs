@@ -6,7 +6,10 @@ use std::{
 use futures_util::{StreamExt, stream};
 use reqwest::header::{HeaderMap, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH};
 use showtimes_db::{m::RSSFeed, rss};
-use showtimes_events::m::RSSEvent;
+use showtimes_events::{
+    Events,
+    m::{EventKind, FeedEvent, RSSEvent},
+};
 use showtimes_predictor::{ReleaseModel, SharedPredictor};
 use showtimes_rss::{FeedEntry, manager::make_entry_key};
 use tokio::time::MissedTickBehavior;
@@ -165,7 +168,20 @@ async fn fetch_feed(
     let parsed = match showtimes_rss::parse_feed(feed.url.as_str(), Some(headers)).await {
         Ok(parsed) => parsed,
         Err(err) => {
-            if rss::add_failure(&state.db, feed, max_failures).await? {
+            let mut tx = state.db.begin().await?;
+            let mut events = Events::new(None);
+            let is_given_up = rss::add_failure(&mut *tx, feed, max_failures).await?;
+            if is_given_up {
+                let disabled = RSSFeed {
+                    enabled: false,
+                    ..feed.clone()
+                };
+                if let Some(event) = FeedEvent::changed(feed, &disabled) {
+                    events.push_in(feed.creator, None, EventKind::FeedUpdated, event);
+                }
+            }
+            events.commit(tx).await?;
+            if is_given_up {
                 tracing::warn!(
                     "RSS feed `{}` failed {max_failures} times in a row, it is disabled now",
                     feed.url

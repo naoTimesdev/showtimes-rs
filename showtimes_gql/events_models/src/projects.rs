@@ -3,13 +3,13 @@
 use async_graphql::{ComplexObject, Object, SimpleObject, Union, dataloader::DataLoader};
 
 use errors::GQLError;
-use showtimes_events::m::ProjectChange;
+use showtimes_events::m::{ProjectChange, RoleTranslation};
 use showtimes_gql_common::{
     data_loader::{ProjectDataLoader, ServerDataLoader, UserDataLoader},
     *,
 };
 use showtimes_gql_models::{
-    projects::{PosterGQL, ProjectGQL, ProjectStatusGQL},
+    projects::{PosterGQL, ProjectGQL, ProjectStatusGQL, RoleTranslationGQL},
     servers::ServerGQL,
     users::UserGQL,
 };
@@ -124,6 +124,10 @@ pub enum ProjectChangeGQL {
     RoleRemoved(ProjectRoleRemovedGQL),
     /// A role has another name
     RoleRenamed(ProjectRoleRenamedGQL),
+    /// A role has other names in some languages
+    RoleTranslated(ProjectRoleTranslatedGQL),
+    /// The roles are in another order
+    RolesReordered(ProjectRolesReorderedGQL),
     /// Someone else does a role now, or nobody
     StaffChanged(ProjectStaffChangedGQL),
     /// There is a new progress item
@@ -140,6 +144,8 @@ pub enum ProjectChangeGQL {
     ProgressRoleChanged(ProgressRoleChangedGQL),
     /// A progress item is released, or not anymore
     ProgressReleaseChanged(ProgressReleaseChangedGQL),
+    /// A progress item that was released already can be found somewhere else
+    ProgressLinkChanged(ProgressLinkChangedGQL),
 }
 
 /// The project has another title
@@ -202,12 +208,25 @@ pub struct ProjectRoleAddedGQL {
 
 /// A role is gone, together with its progress in every item
 #[derive(SimpleObject)]
-#[graphql(name = "ProjectRoleRemovedGQL")]
+#[graphql(name = "ProjectRoleRemovedGQL", complex)]
 pub struct ProjectRoleRemovedGQL {
     /// The role key
     key: String,
     /// The role name
     name: String,
+    #[graphql(skip)]
+    user_id: Option<Ulid>,
+}
+
+#[ComplexObject]
+impl ProjectRoleRemovedGQL {
+    /// Who had the role, `null` for nobody, a deleted user or older events
+    async fn user(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<UserGQL>> {
+        load_user(ctx, self.user_id).await
+    }
 }
 
 /// A role has another name
@@ -220,6 +239,28 @@ pub struct ProjectRoleRenamedGQL {
     old_name: String,
     /// The name now
     new_name: String,
+}
+
+/// A role has other names in some languages
+#[derive(SimpleObject)]
+#[graphql(name = "ProjectRoleTranslatedGQL")]
+pub struct ProjectRoleTranslatedGQL {
+    /// The role key
+    role: String,
+    /// The names before
+    old_translations: Vec<RoleTranslationGQL>,
+    /// The names now
+    new_translations: Vec<RoleTranslationGQL>,
+}
+
+/// The roles are in another order
+#[derive(SimpleObject)]
+#[graphql(name = "ProjectRolesReorderedGQL")]
+pub struct ProjectRolesReorderedGQL {
+    /// The role keys in the order before, without added or removed roles
+    old_order: Vec<String>,
+    /// The role keys in the order now, without added or removed roles
+    new_order: Vec<String>,
 }
 
 /// Someone else does a role now, or nobody
@@ -348,6 +389,18 @@ pub struct ProgressReleaseChangedGQL {
     url: Option<String>,
 }
 
+/// A progress item that was released already can be found somewhere else
+#[derive(SimpleObject)]
+#[graphql(name = "ProgressLinkChangedGQL")]
+pub struct ProgressLinkChangedGQL {
+    /// The item number
+    number: u64,
+    /// Where it was before
+    old_url: Option<String>,
+    /// Where it is now
+    new_url: Option<String>,
+}
+
 pub(crate) async fn load_user(
     ctx: &async_graphql::Context<'_>,
     id: Option<Ulid>,
@@ -403,9 +456,37 @@ impl From<&ProjectChange> for ProjectChangeGQL {
             ProjectChange::RoleAdded { key, name } => {
                 Self::RoleAdded(ProjectRoleAddedGQL { key, name })
             }
-            ProjectChange::RoleRemoved { key, name } => {
-                Self::RoleRemoved(ProjectRoleRemovedGQL { key, name })
+            ProjectChange::RoleRemoved { key, name, user } => {
+                Self::RoleRemoved(ProjectRoleRemovedGQL {
+                    key,
+                    name,
+                    user_id: user,
+                })
             }
+            ProjectChange::RoleTranslated {
+                role,
+                old_translations,
+                new_translations,
+            } => {
+                let to_gql = |list: Vec<RoleTranslation>| {
+                    let names = list.into_iter();
+                    names
+                        .map(|t| RoleTranslationGQL::new(t.locale, t.name))
+                        .collect()
+                };
+                Self::RoleTranslated(ProjectRoleTranslatedGQL {
+                    role,
+                    old_translations: to_gql(old_translations),
+                    new_translations: to_gql(new_translations),
+                })
+            }
+            ProjectChange::RolesReordered {
+                old_order,
+                new_order,
+            } => Self::RolesReordered(ProjectRolesReorderedGQL {
+                old_order,
+                new_order,
+            }),
             ProjectChange::RoleRenamed {
                 key,
                 old_name,
@@ -482,6 +563,15 @@ impl From<&ProjectChange> for ProjectChangeGQL {
                 released,
                 scheduled_at: scheduled_at.map(Into::into),
                 url,
+            }),
+            ProjectChange::ProgressLinkChanged {
+                number,
+                old_url,
+                new_url,
+            } => Self::ProgressLinkChanged(ProgressLinkChangedGQL {
+                number,
+                old_url,
+                new_url,
             }),
         }
     }

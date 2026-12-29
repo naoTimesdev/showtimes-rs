@@ -517,7 +517,7 @@ async fn each_change_is_its_own_event(db: DatabaseShared) {
     let mut expected = json!([
         { "type": "renamed", "old_title": "A project", "new_title": "Renamed" },
         { "type": "aliases_changed", "old_aliases": [], "new_aliases": ["Other"] },
-        { "type": "role_removed", "key": "QC", "name": old_name("QC") },
+        { "type": "role_removed", "key": "QC", "name": old_name("QC"), "user": null },
         { "type": "role_renamed", "key": "ED", "old_name": old_name("ED"), "new_name": "Editing" },
         { "type": "role_added", "key": "NEW", "name": "New" },
         { "type": "staff_changed", "role": "TL", "old_user": null, "new_user": owner.id.to_string() },
@@ -1082,6 +1082,134 @@ async fn working_feed() -> String {
         }
     });
     format!("http://127.0.0.1:{port}/rss")
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_log_has_changes_of_feeds_without_their_keys(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let feed = working_feed().await;
+
+    let create = format!(
+        r#"mutation {{ createRssFeed(input: {{ server: "{}", url: "{feed}?passkey=secret" }}) {{ id }} }}"#,
+        server.id
+    );
+    let created = api.run(&owner, &create).await.unwrap();
+    let id = created["createRssFeed"]["id"].as_str().unwrap();
+    let update = |input: &str| {
+        format!(r#"mutation {{ updateRssFeed(id: "{id}", input: {{ {input} }}) {{ id }} }}"#)
+    };
+    api.run(&owner, &update("enable: false")).await.unwrap();
+    // Nothing is different after this one
+    api.run(&owner, &update("enable: false")).await.unwrap();
+    let new_url = format!(r#"url: "{feed}?passkey=another-secret""#);
+    api.run(&owner, &update(&new_url)).await.unwrap();
+    let delete = format!(r#"mutation {{ deleteRssFeed(id: "{id}") {{ success }} }}"#);
+    api.run(&owner, &delete).await.unwrap();
+
+    let log = format!(
+        r#"{{ serverEvents(id: "{}") {{ nodes {{ kind data }} }} }}"#,
+        server.id
+    );
+    let log = api.run(&owner, &log).await.unwrap();
+    let url = format!("{feed}?…");
+    let about = json!({ "id": id, "url": url });
+    let disabled = json!({
+        "id": id, "url": url, "before": { "enabled": true }, "after": { "enabled": false },
+    });
+    assert_eq!(
+        log["serverEvents"]["nodes"],
+        json!([
+            { "kind": "FEED_DELETED", "data": about },
+            { "kind": "FEED_UPDATED", "data": about },
+            { "kind": "FEED_UPDATED", "data": disabled },
+            { "kind": "FEED_CREATED", "data": about },
+        ])
+    );
+}
+
+/// Everything the staff editor can do, and moving a release
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn the_log_has_every_change_of_roles(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let server = api.server(&owner).await;
+    let project = api.project(&server).await;
+    // Runs a change, and returns the data of its events without what is the same in all of them
+    let change = async |input: &str| {
+        let (id, input) = (project.id, input);
+        let update =
+            format!(r#"mutation {{ updateProject(id: "{id}", input: {{ {input} }}) {{ id }} }}"#);
+        sqlx::query("DELETE FROM events")
+            .execute(&api.db)
+            .await
+            .unwrap();
+        api.run(&owner, &update).await.unwrap();
+        let data: Vec<Value> = sqlx::query_scalar(
+            "SELECT data - 'project' - 'server' - 'batch' - 'silent' FROM events ORDER BY id",
+        )
+        .fetch_all(&api.db)
+        .await
+        .unwrap();
+        data
+    };
+
+    let translate = |list: &str| {
+        format!(
+            r#"roles: [{{ action: UPDATE, role: {{ key: "TL", name: "Translator", order: 0, translations: [{list}] }} }}]"#
+        )
+    };
+    change(&translate("")).await;
+    let id = r#"{ locale: "id", name: "Penerjemah" }"#;
+    assert_eq!(
+        change(&translate(id)).await,
+        [json!({
+            "type": "role_translated", "role": "TL", "old_translations": [],
+            "new_translations": [{ "locale": "id", "name": "Penerjemah" }],
+        })]
+    );
+    assert!(change(&translate(id)).await.is_empty());
+
+    let assign = format!(r#"assignees: [{{ role: "TL", id: "{}" }}]"#, owner.id);
+    let owner_id = owner.id.to_string();
+    assert_eq!(
+        change(&assign).await,
+        [json!({ "type": "staff_changed", "role": "TL", "old_user": null, "new_user": owner_id })]
+    );
+
+    let last = project.roles.iter().max().unwrap();
+    let first = format!(
+        r#"roles: [{{ action: UPDATE, role: {{ key: "{}", name: "{}", order: -1 }} }}]"#,
+        last.key(),
+        last.name()
+    );
+    let moved = change(&first).await;
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0]["type"], "roles_reordered");
+    assert_eq!(moved[0]["old_order"][0], "TL");
+    assert_eq!(moved[0]["new_order"][0], last.key());
+    assert_eq!(moved[0]["new_order"][1], "TL");
+
+    // The others stay in their order, so this is only one change
+    let remove = r#"roles: [{ action: REMOVE, role: { key: "TL", name: "Translator" } }]"#;
+    assert_eq!(
+        change(remove).await,
+        [json!({ "type": "role_removed", "key": "TL", "name": "Translator", "user": owner_id })]
+    );
+
+    let link =
+        |url: &str| format!(r#"progress: [{{ number: 1, finished: true, releaseUrl: "{url}" }}]"#);
+    let released = change(&link("https://example.com/1")).await;
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0]["type"], "progress_release_changed");
+    assert_eq!(
+        change(&link("https://example.com/2")).await,
+        [json!({
+            "type": "progress_link_changed", "number": 1,
+            "old_url": "https://example.com/1", "new_url": "https://example.com/2",
+        })]
+    );
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

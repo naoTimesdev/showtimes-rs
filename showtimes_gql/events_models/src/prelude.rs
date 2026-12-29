@@ -57,6 +57,12 @@ pub enum EventKindGQL {
     ProjectChanged = 21,
     /// Project deleted event
     ProjectDeleted = 22,
+    /// Someone added an RSS feed
+    FeedCreated = 30,
+    /// The settings of an RSS feed changed, or it failed too often and is off now
+    FeedUpdated = 31,
+    /// Someone removed an RSS feed
+    FeedDeleted = 32,
     /// Collaboration created event
     CollaborationCreated = 40,
     /// Collaboration accepted event
