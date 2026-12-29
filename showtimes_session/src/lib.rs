@@ -12,6 +12,7 @@ pub mod oauth2;
 pub mod passkey;
 pub mod password;
 pub mod signer;
+pub mod turnstile;
 
 /// Re-export of the algorithms a [`signer::Signer`] can use
 pub use jsonwebtoken::Algorithm;

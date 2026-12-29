@@ -87,6 +87,9 @@ the old ID, and a `UserMerged` event records the mapping.
   time. Attempts are limited per IP and per email. Changing or resetting a password ends the other sessions.
 - Attempts within 15 minutes: 10 for each email and 50 for each IP to log in, 10 registrations for each IP. **Behind a
   reverse proxy set `trusted_proxy = true`**, otherwise everyone counts as the same IP.
+- With `[turnstile]` in the config, creating an account (not through Discord) and asking for a password reset need a
+  token of Cloudflare Turnstile. If Cloudflare cannot be reached, they are refused: otherwise a bot only has to wait for
+  that. Logging in never needs it.
 - A password can be reset with an unverified address only if the account has no Discord, passkeys or API keys. Otherwise someone
   could register with the address of another person, connect their own Discord, and wait.
 - An address that is on an account cannot be registered again, also when it is not verified. An admin has to help then.

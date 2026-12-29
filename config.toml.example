@@ -57,6 +57,12 @@ redirect_url = "https://your.naotimes.ui.instance/callback/discord"
 # smtp_url = "smtps://username:password@smtp.example.com"
 # from = "naoTimes <no-reply@example.com>"
 
+# Cloudflare Turnstile, optional. With it only people can create accounts and ask for a new password, not bots.
+# Make a widget for the domain of the UI at https://dash.cloudflare.com/?to=/:account/turnstile
+# [turnstile]
+# site_key = ""
+# secret_key = ""
+
 # External or metadata services API key
 [external]
 # VNDB Token

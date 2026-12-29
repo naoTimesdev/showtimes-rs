@@ -254,6 +254,9 @@ async fn main() -> color_eyre::Result<()> {
             .map_err(|err| eyre!("The [email] configuration is wrong: {err}"))?;
         schema = schema.data(mailer);
     }
+    if let Some(turnstile) = &config.turnstile {
+        schema = schema.data(showtimes_session::turnstile::Turnstile::new(turnstile));
+    }
     if let Some(tmdb_provider) = tmdb_provider {
         schema = schema.data(tmdb_provider);
     }

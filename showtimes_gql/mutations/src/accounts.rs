@@ -29,6 +29,7 @@ use showtimes_session::{
     oauth2::discord::{DiscordClient, DiscordUser as DiscordProfile},
     passkey::{self, Passkeys},
     password,
+    turnstile::Turnstile,
 };
 use showtimes_shared::{ulid::Ulid, ulid_serializer, ulid_to_uuid};
 
@@ -53,6 +54,9 @@ pub struct UserRegisterInputGQL {
     /// Optional locale for account emails (defaults to Indonesian)
     #[graphql(validator(max_length = 32))]
     locale: Option<String>,
+    /// The token from the Turnstile widget, needed if there is a `turnstileSiteKey`
+    #[graphql(validator(max_length = 2048))]
+    captcha: Option<String>,
 }
 
 /// The input to start creating an account with a passkey only
@@ -68,6 +72,9 @@ pub struct PasskeySignupInputGQL {
     /// Optional locale for account emails (defaults to Indonesian)
     #[graphql(validator(max_length = 32))]
     locale: Option<String>,
+    /// The token from the Turnstile widget, needed if there is a `turnstileSiteKey`
+    #[graphql(validator(max_length = 2048))]
+    captcha: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -107,6 +114,31 @@ pub(crate) async fn limit(
 async fn limit_ip(ctx: &Context<'_>, action: &str, max: u32) -> async_graphql::Result<()> {
     let ip = ctx.data_opt::<ClientIp>().map_or("unknown", |ip| &ip.0);
     limit(ctx, &format!("{action}:ip"), ip, max, 15 * MINUTE).await
+}
+
+/// Refuse bots, if there is something to tell them by
+async fn check_captcha(ctx: &Context<'_>, token: Option<String>) -> async_graphql::Result<()> {
+    let Some(turnstile) = ctx.data_opt::<Turnstile>() else {
+        return Ok(());
+    };
+    let is_person = match token.as_deref() {
+        None | Some("") => false,
+        Some(token) => turnstile.check(token).await.map_err(|err| {
+            tracing::error!("Failed to check a captcha: {err}");
+            GQLError::new(
+                "The captcha cannot be checked right now, try again later",
+                GQLErrorCode::CaptchaUnavailable,
+            )
+        })?,
+    };
+    if !is_person {
+        return GQLError::new(
+            "The captcha is missing, wrong or expired",
+            GQLErrorCode::CaptchaFailed,
+        )
+        .into();
+    }
+    Ok(())
 }
 
 fn check_email(email: &str) -> async_graphql::Result<String> {
@@ -235,6 +267,7 @@ pub async fn register(
     input: UserRegisterInputGQL,
 ) -> async_graphql::Result<UserSessionGQL> {
     limit_ip(ctx, "register", 10).await?;
+    check_captcha(ctx, input.captcha).await?;
     let mut user = User::new(input.username, None);
     user.email = Some(check_email(&input.email)?);
     user.password_hash = Some(hash_password(input.password).await?);
@@ -407,10 +440,13 @@ pub async fn request_password_reset(
     ctx: &Context<'_>,
     email: String,
     locale: Option<String>,
+    captcha: Option<String>,
 ) -> async_graphql::Result<OkResponse> {
     let mailer = need_mailer(ctx)?.clone();
     let email = check_email(&email)?;
     limit_ip(ctx, "reset", 20).await?;
+    // Before the limit for the address, otherwise bots could use that up for someone
+    check_captcha(ctx, captcha).await?;
     limit(ctx, "reset:email", &email.to_lowercase(), 3, HOUR).await?;
 
     // The answer is the same and takes the same time, whether there is an account or not
@@ -1078,6 +1114,7 @@ pub async fn start_passkey_signup(
 ) -> async_graphql::Result<PasskeyChallengeGQL> {
     let checker = need_passkeys(ctx)?;
     limit_ip(ctx, "register", 10).await?;
+    check_captcha(ctx, input.captcha).await?;
 
     let email = input.email.as_deref().map(check_email).transpose()?;
     if let Some(email) = &email {

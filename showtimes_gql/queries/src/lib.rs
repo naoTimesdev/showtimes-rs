@@ -1,6 +1,8 @@
 #![warn(missing_docs, clippy::empty_docs, rustdoc::broken_intra_doc_links)]
 #![doc = include_str!("../../README.md")]
 
+use std::sync::Arc;
+
 use async_graphql::{Context, Object, dataloader::DataLoader};
 
 use showtimes_db::{
@@ -275,6 +277,13 @@ impl QueryRoot {
             .await
             .db_error(GQLErrorCode::NewsRequestFails)?;
         Ok(news.into_iter().map(NewsGQL::from).collect())
+    }
+
+    /// The key for the widget of Cloudflare Turnstile, `null` if this server has no captcha
+    #[graphql(name = "turnstileSiteKey")]
+    async fn turnstile_site_key(&self, ctx: &Context<'_>) -> Option<String> {
+        let config = ctx.data_unchecked::<Arc<showtimes_shared::Config>>();
+        Some(config.turnstile.as_ref()?.site_key.clone())
     }
 
     /// Version and startup information for the running server (admins only)

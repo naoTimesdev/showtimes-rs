@@ -26,6 +26,7 @@ use showtimes_session::{
     oauth2::discord::DiscordClient,
     passkey::Passkeys,
     signer::Signer,
+    turnstile::Turnstile,
 };
 use showtimes_shared::{Config, config::Email, ulid::Ulid};
 use tokio::{
@@ -1068,6 +1069,82 @@ async fn log_in_with_a_passkey(db: DatabaseShared) {
     assert_eq!(api.run(Some(&other), &remove).await, Err(1026));
     api.run(Some(&session), &remove).await.unwrap();
     assert_eq!(api.login_passkey(&mut device).await, Err(1026));
+}
+
+/// Only knows the token "person", and is broken for "broken"
+async fn fake_turnstile() -> Turnstile {
+    let verify = |Form(form): Form<HashMap<String, String>>| async move {
+        assert_eq!(form["secret"], "secret");
+        Json(match form["response"].as_str() {
+            "person" => json!({ "success": true, "error-codes": [] }),
+            "broken" => json!({ "success": false, "error-codes": ["invalid-input-secret"] }),
+            _ => json!({ "success": false, "error-codes": ["invalid-input-response"] }),
+        })
+    };
+    let app = Router::new().route("/", routing::post(verify));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let config = showtimes_shared::config::Turnstile {
+        site_key: "site".into(),
+        secret_key: "secret".into(),
+    };
+    Turnstile::new(&config).with_url(&url)
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn bots_are_refused(db: DatabaseShared) {
+    let api = Api::new(db).await;
+    let turnstile = fake_turnstile().await;
+    let run = async |query: &str| {
+        // Not the limit for each address, this is not about that
+        let request = Request::new(query)
+            .data(ClientIp(
+                showtimes_shared::ulid_serializer::default().to_string(),
+            ))
+            .data(turnstile.clone());
+        let response = api.schema.execute(request).await;
+        let response = serde_json::to_value(response).unwrap();
+        let code = response.pointer("/errors/0/extensions/code");
+        code.map_or(Ok(()), |code| Err(code.as_i64().unwrap()))
+    };
+
+    let account = |email: &str, captcha: &str| {
+        format!(
+            r#"mutation {{ registerUser(input: {{ username: "alice", email: "{}", password: "{PASSWORD}" {captcha} }}) {{ token }} }}"#,
+            api.email(email)
+        )
+    };
+    let passkey = |captcha: &str| {
+        format!(
+            r#"mutation {{ startPasskeySignup(input: {{ username: "alice" {captcha} }}) {{ token }} }}"#
+        )
+    };
+    let reset = |captcha: &str| {
+        format!(
+            r#"mutation {{ requestPasswordReset(email: "{}" {captcha}) {{ success }} }}"#,
+            api.email("alice")
+        )
+    };
+    let refused = [
+        ("", 106),
+        (r#", captcha: """#, 106),
+        (r#", captcha: "bot""#, 106),
+        (r#", captcha: "broken""#, 107),
+    ];
+    for (captcha, code) in refused {
+        assert_eq!(run(&account("alice", captcha)).await, Err(code));
+        assert_eq!(run(&passkey(captcha)).await, Err(code));
+        assert_eq!(run(&reset(captcha)).await, Err(code));
+    }
+
+    let person = r#", captcha: "person""#;
+    assert_eq!(run(&account("alice", person)).await, Ok(()));
+    api.mail().await;
+    assert_eq!(run(&passkey(person)).await, Ok(()));
+    // The refused ones did not count for this address, which has 3 in an hour
+    assert_eq!(run(&reset(person)).await, Ok(()));
+    api.mail().await;
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

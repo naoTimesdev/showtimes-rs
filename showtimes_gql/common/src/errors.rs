@@ -91,6 +91,10 @@ pub enum GQLErrorCode {
     MissingModification = 104,
     /// Too many attempts in a short time
     TooManyRequests = 105,
+    /// The captcha is missing, wrong, expired or was used already
+    CaptchaFailed = 106,
+    /// The captcha cannot be checked right now
+    CaptchaUnavailable = 107,
     /// I/O error
     IOError = 110,
     /// Image upload error

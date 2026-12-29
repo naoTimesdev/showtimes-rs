@@ -148,8 +148,13 @@ impl MutationRoot {
             validator(max_length = 32)
         )]
         locale: Option<String>,
+        #[graphql(
+            desc = "The token from the Turnstile widget, needed if there is a `turnstileSiteKey`",
+            validator(max_length = 2048)
+        )]
+        captcha: Option<String>,
     ) -> async_graphql::Result<OkResponse> {
-        accounts::request_password_reset(ctx, email, locale).await
+        accounts::request_password_reset(ctx, email, locale, captcha).await
     }
 
     /// Choose a new password with the token from the email, and log in

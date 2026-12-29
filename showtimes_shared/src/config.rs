@@ -120,6 +120,23 @@ impl std::fmt::Debug for Email {
     }
 }
 
+/// Cloudflare Turnstile, to keep bots from creating accounts and sending emails
+#[derive(Clone, Deserialize)]
+pub struct Turnstile {
+    /// The key for the widget, everyone can see this one
+    pub site_key: String,
+    /// The key to check the answers with
+    pub secret_key: String,
+}
+
+impl std::fmt::Debug for Turnstile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Turnstile")
+            .field("site_key", &self.site_key)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The external or metadata services API key
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExternalServices {
@@ -257,6 +274,9 @@ pub struct Config {
     /// Sending emails, optional
     #[serde(default)]
     pub email: Option<Email>,
+    /// Keeping bots out, optional
+    #[serde(default)]
+    pub turnstile: Option<Turnstile>,
     /// The external or metadata services API key
     pub external: ExternalServices,
     /// The storage configuration
@@ -428,6 +448,15 @@ impl Config {
 
         if self.ui_url.contains("your.naotimes.ui") {
             bail_verify!(NoDefault, "UI address (ui_url)")
+        }
+
+        if let Some(turnstile) = &self.turnstile {
+            if turnstile.site_key.is_empty() {
+                bail_verify!(Required, "Turnstile site key")
+            }
+            if turnstile.secret_key.is_empty() {
+                bail_verify!(Required, "Turnstile secret key")
+            }
         }
 
         // --> Database will be verified when loading the connection
