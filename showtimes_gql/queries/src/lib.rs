@@ -234,7 +234,9 @@ impl QueryRoot {
         PaginatedGQL::users(ctx, &filter, &page).await
     }
 
-    /// Progress items of every active project that you can see, the oldest first
+    /// Progress items of every project that you can see, the oldest first
+    ///
+    /// Paused and archived projects only have the items that were released.
     #[graphql(
         guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::Specific(APIKeyCapability::QueryProjects))"
     )]
@@ -271,7 +273,6 @@ impl QueryRoot {
         let projects = ProjectFilter {
             servers: server_ids.map(|ids| ids.into_iter().map(|id| *id).collect()),
             member: (user.kind == UserKind::User).then_some(user.id),
-            status: Some(showtimes_db::m::ProjectStatus::Active),
             ..Default::default()
         };
         let items = ItemFilter {

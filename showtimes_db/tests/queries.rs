@@ -572,6 +572,20 @@ async fn someone_else_can_do_one_item(db: DatabaseShared) {
         .unwrap();
     assert_eq!((found, total), (vec![(show.id, 2), (show.id, 1)], 6));
 
+    // An archived project only has what was released
+    let mut old = project(&db, &srv, "Old", 2).await;
+    old.status = ProjectStatus::Archived;
+    old.progress[0].set_finished(true);
+    save(&db, &mut old).await;
+    let only_old = ProjectFilter {
+        ids: Some(vec![old.id]),
+        ..Default::default()
+    };
+    let (found, _) = projects::list_items(&db, &only_old, &all(), 10)
+        .await
+        .unwrap();
+    assert_eq!(found, [(old.id, 1)]);
+
     // They keep it with another account
     let carol = user(&db, "carol").await;
     let people = users::find_by_server(&db, srv.id).await.unwrap();

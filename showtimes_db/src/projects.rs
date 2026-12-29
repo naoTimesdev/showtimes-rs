@@ -272,6 +272,8 @@ pub struct ItemFilter {
 
 /// List the numbers of progress items with their project, and count them all.
 ///
+/// Of a paused or archived project only what was released, the rest may never come out.
+///
 /// The oldest first, and those without a date last.
 pub async fn list_items(
     db: impl PgExecutor<'_>,
@@ -284,6 +286,7 @@ pub async fn list_items(
         JOIN projects t ON t.id = i.project_id WHERE ",
     );
     projects.push_to(&mut query)?;
+    query.push(" AND (t.status = 'active' OR i.finished)");
     if let Some(todo) = items.todo {
         query.push(" AND NOT i.finished AND ");
         todo.push_to(&mut query, "i.number");

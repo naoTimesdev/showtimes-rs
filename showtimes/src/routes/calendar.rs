@@ -10,7 +10,6 @@ use axum::{
 use jiff::{Timestamp, ToSpan};
 use showtimes_db::{
     DatabaseShared, calendars,
-    m::ProjectStatus,
     projects::{self, ItemFilter, ProjectFilter},
     sqlx,
 };
@@ -56,7 +55,6 @@ async fn create_calendar(
     // Looked up every time, so who leaves a server does not see it here anymore
     let visible = ProjectFilter {
         member: Some(user),
-        status: Some(ProjectStatus::Active),
         ..Default::default()
     };
     let now = Timestamp::now();

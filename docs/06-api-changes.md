@@ -55,8 +55,8 @@ The rules are in [09](09-accounts-and-login.md).
 - `projects` has a `todo` argument for the current episode: `MINE` if a role of the user is not done, `RELEASE` if all of
   them are. Archived projects are never in it. `STUCK` is for managers: the current episode was scheduled more than 3 days
   ago, nothing in the project changed for 2 weeks, or there is a role that nobody does.
-- `episodes(serverIds, todo, released, from, until, unscheduled, limit)` lists episodes of every active project that the
-  user can see, each with its `project`. The oldest first and those without a date last. `todo` looks at every episode
+- `episodes(serverIds, todo, released, from, until, unscheduled, limit)` lists episodes of every project that the user
+  can see, each with its `project`. Paused and archived projects only have the episodes that were released. The oldest first and those without a date last. `todo` looks at every episode
   here, not only at the current one, except for `STUCK`. There are no pages: at most 500, and `total` has how many there
   are.
 - `RoleStatusGQL.substitute` is someone else who does the role only in this episode, `null` if it is who has it in the
