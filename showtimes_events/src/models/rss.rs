@@ -2,6 +2,7 @@
 //!
 //! This is custom made and not related to the other events model.
 
+use super::only_different;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use showtimes_db::m::RSSFeed;
@@ -119,9 +120,7 @@ impl FeedEvent {
 
     /// The feed was changed, `None` if it still is the same
     pub fn changed(old: &RSSFeed, new: &RSSFeed) -> Option<Self> {
-        let (mut before, mut after) = (settings(old), settings(new));
-        before.retain(|key, value| after[key] != *value);
-        after.retain(|key, _| before.contains_key(key));
+        let (before, after) = only_different(settings(old), settings(new));
         (!before.is_empty() || old.url != new.url).then(|| Self {
             before,
             after,

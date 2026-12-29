@@ -35,6 +35,14 @@ pub async fn latest(
     .await
 }
 
+/// Get news and lock them until the transaction ends
+pub async fn find_for_update(db: impl PgExecutor<'_>, id: Ulid) -> sqlx::Result<Option<News>> {
+    sqlx::query_as("SELECT * FROM news WHERE id = $1 FOR UPDATE")
+        .bind(ulid_to_uuid(id))
+        .fetch_optional(db)
+        .await
+}
+
 pub async fn insert(db: impl PgExecutor<'_>, news: &News) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO news (id, title, body, link, published_at, created, updated)

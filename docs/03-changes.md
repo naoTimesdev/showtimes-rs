@@ -197,4 +197,8 @@ In `../naoTimesUIV3`, on `master`. What is still missing is in [07](07-ui-backlo
   for that, events from before this are missing there.
 - The event log also has changes of RSS feeds, of the translations and the order of roles, and of the link of something that
   is released already. When a role is removed, it says who had it.
+- The log for admins of Showtimes also has changes of news, and of how someone logs in: the password, email address and
+  passkeys. It only says what changed, never the password or address. New accounts say how they were made, deleted and
+  merged ones keep their name, and collaborations say with which servers. Feeds that are turned off because premium ended
+  are in it too, and saving something without a change is not anymore.
 - Events remember if they came through a service with the master key, like the bot, or directly from someone.

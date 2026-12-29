@@ -80,11 +80,16 @@ impl Events {
         }
     }
 
-    /// Add an event
+    /// Add an event, except when it has the same `before` and `after`: then nothing happened
     pub fn push<T>(&mut self, kind: m::EventKind, data: T)
     where
         T: Serialize + Clone + Send + Sync + 'static,
     {
+        // Data that cannot be saved is an error later
+        let json = serde_json::to_value(&data).unwrap_or_default();
+        if json.get("before").is_some() && json.get("before") == json.get("after") {
+            return;
+        }
         let event = m::SHEvent::new(kind, data, self.actor.clone());
         self.pending.push((Box::new(event), None));
     }

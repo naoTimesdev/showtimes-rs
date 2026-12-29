@@ -399,6 +399,18 @@ impl Api {
         users::save(&mut conn, user).await.unwrap();
     }
 
+    /// What the log says about how this user logs in, the oldest first
+    async fn security(&self, id: Ulid) -> Vec<Value> {
+        sqlx::query_scalar(
+            "SELECT data - 'id' FROM events WHERE kind = 'user_security_changed'
+            AND data->>'id' = $1 AND actor = $1 ORDER BY id",
+        )
+        .bind(id.to_string())
+        .fetch_all(&self.db)
+        .await
+        .unwrap()
+    }
+
     async fn server(&self, members: Vec<ServerUser>) -> Server {
         let mut server = Server::new("A server", members);
         let mut conn = self.db.acquire().await.unwrap();
@@ -694,6 +706,17 @@ async fn a_new_password_ends_other_sessions(db: DatabaseShared) {
         .unwrap();
     assert_eq!(api.login(&api.email("alice"), PASSWORD).await, Err(1020));
 
+    // A new address is told too, but not what it is
+    let move_to = format!(
+        r#"mutation {{ setPassword(password: "a third horse", currentPassword: "another horse", email: "{}") {{ token }} }}"#,
+        api.email("alice2")
+    );
+    let session = new["token"].as_str().unwrap();
+    api.run(Some(session), &move_to).await.unwrap();
+    let changes = ["password_changed", "password_changed", "email_changed"];
+    let expected = changes.map(|change| json!({ "type": change }));
+    assert_eq!(api.security(id).await, expected);
+
     // An API key is not enough
     let mut user = api.reload(id).await;
     let key = showtimes_shared::APIKey::new();
@@ -732,6 +755,17 @@ async fn emails_verify_and_reset(db: DatabaseShared) {
     assert_eq!(api.reset(&reset, "a third horse").await, Err(130));
     assert!(api.session(&session).await.is_none());
     api.login(&email, "another horse").await.unwrap();
+
+    // Only what happened, and nothing that was refused
+    let expected = json!([{ "type": "email_verified" }, { "type": "password_reset" }]);
+    assert_eq!(json!(api.security(id).await), expected);
+    let all: String = sqlx::query_scalar("SELECT string_agg(data::text, '') FROM events")
+        .fetch_one(&api.db)
+        .await
+        .unwrap();
+    for secret in [&email, "horse", "argon2"] {
+        assert!(!all.contains(secret));
+    }
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -756,6 +790,14 @@ async fn log_in_with_discord(db: DatabaseShared) {
     let api = Api::new(db).await;
     let (id, _) = api.login_discord("1").await.unwrap();
     assert_eq!(api.login_discord("1").await.unwrap().0, id);
+    // Logging in again changes nothing
+    let events: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT kind, data->>'login' FROM events")
+            .fetch_all(&api.db)
+            .await
+            .unwrap();
+    let created = ("user_created".to_string(), Some("discord".to_string()));
+    assert_eq!(events, [created]);
 
     // A placeholder becomes the account
     let placeholder = User::new("2".into(), Some(DiscordUser::new("2", "2")));
@@ -981,7 +1023,7 @@ async fn a_placeholder_is_merged_right_away(db: DatabaseShared) {
             .await
             .unwrap();
     assert_eq!(kind, "user_merged");
-    let expected = json!({ "id": id.to_string(), "merged": placeholder.id.to_string() });
+    let expected = json!({ "id": id.to_string(), "merged": placeholder.id.to_string(), "merged_username": "1" });
     assert_eq!(data, expected);
 }
 
@@ -1186,6 +1228,19 @@ async fn passkey_only_signup_works_and_prevents_lockout(db: DatabaseShared) {
     let second = api.add_passkey(&session, &mut second_device).await;
     assert_ne!(second["id"], json!(passkey_id));
     api.run(Some(&session), &remove).await.unwrap();
+    // It is gone, so nothing happens
+    assert!(api.run(Some(&session), &remove).await.is_err());
+    let expected = [
+        json!({ "type": "passkey_added", "name": "Phone" }),
+        json!({ "type": "passkey_removed", "name": "Laptop" }),
+    ];
+    assert_eq!(api.security(user_id).await, expected);
+    let login: String =
+        sqlx::query_scalar("SELECT data->>'login' FROM events WHERE kind = 'user_created'")
+            .fetch_one(&api.db)
+            .await
+            .unwrap();
+    assert_eq!(login, "passkey");
 
     // Duplicate email is refused when starting passkey signup
     assert_eq!(api.run(None, start).await, Err(1002));
@@ -1389,6 +1444,16 @@ async fn delete_an_account(db: DatabaseShared) {
     api.save(&mut target).await;
     api.run(Some(&alice), &carol).await.unwrap();
     assert!(!api.exists(carol_id).await);
+
+    // The log still has their names
+    let gone: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT data->>'username', actor FROM events WHERE kind = 'user_deleted' ORDER BY id",
+    )
+    .fetch_all(&api.db)
+    .await
+    .unwrap();
+    let by = |name: &str, actor: Ulid| (name.to_string(), Some(actor.to_string()));
+    assert_eq!(gone, [by("bob", bob_id), by("carol", alice_id)]);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

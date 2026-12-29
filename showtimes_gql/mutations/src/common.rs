@@ -472,7 +472,7 @@ pub(crate) fn push_collab_left(
                 project.server,
                 Some(project.project),
                 EventKind::CollaborationDeleted,
-                CollabDeletedEvent::new(sync.id, project, staying.len() < 2),
+                CollabDeletedEvent::new(sync, project, staying.len() < 2),
             );
         }
     }

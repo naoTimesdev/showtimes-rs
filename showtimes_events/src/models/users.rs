@@ -10,22 +10,27 @@ pub struct UserCreatedEvent {
     #[event_copy]
     id: showtimes_shared::ulid::Ulid,
     username: String,
-}
-
-impl From<showtimes_db::m::User> for UserCreatedEvent {
-    fn from(user: showtimes_db::m::User) -> Self {
-        Self {
-            id: user.id,
-            username: user.username,
-        }
-    }
+    /// How they log in: `password`, `discord`, `passkey`, or `placeholder` if they never did. Not in
+    /// events from before this was added
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login: Option<String>,
 }
 
 impl From<&showtimes_db::m::User> for UserCreatedEvent {
     fn from(user: &showtimes_db::m::User) -> Self {
+        let login = if !user.registered {
+            "placeholder"
+        } else if user.password_hash.is_some() {
+            "password"
+        } else if user.discord_meta.is_some() {
+            "discord"
+        } else {
+            "passkey"
+        };
         Self {
             id: user.id,
             username: user.username.clone(),
+            login: Some(login.to_string()),
         }
     }
 }
@@ -75,24 +80,17 @@ pub struct UserDeletedEvent {
     #[serde(with = "showtimes_shared::ulid_serializer")]
     #[event_copy]
     id: showtimes_shared::ulid::Ulid,
-}
-
-impl UserDeletedEvent {
-    /// Create a new user deleted event
-    pub fn new(id: showtimes_shared::ulid::Ulid) -> Self {
-        Self { id }
-    }
-}
-
-impl From<showtimes_db::m::User> for UserDeletedEvent {
-    fn from(user: showtimes_db::m::User) -> Self {
-        Self { id: user.id }
-    }
+    /// Nobody can look it up anymore. Not in events from before this was added
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
 }
 
 impl From<&showtimes_db::m::User> for UserDeletedEvent {
     fn from(user: &showtimes_db::m::User) -> Self {
-        Self { id: user.id }
+        Self {
+            id: user.id,
+            username: Some(user.username.clone()),
+        }
     }
 }
 
@@ -109,11 +107,55 @@ pub struct UserMergedEvent {
     #[serde(with = "showtimes_shared::ulid_serializer")]
     #[event_copy]
     merged: showtimes_shared::ulid::Ulid,
+    /// The name of the account that is gone, not in events from before this was added
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merged_username: Option<String>,
 }
 
 impl UserMergedEvent {
     /// Create a new user merged event
-    pub fn new(id: showtimes_shared::ulid::Ulid, merged: showtimes_shared::ulid::Ulid) -> Self {
-        Self { id, merged }
+    pub fn new(id: showtimes_shared::ulid::Ulid, gone: &showtimes_db::m::User) -> Self {
+        Self {
+            id,
+            merged: gone.id,
+            merged_username: Some(gone.username.clone()),
+        }
     }
+}
+
+/// How someone logs in changed. Only says what, never the password or the email address.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserSecurityChangedEvent {
+    /// The account
+    #[serde(with = "showtimes_shared::ulid_serializer")]
+    pub id: showtimes_shared::ulid::Ulid,
+    /// What changed
+    #[serde(flatten)]
+    pub change: UserSecurityChange,
+}
+
+/// See [`UserSecurityChangedEvent`]
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UserSecurityChange {
+    /// There was no password before
+    PasswordSet,
+    /// They knew the old password
+    PasswordChanged,
+    /// With the link in an email
+    PasswordReset,
+    /// There is another email address, or a first one
+    EmailChanged,
+    /// The email address is theirs
+    EmailVerified,
+    /// They can log in with another passkey
+    PasskeyAdded {
+        /// What they called it
+        name: String,
+    },
+    /// They cannot log in with a passkey anymore
+    PasskeyRemoved {
+        /// What they called it
+        name: String,
+    },
 }

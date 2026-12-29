@@ -73,24 +73,18 @@ pub struct ServerDeletedEvent {
     #[serde(with = "showtimes_shared::ulid_serializer")]
     #[event_copy]
     id: showtimes_shared::ulid::Ulid,
+    /// Nobody can look it up anymore. Not in events from before this was added
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 impl ServerDeletedEvent {
     /// Creates a new server deleted event
-    pub fn new(id: showtimes_shared::ulid::Ulid) -> Self {
-        Self { id }
-    }
-}
-
-impl From<showtimes_db::m::Server> for ServerDeletedEvent {
-    fn from(value: showtimes_db::m::Server) -> Self {
-        Self { id: value.id }
-    }
-}
-
-impl From<&showtimes_db::m::Server> for ServerDeletedEvent {
-    fn from(value: &showtimes_db::m::Server) -> Self {
-        Self { id: value.id }
+    pub fn new(id: showtimes_shared::ulid::Ulid, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: Some(name.into()),
+        }
     }
 }
 

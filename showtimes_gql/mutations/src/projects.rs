@@ -1276,7 +1276,7 @@ pub async fn mutate_projects_delete(
             project.creator,
             Some(project.id),
             EventKind::CollaborationRetracted,
-            CollabRetractedEvent::from(invite),
+            CollabRetractedEvent::new(invite, project.creator),
         );
     }
 

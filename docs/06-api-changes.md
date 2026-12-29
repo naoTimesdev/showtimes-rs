@@ -172,6 +172,11 @@ The rules are in [09](09-accounts-and-login.md).
   bot: for the `actor`, or by itself if there is none. It is `false` for events from before this was saved.
   `FEED_CREATED`, `FEED_UPDATED` and `FEED_DELETED` are only in the log, they have no query or subscription. The address
   in them ends at the `?`, private feeds have their key there.
+  The same goes for `NEWS_CREATED`, `NEWS_UPDATED`, `NEWS_DELETED` and `USER_SECURITY_CHANGED`. The last one has a `type`:
+  `password_set`, `password_changed`, `password_reset`, `email_changed`, `email_verified`, `passkey_added` or
+  `passkey_removed`, those two with the `name` of the passkey. `partners` has the names of the other servers of a
+  collaboration.
+- `UserUpdated` and `ServerUpdated` are not sent anymore when nothing changed, like for logging in with Discord again.
 - `serverEvents(id, kind, perPage, cursor)` is the same for one server, only for its admins and owner, and not with an API
   key.
   - It only has events of that server. A collaboration event belongs to the server that acted: the invite is in the log

@@ -1,13 +1,17 @@
 //! Writing news, the guards only let admins do it
 
 use async_graphql::InputObject;
-use showtimes_db::{DatabaseShared, m::News, news};
+use showtimes_db::{
+    m::{News, User},
+    news,
+};
+use showtimes_events::m::{EventKind, NewsEvent};
 use showtimes_gql_common::{
     DateTimeGQL, DbErrorExt, GQLErrorCode, OkResponse, UlidGQL, errors::GQLError,
 };
 use showtimes_gql_models::news::NewsGQL;
 
-use crate::ValidateLink;
+use crate::{ValidateLink, begin, events_by};
 
 /// The content of news
 #[derive(InputObject)]
@@ -49,6 +53,7 @@ fn not_found(id: UlidGQL) -> GQLError {
 
 pub async fn mutate_news_create(
     ctx: &async_graphql::Context<'_>,
+    user: &User,
     input: NewsInputGQL,
 ) -> async_graphql::Result<NewsGQL> {
     let input = input.clean()?;
@@ -58,7 +63,14 @@ pub async fn mutate_news_create(
     if let Some(date) = input.published_at {
         created.published_at = *date;
     }
-    news::insert(ctx.data_unchecked::<DatabaseShared>(), &created)
+    let mut tx = begin(ctx).await?;
+    news::insert(&mut *tx, &created)
+        .await
+        .db_error(GQLErrorCode::NewsCreateError)?;
+    let mut events = events_by(ctx, user);
+    events.push(EventKind::NewsCreated, NewsEvent::new(&created));
+    events
+        .commit(tx)
         .await
         .db_error(GQLErrorCode::NewsCreateError)?;
     Ok(created.into())
@@ -66,12 +78,18 @@ pub async fn mutate_news_create(
 
 pub async fn mutate_news_update(
     ctx: &async_graphql::Context<'_>,
+    user: &User,
     id: UlidGQL,
     input: NewsInputGQL,
 ) -> async_graphql::Result<NewsGQL> {
     let input = input.clean()?;
+    let mut tx = begin(ctx).await?;
+    let old = news::find_for_update(&mut *tx, *id)
+        .await
+        .db_error(GQLErrorCode::NewsUpdateError)?
+        .ok_or_else(|| not_found(id))?;
     let updated = news::update(
-        ctx.data_unchecked::<DatabaseShared>(),
+        &mut *tx,
         *id,
         &input.title,
         &input.body,
@@ -81,18 +99,35 @@ pub async fn mutate_news_update(
     .await
     .db_error(GQLErrorCode::NewsUpdateError)?
     .ok_or_else(|| not_found(id))?;
+    let mut events = events_by(ctx, user);
+    if let Some(event) = NewsEvent::changed(&old, &updated) {
+        events.push(EventKind::NewsUpdated, event);
+    }
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::NewsUpdateError)?;
     Ok(updated.into())
 }
 
 pub async fn mutate_news_delete(
     ctx: &async_graphql::Context<'_>,
+    user: &User,
     id: UlidGQL,
 ) -> async_graphql::Result<OkResponse> {
-    let is_deleted = news::delete(ctx.data_unchecked::<DatabaseShared>(), *id)
+    let mut tx = begin(ctx).await?;
+    let deleted = news::find_for_update(&mut *tx, *id)
+        .await
+        .db_error(GQLErrorCode::NewsDeleteError)?
+        .ok_or_else(|| not_found(id))?;
+    news::delete(&mut *tx, *id)
         .await
         .db_error(GQLErrorCode::NewsDeleteError)?;
-    if !is_deleted {
-        return Err(not_found(id).into());
-    }
+    let mut events = events_by(ctx, user);
+    events.push(EventKind::NewsDeleted, NewsEvent::new(&deleted));
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::NewsDeleteError)?;
     Ok(OkResponse::ok("News deleted"))
 }

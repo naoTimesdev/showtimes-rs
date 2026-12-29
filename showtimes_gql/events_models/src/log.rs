@@ -103,6 +103,12 @@ impl EventLogPaginatedGQL {
                     key.remove("key");
                 }
             }
+            // The ID of another server, `partners` has its name
+            if server.is_some()
+                && let Some(data) = data.as_object_mut()
+            {
+                data.remove("partners");
+            }
             EventLogGQL {
                 by_outsider: entry.event.actor().is_some_and(&is_outsider),
                 data,
@@ -178,7 +184,8 @@ impl EventLogGQL {
             EventKind::UserCreated
             | EventKind::UserUpdated
             | EventKind::UserDeleted
-            | EventKind::UserMerged => self.entry.event.data()["id"].as_str(),
+            | EventKind::UserMerged
+            | EventKind::UserSecurityChanged => self.entry.event.data()["id"].as_str(),
             _ => None,
         };
         load_user(ctx, id.and_then(|id| id.parse().ok())).await
@@ -203,6 +210,23 @@ impl EventLogGQL {
         let people = loader.load_many(ids).await?.into_values();
         Ok(people
             .map(|user| UserGQL::from(user).with_disable_server_fetch())
+            .collect())
+    }
+
+    /// The names of the servers on the other side of a collaboration, without those that are deleted
+    async fn partners(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
+        let ids: Vec<Ulid> = self.entry.event.data()["partners"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str()?.parse().ok())
+            .collect();
+        let loader = ctx.data_unchecked::<DataLoader<ServerDataLoader>>();
+        let mut servers = loader.load_many(ids.iter().copied()).await?;
+        Ok(ids
+            .iter()
+            .filter_map(|id| servers.remove(id))
+            .map(|server| server.name)
             .collect())
     }
 
@@ -231,7 +255,7 @@ impl EventLogGQL {
     }
 
     /// Everything that was saved about it, without the hashes of API keys. In the log of a server, the ID of someone
-    /// with a role who is not in there is `hidden`.
+    /// with a role who is not in there is `hidden`, and `partners` is only the field of the event.
     async fn data(&self) -> Json<&Value> {
         Json(&self.data)
     }

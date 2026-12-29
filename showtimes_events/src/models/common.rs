@@ -16,6 +16,8 @@ pub enum EventKind {
     UserDeleted,
     /// Two accounts of the same person became one
     UserMerged,
+    /// How someone logs in changed: the password, the email address or a passkey
+    UserSecurityChanged,
     /// Server created event
     ServerCreated,
     /// Server updated event
@@ -46,6 +48,12 @@ pub enum EventKind {
     CollaborationDeleted,
     /// Collaboration retracted event, used when the initiator cancels
     CollaborationRetracted,
+    /// An admin wrote news
+    NewsCreated,
+    /// An admin changed news
+    NewsUpdated,
+    /// An admin deleted news
+    NewsDeleted,
 }
 
 impl std::fmt::Display for EventKind {

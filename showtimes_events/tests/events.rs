@@ -1,7 +1,7 @@
 //! Tests for saving, publishing and watching events
 
 use futures_util::{FutureExt, Stream, StreamExt};
-use showtimes_db::{DatabaseShared, MIGRATOR, page::Page};
+use showtimes_db::{DatabaseShared, MIGRATOR, m::User, page::Page};
 use showtimes_events::{Events, m::*};
 use showtimes_shared::ulid::Ulid;
 
@@ -12,7 +12,10 @@ async fn push(db: &DatabaseShared, count: usize) -> Vec<Ulid> {
         .map(|_| showtimes_shared::ulid_serializer::default())
         .collect();
     for id in &ids {
-        events.push(EventKind::ServerDeleted, ServerDeletedEvent::new(*id));
+        events.push(
+            EventKind::ServerDeleted,
+            ServerDeletedEvent::new(*id, "A server"),
+        );
     }
     events.commit(db.begin().await.unwrap()).await.unwrap();
     ids
@@ -81,7 +84,7 @@ async fn a_failed_change_publishes_nothing(db: DatabaseShared) {
     let mut stream = Box::pin(showtimes_events::watch(&db, kind, None));
     let id = showtimes_shared::ulid_serializer::default();
     let mut events = Events::new(None);
-    events.push(kind, ServerDeletedEvent::new(id));
+    events.push(kind, ServerDeletedEvent::new(id, "A server"));
     let mut tx = db.begin().await.unwrap();
     // Breaks the transaction, like any failed query would
     assert!(sqlx::query("SELECT 1 / 0").execute(&mut *tx).await.is_err());
@@ -98,9 +101,20 @@ async fn a_failed_change_publishes_nothing(db: DatabaseShared) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn the_log_has_every_kind_and_starts_with_the_newest(db: DatabaseShared) {
     let mut ids = push(&db, 3).await;
-    let user = showtimes_shared::ulid_serializer::default();
+    let deleted = User::new("gone".to_string(), None);
+    let user = deleted.id;
     let mut events = Events::new(None);
-    events.push(EventKind::UserDeleted, UserDeletedEvent::new(user));
+    events.push(EventKind::UserDeleted, UserDeletedEvent::from(&deleted));
+    // Nothing happened, so there is nothing to tell
+    let same = || {
+        let mut data = UserUpdatedDataEvent::default();
+        data.set_name("gone");
+        data
+    };
+    events.push(
+        EventKind::UserUpdated,
+        UserUpdatedEvent::new(user, same(), same()),
+    );
     events.commit(db.begin().await.unwrap()).await.unwrap();
     ids.push(user);
     ids.reverse();
@@ -139,6 +153,7 @@ async fn the_log_can_read_every_kind(db: DatabaseShared) {
         UserUpdated,
         UserDeleted,
         UserMerged,
+        UserSecurityChanged,
         ServerCreated,
         ServerUpdated,
         ServerDeleted,
@@ -154,6 +169,9 @@ async fn the_log_can_read_every_kind(db: DatabaseShared) {
         CollaborationRejected,
         CollaborationDeleted,
         CollaborationRetracted,
+        NewsCreated,
+        NewsUpdated,
+        NewsDeleted,
     ];
     let mut events = Events::new(None);
     for kind in kinds {
@@ -170,4 +188,29 @@ async fn the_log_can_read_every_kind(db: DatabaseShared) {
             .iter()
             .all(|k| log.iter().any(|e| e.event.kind() == *k))
     );
+}
+
+/// Events from before something was added to them still have to work
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn older_events_can_be_read(db: DatabaseShared) {
+    let id = showtimes_shared::ulid_serializer::default();
+    let mut events = Events::new(None);
+    for kind in [
+        EventKind::UserDeleted,
+        EventKind::ServerDeleted,
+        EventKind::CollaborationRejected,
+    ] {
+        events.push(kind, serde_json::json!({ "id": id.to_string() }));
+    }
+    events.commit(db.begin().await.unwrap()).await.unwrap();
+
+    async fn read<T: serde::de::DeserializeOwned>(db: &DatabaseShared, kind: EventKind) -> T {
+        let found = showtimes_events::find_after(db, kind, Ulid::nil(), None);
+        let data: SHEvent<serde_json::Value> = found.await.unwrap().remove(0);
+        serde_json::from_value(data.data().clone()).unwrap()
+    }
+    let user: UserDeletedEvent = read(&db, EventKind::UserDeleted).await;
+    let server: ServerDeletedEvent = read(&db, EventKind::ServerDeleted).await;
+    let invite: CollabRejectedEvent = read(&db, EventKind::CollaborationRejected).await;
+    assert_eq!([user.id(), server.id(), invite.id()], [id; 3]);
 }

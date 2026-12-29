@@ -43,6 +43,8 @@ pub enum EventKindGQL {
     UserDeleted = 3,
     /// Two accounts of the same person became one
     UserMerged = 4,
+    /// How someone logs in changed: the password, the email address or a passkey
+    UserSecurityChanged = 5,
     /// Server created event
     ServerCreated = 10,
     /// Server updated event
@@ -73,6 +75,12 @@ pub enum EventKindGQL {
     CollaborationDeleted = 43,
     /// Collaboration retracted event, used when the initiator cancels
     CollaborationRetracted = 44,
+    /// An admin wrote news
+    NewsCreated = 50,
+    /// An admin changed news
+    NewsUpdated = 51,
+    /// An admin deleted news
+    NewsDeleted = 52,
 }
 
 /// The event structure that is broadcasted and stored

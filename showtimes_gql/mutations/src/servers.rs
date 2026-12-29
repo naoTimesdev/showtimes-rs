@@ -14,8 +14,8 @@ use showtimes_db::{
     users,
 };
 use showtimes_events::m::{
-    CollabRetractedEvent, EventKind, ProjectDeletedEvent, ServerCreatedEvent, ServerDeletedEvent,
-    ServerPremiumChangedEvent, ServerUpdatedDataEvent, ServerUpdatedEvent,
+    CollabRetractedEvent, EventKind, FeedEvent, ProjectDeletedEvent, ServerCreatedEvent,
+    ServerDeletedEvent, ServerPremiumChangedEvent, ServerUpdatedDataEvent, ServerUpdatedEvent,
 };
 use showtimes_fs::{FsFileKind, FsPool};
 use showtimes_gql_common::{
@@ -393,9 +393,11 @@ pub async fn mutate_servers_delete(
 
     let mut tx = begin(ctx).await?;
     // Nothing can be added to the server from here on
-    servers::find_for_update(&mut tx, &[*id])
+    let server = servers::find_for_update(&mut tx, &[*id])
         .await
-        .db_error(GQLErrorCode::ServerRequestFails)?;
+        .db_error(GQLErrorCode::ServerRequestFails)?
+        .pop()
+        .ok_or_else(|| server_not_found(*id))?;
 
     let mut events = events_by(ctx, user);
     let syncs = collabs::find_syncs_by_servers(&mut *tx, &[*id])
@@ -410,7 +412,7 @@ pub async fn mutate_servers_delete(
             *id,
             None,
             EventKind::CollaborationRetracted,
-            CollabRetractedEvent::from(invite),
+            CollabRetractedEvent::new(invite, *id),
         );
     }
     let server_projects = projects::find_by_servers(&mut *tx, &[*id])
@@ -424,13 +426,13 @@ pub async fn mutate_servers_delete(
     }
 
     // This takes everything that belongs to the server with it
-    let deleted = servers::delete(&mut tx, &[*id])
+    servers::delete(&mut tx, &[*id])
         .await
         .db_error(GQLErrorCode::ServerDeleteError)?;
-    if deleted == 0 {
-        return Err(server_not_found(*id).into());
-    }
-    events.push(EventKind::ServerDeleted, ServerDeletedEvent::new(*id));
+    events.push(
+        EventKind::ServerDeleted,
+        ServerDeletedEvent::new(*id, server.name),
+    );
     events
         .commit(tx)
         .await
@@ -519,6 +521,17 @@ pub async fn mutate_servers_premium_delete(
         .await
         .db_error(GQLErrorCode::ServerPremiumDeleteError)?;
 
+    let mut events = events_by(ctx, user);
+    events.push(
+        EventKind::ServerPremiumChanged,
+        ServerPremiumChangedEvent {
+            id: premium.target,
+            premium: premium.id,
+            added_seconds: None,
+            ends_at: None,
+        },
+    );
+
     // Without premium, only the oldest feeds stay enabled
     let has_premium = premiums::find_by_servers(&mut *tx, &[premium.target])
         .await
@@ -533,23 +546,17 @@ pub async fn mutate_servers_premium_delete(
             .db_error(GQLErrorCode::RSSFeedRequestFails)?;
         feeds.sort_by_key(|feed| feed.created);
         for feed in feeds.iter_mut().filter(|f| f.enabled).skip(limit) {
+            let old = feed.clone();
             feed.enabled = false;
             rss::save(&mut tx, feed)
                 .await
                 .db_error(GQLErrorCode::RSSFeedUpdateError)?;
+            if let Some(event) = FeedEvent::changed(&old, feed) {
+                events.push_in(feed.creator, None, EventKind::FeedUpdated, event);
+            }
         }
     }
 
-    let mut events = events_by(ctx, user);
-    events.push(
-        EventKind::ServerPremiumChanged,
-        ServerPremiumChangedEvent {
-            id: premium.target,
-            premium: premium.id,
-            added_seconds: None,
-            ends_at: None,
-        },
-    );
     events
         .commit(tx)
         .await

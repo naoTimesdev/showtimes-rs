@@ -10,9 +10,12 @@ use showtimes_db::{
     sqlx::{Postgres, Transaction},
     users,
 };
-use showtimes_events::m::{
-    EventKind, UserCreatedEvent, UserDeletedEvent, UserMergedEvent, UserUpdatedDataEvent,
-    UserUpdatedEvent,
+use showtimes_events::{
+    Events,
+    m::{
+        EventKind, UserCreatedEvent, UserDeletedEvent, UserMergedEvent, UserSecurityChange,
+        UserSecurityChangedEvent, UserUpdatedDataEvent, UserUpdatedEvent,
+    },
 };
 use showtimes_fs::{FsFileKind, FsPool};
 use showtimes_gql_common::{
@@ -253,6 +256,14 @@ async fn start_session(ctx: &Context<'_>, user: &User) -> async_graphql::Result<
     Ok(UserSessionGQL::new(user, None))
 }
 
+fn push_security(events: &mut Events, user: &User, change: UserSecurityChange) {
+    let event = UserSecurityChangedEvent {
+        id: user.id,
+        change,
+    };
+    events.push(EventKind::UserSecurityChanged, event);
+}
+
 /// Log out everywhere, then log in again
 async fn restart_session(ctx: &Context<'_>, user: &User) -> async_graphql::Result<UserSessionGQL> {
     sessions(ctx)
@@ -351,9 +362,20 @@ pub async fn set_password(
         )
         .into();
     }
-    user.password_hash = Some(hash);
+    let change = match user.password_hash.replace(hash) {
+        Some(_) => UserSecurityChange::PasswordChanged,
+        None => UserSecurityChange::PasswordSet,
+    };
     save_email(&mut tx, &mut user).await?;
-    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
+    let mut events = events_by(ctx, &user);
+    push_security(&mut events, &user, change);
+    if is_new_email {
+        push_security(&mut events, &user, UserSecurityChange::EmailChanged);
+    }
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
 
     if is_new_email {
         send_verification(ctx, &user, None);
@@ -415,7 +437,12 @@ pub async fn verify_email(ctx: &Context<'_>, token: String) -> async_graphql::Re
     users::save(&mut tx, &mut user)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
-    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
+    let mut events = events_by(ctx, &user);
+    push_security(&mut events, &user, UserSecurityChange::EmailVerified);
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
     Ok(OkResponse::ok("The email address is verified"))
 }
 
@@ -502,7 +529,12 @@ pub async fn reset_password(
     users::save(&mut tx, &mut user)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
-    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
+    let mut events = events_by(ctx, &user);
+    push_security(&mut events, &user, UserSecurityChange::PasswordReset);
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
 
     restart_session(ctx, &user).await
 }
@@ -634,12 +666,16 @@ pub async fn login_discord(
     let (mut user, events) = if let Some(known) = known {
         let mut user = lock_user(&mut tx, known.id).await?;
         let event = set_discord(&mut user, discord);
+        let had_email = user.email.is_some();
         add_discord_email(&mut tx, &mut user, &profile).await?;
         users::save(&mut tx, &mut user)
             .await
             .db_error(GQLErrorCode::UserUpdateError)?;
         let mut events = events_by(ctx, &user);
         events.push(EventKind::UserUpdated, event);
+        if !had_email && user.email.is_some() {
+            push_security(&mut events, &user, UserSecurityChange::EmailChanged);
+        }
         (user, events)
     } else {
         // Having the same email does not prove that it is the same person, the password does
@@ -745,6 +781,7 @@ async fn merge(
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
     let event = set_discord(&mut user, discord);
+    let merged = UserMergedEvent::new(user.id, &gone);
     user.kind = user.kind.max(gone.kind);
     user.api_key.extend(gone.api_key);
     user.avatar = user.avatar.or(gone.avatar);
@@ -753,10 +790,7 @@ async fn merge(
         .db_error(GQLErrorCode::UserUpdateError)?;
 
     let mut events = events_by(ctx, &user);
-    events.push(
-        EventKind::UserMerged,
-        UserMergedEvent::new(user.id, gone.id),
-    );
+    events.push(EventKind::UserMerged, merged);
     events.push(EventKind::UserUpdated, event);
     events
         .commit(tx)
@@ -1045,8 +1079,19 @@ pub async fn finish_passkey_registration(
         created: jiff::Timestamp::now(),
         last_used: None,
     };
-    let db = ctx.data_unchecked::<showtimes_db::DatabaseShared>();
-    passkeys::save(db, &passkey)
+    let mut tx = begin(ctx).await?;
+    passkeys::save(&mut *tx, &passkey)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
+    let mut events = events_by(ctx, requester);
+    let name = passkey.name.clone();
+    push_security(
+        &mut events,
+        requester,
+        UserSecurityChange::PasskeyAdded { name },
+    );
+    events
+        .commit(tx)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
     Ok(passkey.into())
@@ -1216,12 +1261,22 @@ pub async fn remove_passkey(
         )
         .into();
     }
-    let removed = passkeys::delete(&mut *tx, requester.id, id)
+    let Some(passkey) = known.into_iter().find(|p| p.id == id) else {
+        return Err(passkey_refused().into());
+    };
+    passkeys::delete(&mut *tx, requester.id, id)
         .await
         .db_error(GQLErrorCode::UserUpdateError)?;
-    if !removed {
-        return Err(passkey_refused().into());
-    }
-    tx.commit().await.db_error(GQLErrorCode::UserUpdateError)?;
+    let mut events = events_by(ctx, requester);
+    let name = passkey.name;
+    push_security(
+        &mut events,
+        requester,
+        UserSecurityChange::PasskeyRemoved { name },
+    );
+    events
+        .commit(tx)
+        .await
+        .db_error(GQLErrorCode::UserUpdateError)?;
     Ok(OkResponse::ok("The passkey is removed"))
 }

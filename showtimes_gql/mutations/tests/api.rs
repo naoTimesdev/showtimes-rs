@@ -666,7 +666,7 @@ async fn the_log_of_a_server_shows_nothing_of_others(db: DatabaseShared) {
     let log = |server: showtimes_shared::ulid::Ulid| {
         format!(
             r#"{{ serverEvents(id: "{server}") {{
-                nodes {{ kind byOutsider actor actorUser {{ id }} server {{ id }} project {{ id }} data }}
+                nodes {{ kind byOutsider actor actorUser {{ id }} server {{ id }} project {{ id }} partners data }}
                 pageInfo {{ total nextCursor }}
             }} }}"#
         )
@@ -698,6 +698,9 @@ async fn the_log_of_a_server_shows_nothing_of_others(db: DatabaseShared) {
     assert_eq!(nodes[0]["actorUser"], Value::Null);
     assert_eq!(nodes[1]["kind"], "COLLABORATION_ACCEPTED");
     assert_eq!(nodes[1]["actor"], other_owner.id.to_string());
+    // Only the name of the other server
+    assert_eq!(nodes[1]["partners"], json!(["A server"]));
+    assert_eq!(own[1]["partners"], json!(["A server"]));
     // Nothing in the whole answer belongs to someone else
     for (events, server, project) in [
         (&own, &project.creator, &project),
@@ -1052,6 +1055,16 @@ async fn premium_decides_how_many_feeds_are_enabled(db: DatabaseShared) {
     let feeds = rss::find_by_servers(&api.db, &[server.id]).await.unwrap();
     let enabled: Vec<bool> = feeds.iter().map(|f| f.enabled).collect();
     assert_eq!(enabled, [true, true, false]);
+    // The log says that it was turned off together with the premium time
+    let off: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT data->>'id' FROM events
+        WHERE kind = 'feed_updated' AND data->'after' = '{\"enabled\": false}' AND server_id = $1",
+    )
+    .bind(showtimes_shared::ulid_to_uuid(server.id))
+    .fetch_all(&api.db)
+    .await
+    .unwrap();
+    assert_eq!(off, [Some(feeds[2].id.to_string())]);
 
     let log: Vec<(Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT actor, (data->>'added_seconds')::bigint FROM events
@@ -2110,7 +2123,33 @@ async fn only_admins_write_news(db: DatabaseShared) {
         json!({ "news": [{ "title": "Later" }, { "title": "Newer" }] })
     );
 
+    // Nothing is different the second time
+    api.run(&admin, &update).await.unwrap();
     api.run(&admin, &delete).await.unwrap();
+    let log = "{ events { log { nodes { kind actor data } } } }";
+    assert_eq!(api.run(&user, log).await, Err(1005));
+    let log = api.run(&admin, log).await.unwrap();
+    let log = log["events"]["log"]["nodes"].as_array().unwrap();
+    let kinds: Vec<_> = log.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "NEWS_DELETED",
+            "NEWS_CREATED",
+            "NEWS_UPDATED",
+            "NEWS_CREATED"
+        ]
+    );
+    assert!(log.iter().all(|e| e["actor"] == admin.id.to_string()));
+    assert_eq!(log[0]["data"], json!({ "id": id, "title": "Newer" }));
+    assert_eq!(
+        log[2]["data"],
+        json!({
+            "id": id, "title": "Newer",
+            "before": { "title": "New", "body": "**Bold**", "link": "https://example.com/new" },
+            "after": { "title": "Newer", "body": "", "link": null },
+        })
+    );
     assert_eq!(api.run(&user, list).await.unwrap(), json!({ "news": [] }));
     assert_eq!(api.run(&admin, &delete).await, Err(8001));
     assert_eq!(api.run(&admin, &update).await, Err(8001));

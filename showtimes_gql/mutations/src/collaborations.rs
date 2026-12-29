@@ -158,7 +158,7 @@ pub async fn mutate_collaborations_initiate(
         invite.source.server,
         Some(invite.source.project),
         EventKind::CollaborationCreated,
-        CollabCreatedEvent::from(&invite),
+        CollabCreatedEvent::new(&invite, invite.source.server),
     );
     events
         .commit(tx)
@@ -250,7 +250,7 @@ pub async fn mutate_collaborations_accept(
         target.server,
         Some(target.project),
         EventKind::CollaborationAccepted,
-        CollabAcceptedEvent::new(invite.id, sync.id),
+        CollabAcceptedEvent::new(invite.id, &sync, target.server),
     );
     events
         .commit(tx)
@@ -294,14 +294,14 @@ pub async fn mutate_collaborations_cancel(
             server,
             invite.target.project,
             EventKind::CollaborationRejected,
-            CollabRejectedEvent::from(&invite),
+            CollabRejectedEvent::new(&invite, server),
         );
     } else {
         events.push_in(
             server,
             Some(invite.source.project),
             EventKind::CollaborationRetracted,
-            CollabRetractedEvent::from(&invite),
+            CollabRetractedEvent::new(&invite, server),
         );
     }
     events

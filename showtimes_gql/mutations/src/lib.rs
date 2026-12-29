@@ -945,7 +945,8 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The news")] input: news::NewsInputGQL,
     ) -> async_graphql::Result<NewsGQL> {
-        news::mutate_news_create(ctx, input).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+        news::mutate_news_create(ctx, user, input).await
     }
 
     /// Replace news, without a link it has none afterwards. The date stays if there is no new one.
@@ -959,7 +960,8 @@ impl MutationRoot {
         #[graphql(desc = "The news ID to change")] id: showtimes_gql_common::UlidGQL,
         #[graphql(desc = "The news")] input: news::NewsInputGQL,
     ) -> async_graphql::Result<NewsGQL> {
-        news::mutate_news_update(ctx, id, input).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+        news::mutate_news_update(ctx, user, id, input).await
     }
 
     /// Delete news
@@ -972,7 +974,8 @@ impl MutationRoot {
         ctx: &Context<'_>,
         #[graphql(desc = "The news ID to delete")] id: showtimes_gql_common::UlidGQL,
     ) -> async_graphql::Result<OkResponse> {
-        news::mutate_news_delete(ctx, id).await
+        let user = ctx.data_unchecked::<showtimes_db::m::User>();
+        news::mutate_news_delete(ctx, user, id).await
     }
 
     /// Preview RSS feed template or display.
