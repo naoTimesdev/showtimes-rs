@@ -653,6 +653,171 @@ async fn a_release_can_have_a_link(db: DatabaseShared) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn the_log_of_a_server_shows_nothing_of_others(db: DatabaseShared) {
+    let api = Api::new(db);
+    let [(owner, project), (other_owner, other)] = api.collaboration().await;
+    let log = |server: showtimes_shared::ulid::Ulid| {
+        format!(
+            r#"{{ serverEvents(id: "{server}") {{
+                nodes {{ kind byOutsider actor actorUser {{ id }} server {{ id }} project {{ id }} data }}
+                pageInfo {{ total nextCursor }}
+            }} }}"#
+        )
+    };
+
+    // Shared, so this changes the project of the other server too
+    let done = set_progress(&project, "number: 1, finished: true");
+    api.run(&owner, &done).await.unwrap();
+    // Belongs to no server
+    let rename = r#"mutation { updateUser(input: { username: "renamed" }) { id } }"#;
+    api.run(&owner, rename).await.unwrap();
+
+    let own = api.run(&owner, &log(project.creator)).await.unwrap();
+    let own = own["serverEvents"]["nodes"].as_array().unwrap().clone();
+    let kinds: Vec<_> = own.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["PROJECT_CHANGED", "COLLABORATION_CREATED"]);
+    for event in &own {
+        assert_eq!(event["byOutsider"], false);
+        assert_eq!(event["actorUser"]["id"], owner.id.to_string());
+    }
+
+    let theirs = api.run(&other_owner, &log(other.creator)).await.unwrap();
+    assert_eq!(theirs["serverEvents"]["pageInfo"]["total"], 2);
+    let nodes = theirs["serverEvents"]["nodes"].as_array().unwrap();
+    // The other one did this, but nobody here may know who
+    assert_eq!(nodes[0]["kind"], "PROJECT_CHANGED");
+    assert_eq!(nodes[0]["byOutsider"], true);
+    assert_eq!(nodes[0]["actor"], Value::Null);
+    assert_eq!(nodes[0]["actorUser"], Value::Null);
+    assert_eq!(nodes[1]["kind"], "COLLABORATION_ACCEPTED");
+    assert_eq!(nodes[1]["actor"], other_owner.id.to_string());
+    // Nothing in the whole answer belongs to someone else
+    for (events, server, project) in [
+        (&own, &project.creator, &project),
+        (nodes, &other.creator, &other),
+    ] {
+        for event in events {
+            assert_eq!(event["server"]["id"], server.to_string());
+            assert_eq!(event["project"]["id"], project.id.to_string());
+        }
+    }
+    let answer = theirs.to_string();
+    for id in [owner.id, project.id, project.creator] {
+        assert!(!answer.contains(&id.to_string()));
+    }
+
+    // The names of who was added, and of who was removed since then
+    let person = api.user("person").await;
+    for change in [
+        "setServerMember(privilege: MANAGER, ",
+        "removeServerMember(",
+    ] {
+        let change = format!(
+            r#"mutation {{ {change}id: "{}", userId: "{}") {{ id }} }}"#,
+            project.creator, person.id
+        );
+        api.run(&owner, &change).await.unwrap();
+        let query = format!(
+            r#"{{ serverEvents(id: "{}") {{ nodes {{ people {{ id username }} }} }} }}"#,
+            project.creator
+        );
+        let found = api.run(&owner, &query).await.unwrap();
+        let mut names: Vec<_> = found["serverEvents"]["nodes"][0]["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["username"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["person", "renamed"]);
+    }
+
+    // Staff is shared too. Someone of the other server is only named as long as they have a role here
+    let staff = |id: &str| {
+        format!(
+            r#"mutation {{ updateProject(id: "{}", input: {{ assignees: [{{ role: "TL", id: {id} }}] }}) {{ id }} }}"#,
+            project.id
+        )
+    };
+    let person_id = person.id.to_string();
+    api.run(&owner, &staff(&format!("\"{person_id}\"")))
+        .await
+        .unwrap();
+    let staffed = log(other.creator).replace("data }", "data people { username } }");
+    let shown = api.run(&other_owner, &staffed).await.unwrap();
+    let newest = &shown["serverEvents"]["nodes"][0];
+    assert_eq!(newest["people"], json!([{ "username": "person" }]));
+    assert_eq!(newest["data"]["new_user"], person_id);
+    api.run(&owner, &staff("null")).await.unwrap();
+    let hidden = api.run(&other_owner, &staffed).await.unwrap();
+    let nodes = hidden["serverEvents"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes[0]["data"]["old_user"], "hidden");
+    assert_eq!(nodes[1]["data"]["new_user"], "hidden");
+    assert!(!hidden.to_string().contains(&person_id));
+    assert!(!hidden.to_string().contains("\"person\""));
+
+    let theirs = api.run(&other_owner, &log(other.creator)).await.unwrap();
+    // An event of another server as the cursor does not open its log
+    let foreign: uuid::Uuid = sqlx::query_scalar("SELECT id FROM events ORDER BY id DESC LIMIT 1")
+        .fetch_one(&api.db)
+        .await
+        .unwrap();
+    let from = format!(
+        r#"serverEvents(cursor: "{}", "#,
+        showtimes_shared::uuid_to_ulid(foreign)
+    );
+    let query = log(other.creator).replace("serverEvents(", &from);
+    let page = api.run(&other_owner, &query).await.unwrap();
+    assert_eq!(
+        page["serverEvents"]["nodes"],
+        theirs["serverEvents"]["nodes"]
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn only_admins_of_a_server_can_read_its_log(db: DatabaseShared) {
+    let api = Api::new(db);
+    let owner = api.user("owner").await;
+    let other_owner = api.user("other owner").await;
+    api.server(&other_owner).await;
+    let mut server = api.server(&owner).await;
+    let mut members = vec![];
+    for (name, privilege, allowed) in [
+        ("admin", UserPrivilege::Admin, true),
+        ("manager", UserPrivilege::Manager, false),
+        ("project manager", UserPrivilege::ProjectManager, false),
+    ] {
+        let user = api.user(name).await;
+        server.owners.push(ServerUser::new(user.id, privilege));
+        members.push((user, allowed));
+    }
+    api.save_server(&mut server).await;
+    members.extend([
+        (owner, true),
+        (User::stub_owner(), true),
+        (other_owner, false),
+        (api.user("stranger").await, false),
+    ]);
+
+    let query = format!(
+        r#"{{ serverEvents(id: "{}") {{ nodes {{ id }} }} }}"#,
+        server.id
+    );
+    for (user, allowed) in &members {
+        let answer = api.run(user, &query).await;
+        assert_eq!(answer.is_ok(), *allowed, "{}", user.username);
+        if !allowed {
+            assert_eq!(answer, Err(1005), "{}", user.username);
+        }
+        // Being an admin of a server does not open the log of everything
+        let all = api.run(user, "{ events { log { nodes { id } } } }").await;
+        assert_eq!(all.is_ok(), user.kind == UserKind::Owner);
+    }
+    let response = api.schema.execute(Request::new(query)).await;
+    assert!(!response.errors.is_empty());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_deleted_server_takes_everything_with_it(db: DatabaseShared) {
     let api = Api::new(db);
     let [(owner, project), (_, other)] = api.collaboration().await;

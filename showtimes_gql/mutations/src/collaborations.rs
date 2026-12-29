@@ -154,7 +154,9 @@ pub async fn mutate_collaborations_initiate(
         .await
         .db_error(GQLErrorCode::ServerInviteCreateError)?;
     let mut events = events_by(user);
-    events.push(
+    events.push_in(
+        invite.source.server,
+        Some(invite.source.project),
         EventKind::CollaborationCreated,
         CollabCreatedEvent::from(&invite),
     );
@@ -207,7 +209,12 @@ pub async fn mutate_collaborations_accept(
             projects::save(&mut tx, &mut copy)
                 .await
                 .db_error(GQLErrorCode::ProjectCreateError)?;
-            events.push(EventKind::ProjectCreated, ProjectCreatedEvent::from(&copy));
+            events.push_in(
+                copy.creator,
+                Some(copy.id),
+                EventKind::ProjectCreated,
+                ProjectCreatedEvent::from(&copy),
+            );
             copy
         }
     };
@@ -239,7 +246,9 @@ pub async fn mutate_collaborations_accept(
         .await
         .db_error(GQLErrorCode::ServerSyncCreateError)?;
 
-    events.push(
+    events.push_in(
+        target.server,
+        Some(target.project),
         EventKind::CollaborationAccepted,
         CollabAcceptedEvent::new(invite.id, sync.id),
     );
@@ -281,12 +290,16 @@ pub async fn mutate_collaborations_cancel(
 
     let mut events = events_by(user);
     if is_deny {
-        events.push(
+        events.push_in(
+            server,
+            invite.target.project,
             EventKind::CollaborationRejected,
             CollabRejectedEvent::from(&invite),
         );
     } else {
-        events.push(
+        events.push_in(
+            server,
+            Some(invite.source.project),
             EventKind::CollaborationRetracted,
             CollabRetractedEvent::from(&invite),
         );

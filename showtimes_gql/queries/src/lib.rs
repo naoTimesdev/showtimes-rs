@@ -20,6 +20,7 @@ use showtimes_gql_common::{
     guard::{APIKeyVerify, AuthUserAndAPIKeyGuard, AuthUserMinimumGuard, visible_minimum_admin},
 };
 use showtimes_gql_events::QueryEventsRoot;
+use showtimes_gql_events_models::{log::EventLogPaginatedGQL, prelude::EventKindGQL};
 use showtimes_gql_models::{
     common::PaginatedGQL,
     news::NewsGQL,
@@ -329,6 +330,30 @@ impl QueryRoot {
     async fn search(&self) -> QuerySearchRoot {
         // This is just an empty root which has dynamic fields
         QuerySearchRoot
+    }
+
+    /// What happened in one server, the newest first, only for its admins.
+    ///
+    /// Only what belongs to that server, and without who did it if they are not in there.
+    #[graphql(
+        name = "serverEvents",
+        guard = "AuthUserAndAPIKeyGuard::new(UserKindGQL::User, APIKeyVerify::NotAllowed)"
+    )]
+    async fn server_events(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "The server ID")] id: showtimes_gql_common::UlidGQL,
+        #[graphql(desc = "Only events of this kind")] kind: Option<EventKindGQL>,
+        #[graphql(
+            name = "perPage",
+            desc = "The number of events to return, default to 20",
+            validator(minimum = 2, maximum = 100)
+        )]
+        per_page: Option<u32>,
+        #[graphql(desc = "The cursor to start from")] cursor: Option<showtimes_gql_common::UlidGQL>,
+    ) -> async_graphql::Result<EventLogPaginatedGQL> {
+        let page = showtimes_gql_common::SortOrderGQL::IdDesc.into_page(cursor, per_page);
+        EventLogPaginatedGQL::query_server(ctx, id, kind, &page).await
     }
 
     /// Query events updates from specific IDs

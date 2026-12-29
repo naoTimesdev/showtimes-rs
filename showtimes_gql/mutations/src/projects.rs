@@ -1162,7 +1162,9 @@ pub async fn mutate_projects_create(
         .await
         .db_error(GQLErrorCode::ProjectCreateError)?;
     let mut events = events_by(user);
-    events.push(
+    events.push_in(
+        project.creator,
+        Some(project.id),
         EventKind::ProjectCreated,
         ProjectCreatedEvent::from(&project),
     );
@@ -1270,7 +1272,9 @@ pub async fn mutate_projects_delete(
         .await
         .db_error(GQLErrorCode::ServerInviteRequestFails)?;
     for invite in &invites {
-        events.push(
+        events.push_in(
+            project.creator,
+            Some(project.id),
             EventKind::CollaborationRetracted,
             CollabRetractedEvent::from(invite),
         );

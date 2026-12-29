@@ -406,7 +406,9 @@ pub async fn mutate_servers_delete(
         .await
         .db_error(GQLErrorCode::ServerInviteRequestFails)?;
     for invite in &invites {
-        events.push(
+        events.push_in(
+            *id,
+            None,
             EventKind::CollaborationRetracted,
             CollabRetractedEvent::from(invite),
         );

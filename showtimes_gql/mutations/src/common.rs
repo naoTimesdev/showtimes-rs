@@ -461,10 +461,12 @@ pub(crate) fn push_collab_left(
     is_leaving: impl Fn(&ServerCollaborationSyncTarget) -> bool,
 ) {
     for sync in syncs {
-        let (leaving, staying): (Vec<_>, Vec<_>) =
+        let (leaving, staying): (Vec<&ServerCollaborationSyncTarget>, Vec<_>) =
             sync.projects.iter().partition(|p| is_leaving(p));
         for project in leaving {
-            events.push(
+            events.push_in(
+                project.server,
+                Some(project.project),
                 EventKind::CollaborationDeleted,
                 CollabDeletedEvent::new(sync.id, project, staying.len() < 2),
             );

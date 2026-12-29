@@ -27,7 +27,7 @@ Features of the legacy React UI (`../naoTimesUI`) against the Nuxt UI (`../naoTi
 | Members of a server, their rights, leaving, passing it on | Yes, in the server settings | |
 | Own name and picture, delete the account | Yes | |
 | Find, rename and delete users, for admins | Yes | |
-| See who changed what, for admins | Yes, the event log. The legacy UI has none | |
+| See who changed what | Yes, in the log of a server for its admins, and in the one of everything for admins of Showtimes. The legacy UI has none | |
 | API keys: create, see, delete | Yes, on the account page. The legacy UI has none | |
 | Embed code generator | Yes, in the server settings | |
 | Project counts of a server | Yes, in the server settings | |

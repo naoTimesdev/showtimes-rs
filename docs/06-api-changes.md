@@ -164,7 +164,14 @@ The rules are in [09](09-accounts-and-login.md).
   - Setting something to what it is already makes no event.
 - `events { log(kind, perPage, cursor) }` (admins only, not with an API key) has the events of every kind, the newest
   first and in pages. `data` is what was saved as JSON, in `snake_case` and without the hashes of API keys. `actorUser`,
-  `user`, `project` and `server` are `null` once they are deleted. New posts of RSS feeds are not in it.
+  `user`, `project` and `server` are `null` once they are deleted. `people` has the names for the user IDs in `data`.
+  New posts of RSS feeds are not in it.
+- `serverEvents(id, kind, perPage, cursor)` is the same for one server, only for its admins and owner, and not with an API
+  key.
+  - It only has events of that server. A collaboration event belongs to the server that acted: the invite is in the log
+    of who sent it, the answer in the one of who gave it.
+  - Projects in a collaboration share their changes and staff. Who made a change is hidden if they are not in this
+    server, then `byOutsider` is `true`. Someone who had a role but is not in the server now is `hidden` in `data`.
 - `events { serverPremiumChanged }` tells who gave how much premium time to which server, or took it away.
 - `projectDeleted` and `watchProjectDeleted` have the `serverId` and `title` too.
 - A project that is copied by accepting a collaboration has a "created" event.

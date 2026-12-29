@@ -572,7 +572,7 @@ impl ServerGQL {
     }
 
     /// Refuse someone who is not at least this on the server
-    fn require_privilege(
+    pub fn require_privilege(
         &self,
         ctx: &async_graphql::Context<'_>,
         minimum: UserPrivilege,

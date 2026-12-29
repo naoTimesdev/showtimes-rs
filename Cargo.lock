@@ -3735,6 +3735,7 @@ dependencies = [
  "showtimes-db",
  "showtimes-gql-common",
  "showtimes-gql-events",
+ "showtimes-gql-events-models",
  "showtimes-gql-models",
  "showtimes-predictor",
  "showtimes-session",

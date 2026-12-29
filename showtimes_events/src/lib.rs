@@ -48,7 +48,14 @@ impl<T: Serialize + Clone + Send + Sync + 'static> PendingEvent for m::SHEvent<T
 /// Nobody hears about something that was rolled back, and nothing happens unrecorded.
 pub struct Events {
     actor: Option<String>,
-    pending: Vec<Box<dyn PendingEvent>>,
+    pending: Vec<(Box<dyn PendingEvent>, Option<Place>)>,
+}
+
+/// The server, and maybe the project in it, whose log an event belongs to
+#[derive(Clone, Copy)]
+struct Place {
+    server: Ulid,
+    project: Option<Ulid>,
 }
 
 impl Events {
@@ -69,20 +76,32 @@ impl Events {
         T: Serialize + Clone + Send + Sync + 'static,
     {
         let event = m::SHEvent::new(kind, data, self.actor.clone());
-        self.pending.push(Box::new(event));
+        self.pending.push((Box::new(event), None));
+    }
+
+    /// Add an event whose data does not say which server it belongs to.
+    ///
+    /// The admins of `server` can read it in their log, so with two servers this is the one that acted.
+    pub fn push_in<T>(&mut self, server: Ulid, project: Option<Ulid>, kind: m::EventKind, data: T)
+    where
+        T: Serialize + Clone + Send + Sync + 'static,
+    {
+        let event = m::SHEvent::new(kind, data, self.actor.clone());
+        let place = Place { server, project };
+        self.pending.push((Box::new(event), Some(place)));
     }
 
     /// Save the events, commit the transaction, then publish the events
     pub async fn commit(self, mut tx: Transaction<'_, Postgres>) -> sqlx::Result<()> {
-        for event in &self.pending {
+        for (event, place) in &self.pending {
             let event = event
                 .to_json()
                 .map_err(|err| sqlx::Error::Encode(err.into()))?;
-            insert_event(&mut tx, event).await?;
+            insert_event(&mut tx, event, *place).await?;
         }
         tx.commit().await?;
 
-        self.pending.iter().for_each(|event| event.publish());
+        self.pending.iter().for_each(|(event, _)| event.publish());
         Ok(())
     }
 }
@@ -90,6 +109,7 @@ impl Events {
 async fn insert_event(
     db: &mut PgConnection,
     event: m::SHEvent<serde_json::Value>,
+    place: Option<Place>,
 ) -> sqlx::Result<()> {
     let str_field = |name: &str| {
         event
@@ -130,6 +150,13 @@ async fn insert_event(
         .then(|| uuid_field("id"))
         .flatten()
     });
+    let (server_id, project_id) = match place {
+        Some(place) => (
+            Some(ulid_to_uuid(place.server)),
+            place.project.map(ulid_to_uuid),
+        ),
+        None => (server_id, project_id),
+    };
     let batch_id = uuid_field("batch");
 
     sqlx::query(
@@ -216,9 +243,12 @@ pub struct LogEntry {
 
 /// Read a page of the saved events and count them all, of every kind if there is no `kind`.
 ///
+/// With a `server`, only those that belong to that one. Without it, all of them: only for admins of Showtimes.
+///
 /// Always the newest first, `page` only says where to start and how many.
 pub async fn log(
     db: &DatabaseShared,
+    server: Option<Ulid>,
     kind: Option<m::EventKind>,
     page: &Page,
 ) -> sqlx::Result<(Vec<LogEntry>, u64)> {
@@ -226,6 +256,10 @@ pub async fn log(
         "SELECT id, kind, project_id, server_id, data, actor, timestamp FROM events WHERE true",
     );
     let mut count = QueryBuilder::new("SELECT count(*) FROM events WHERE true");
+    if let Some(server) = server.map(ulid_to_uuid) {
+        query.push(" AND server_id = ").push_bind(server);
+        count.push(" AND server_id = ").push_bind(server);
+    }
     if let Some(kind) = kind {
         query.push(" AND kind = ").push_bind(kind.to_name());
         count.push(" AND kind = ").push_bind(kind.to_name());
